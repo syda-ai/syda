@@ -1,9 +1,11 @@
 import csv
 import io
+import json
 import uuid
 import zipfile
 import pytest
 
+import pandas as pd
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy import create_engine
@@ -11,7 +13,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app import database, job_queue, job_runner
-from app.api import generation
+from app.api import agent, generation
 from app.main import app
 from app.models.entities import JobRecord
 from app.models.user import User
@@ -127,7 +129,7 @@ def test_generation_reports_and_downloads_the_rows_it_created(monkeypatch, tmp_p
         stats = result["stats"]
         assert stats["causalIntegrity"] == "Not evaluated"
         assert stats["referentialIntegrity"] == "100.0%"
-        assert stats["compliance"] == "Not evaluated"
+        assert stats["compliance"] == "100.0%"
         assert stats["recordsGenerated"] == 22
         assert stats["flaggedRecords"] == 0
         assert stats["tableRowCounts"] == {"Parent": 11, "Child": 11}
@@ -142,11 +144,38 @@ def test_generation_reports_and_downloads_the_rows_it_created(monkeypatch, tmp_p
             "referential_integrity",
             "declared_rules",
         }
+        statistical = next(
+            metric for metric in stats["evaluationMetrics"]
+            if metric["key"] == "statistical_similarity"
+        )
+        assert statistical == {
+            "key": "statistical_similarity",
+            "label": "Statistical similarity",
+            "status": "not_evaluated",
+            "value": "No reference",
+            "detail": "Provide a reference sample to compare numeric and categorical distributions.",
+            "violations": 0,
+            "omittedViolations": 0,
+            "fieldResults": [],
+        }
         declared_rules = next(
             metric for metric in stats["evaluationMetrics"]
             if metric["key"] == "declared_rules"
         )
         assert declared_rules["status"] == "not_evaluated"
+        privacy = next(
+            metric for metric in stats["evaluationMetrics"]
+            if metric["key"] == "privacy_leakage"
+        )
+        assert privacy == {
+            "key": "privacy_leakage",
+            "label": "Privacy leakage risk",
+            "status": "not_evaluated",
+            "value": "No quasi-identifiers detected",
+            "detail": "No populated table contains a recognized quasi-identifier column.",
+            "violations": 0,
+            "omittedViolations": 0,
+        }
 
         download = client.get(result["downloadUrl"])
         assert download.status_code == 200
@@ -174,12 +203,385 @@ def test_generation_reports_and_downloads_the_rows_it_created(monkeypatch, tmp_p
 
         report = client.get(f"/api/evaluation/{job_id}/report?format=json")
         assert report.status_code == 200
+        assert report.headers["content-disposition"].startswith("attachment;")
+        assert report.json()["schemaVersion"] == "1.0"
         assert report.json()["result"] == "partial"
         assert len(report.json()["metrics"]) == 7
 
         html_report = client.get(f"/api/evaluation/{job_id}/report?format=html")
         assert html_report.status_code == 200
+        assert html_report.headers["content-disposition"].startswith("attachment;")
         assert "Syda evaluation report" in html_report.text
+        assert 'class="report-brand"' in html_report.text
+        assert 'class="brand-mark" aria-hidden="true"' in html_report.text
+        assert '<svg aria-hidden="true" focusable="false"' in html_report.text
+        assert 'stroke="currentColor"' in html_report.text
+        assert "<script" not in html_report.text
+        assert "<link" not in html_report.text
+
+        json_report = client.get(f"/api/jobs/{job_id}/evaluation")
+        assert json_report.status_code == 200
+        assert json_report.json() == report.json()
+
+        inline_report = client.get(f"/api/jobs/{job_id}/evaluation-report")
+        assert inline_report.status_code == 200
+        assert inline_report.headers["content-disposition"].startswith("inline;")
+        assert '<meta name="viewport"' in inline_report.text
+        assert "Metric scorecards" in inline_report.text
+        assert "Quality status chart" in inline_report.text
+        assert "Privacy leakage risk" in inline_report.text
+        assert "Statistical similarity" in inline_report.text
+        assert '<html lang="en" data-theme="light">' in inline_report.text
+        assert 'class="report-brand"' in inline_report.text
+        assert 'class="brand-mark" aria-hidden="true"' in inline_report.text
+        assert 'class="report-title">Syda evaluation report</h1>' in inline_report.text
+        assert 'class="report-meta">Job ' in inline_report.text
+        assert '<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none">' in inline_report.text
+        assert inline_report.text.count('stroke="currentColor"') == 2
+        assert "M15 2L15.5387 4.39157" in inline_report.text
+        assert "M7 12L7.38481 13.7083" in inline_report.text
+        assert ".badge.pass{border-color:var(--pass-border);background:var(--pass-bg)" in inline_report.text
+        assert ".badge.fail{border-color:var(--fail-border);background:var(--fail-bg)" in inline_report.text
+        assert ".badge.warning{border-color:var(--warning-border);background:var(--warning-bg)" in inline_report.text
+        assert ".badge.not_evaluated{border-color:var(--neutral-border);background:var(--neutral-bg)" in inline_report.text
+        assert '<progress class="pass"' in inline_report.text
+        assert '<progress class="fail"' in inline_report.text
+        assert '<progress class="not_evaluated"' in inline_report.text
+        assert "progress.pass{accent-color:var(--pass)}" in inline_report.text
+        assert "progress.fail{accent-color:var(--fail)}" in inline_report.text
+        assert "progress.not_evaluated{accent-color:var(--neutral)}" in inline_report.text
+        assert "<script" not in inline_report.text
+        assert "<link" not in inline_report.text
+
+        dark_report = client.get(f"/api/jobs/{job_id}/evaluation-report?theme=dark")
+        assert dark_report.status_code == 200
+        assert '<html lang="en" data-theme="dark">' in dark_report.text
+        assert ':root[data-theme="dark"]' in dark_report.text
+        assert 'class="report-brand"' in dark_report.text
+        assert dark_report.text.count('stroke="currentColor"') == 2
+        assert '<progress class="pass"' in dark_report.text
+        assert '<progress class="fail"' in dark_report.text
+        assert '<progress class="not_evaluated"' in dark_report.text
+        assert "<script" not in dark_report.text
+        assert "<link" not in dark_report.text
+
+        invalid_theme = client.get(f"/api/jobs/{job_id}/evaluation-report?theme=sepia")
+        assert invalid_theme.status_code == 422
+
+
+def test_privacy_leakage_passes_when_every_equivalence_class_has_three_records():
+    records = pd.DataFrame(
+        {
+            "age": [30, 30, 30, 45, 45, 45],
+            "gender": ["F", "F", "F", "M", "M", "M"],
+            "diagnosis": ["A", "B", "C", "D", "E", "F"],
+        }
+    )
+    original = records.copy(deep=True)
+
+    metric = generation._privacy_leakage_metric({"Patient": records})
+
+    assert metric.status == "pass"
+    assert metric.value == "k=3; risk=0.0%"
+    assert metric.violations == 0
+    assert "Patient (age, gender)" in metric.detail
+    pd.testing.assert_frame_equal(records, original)
+
+
+def test_privacy_leakage_fails_and_counts_vulnerable_records():
+    records = pd.DataFrame(
+        {
+            "age": [30, 30, 30, 30, 30, 40],
+            "gender": ["F", "F", "F", "M", "M", "M"],
+        }
+    )
+
+    metric = generation._privacy_leakage_metric({"Patient": records})
+
+    assert metric.status == "fail"
+    assert metric.value == "k=1; risk=50.0%"
+    assert metric.violations == 3
+    assert "3 records are in equivalence classes smaller than 3" in metric.detail
+
+
+def test_privacy_leakage_is_not_evaluated_without_quasi_identifiers():
+    metric = generation._privacy_leakage_metric(
+        {"Claim": pd.DataFrame({"claim_id": [1, 2, 3], "status": ["paid"] * 3})}
+    )
+
+    assert metric.status == "not_evaluated"
+    assert metric.value == "No quasi-identifiers detected"
+    assert metric.violations == 0
+
+
+def test_evaluation_metrics_include_computed_privacy_result():
+    scenario = generation.ScenarioConfiguration.model_validate(
+        {
+            "title": "Privacy evaluation",
+            "description": "Evaluate a generated patient table",
+            "recordCount": 3,
+            "secondaryMetric": {"label": "Tables", "value": "1"},
+            "workflow": ["Patient"],
+            "rules": [],
+            "schemas": {"Patient": {"age": "integer", "gender": "text"}},
+        }
+    )
+    metrics, result, violations = generation._evaluation_metrics(
+        {
+            "Patient": pd.DataFrame(
+                {"age": [30, 30, 30], "gender": ["F", "F", "F"]}
+            )
+        },
+        scenario.schemas or {},
+        scenario,
+    )
+
+    privacy = next(metric for metric in metrics if metric.key == "privacy_leakage")
+    assert privacy.status == "pass"
+    assert privacy.value == "k=3; risk=0.0%"
+    assert privacy.violations == 0
+    assert result == "partial"
+    assert violations == 0
+
+
+def test_generation_evaluates_reference_data_and_surfaces_reports(monkeypatch, tmp_path):
+    reference_data = {
+        "Parent": [
+            {"name": "reference-a", "age": 20},
+            {"name": "reference-b", "age": 30},
+            {"name": "reference-a", "age": 40},
+        ]
+    }
+    scenario = _scenario(record_count=3)
+    scenario["schemas"]["Parent"]["age"] = "integer"
+    with _client(monkeypatch, tmp_path) as client:
+        created = client.post(
+            "/api/generate",
+            json={"scenario": scenario, "referenceData": reference_data},
+        )
+        assert created.status_code == 200
+
+        job_id = created.json()["jobId"]
+        result = client.get(f"/api/status/{job_id}").json()
+        statistical = next(
+            metric for metric in result["stats"]["evaluationMetrics"]
+            if metric["key"] == "statistical_similarity"
+        )
+        assert statistical["status"] in {"pass", "fail"}
+        assert 0.0 <= float(statistical["value"]) <= 1.0
+        assert "chi-squared goodness-of-fit" in statistical["detail"]
+        numeric = next(
+            field for field in statistical["fieldResults"]
+            if field["column"] == "age"
+        )
+        assert numeric["kind"] == "numeric"
+        assert 0.0 <= numeric["ksStatistic"] <= 1.0
+        assert numeric["wassersteinDistance"] >= 0.0
+        assert "chiSquareStatistic" not in numeric
+
+        json_report = client.get(f"/api/evaluation/{job_id}/report?format=json")
+        report_metric = next(
+            metric for metric in json_report.json()["metrics"]
+            if metric["key"] == "statistical_similarity"
+        )
+        assert report_metric == statistical
+
+        html_report = client.get(f"/api/evaluation/{job_id}/report?format=html")
+        assert "Statistical similarity" in html_report.text
+        assert statistical["value"] in html_report.text
+        assert "KS statistic" in html_report.text
+        assert "Wasserstein distance" in html_report.text
+        assert f'{numeric["ksStatistic"]:.6g}' in html_report.text
+        assert f'{numeric["wassersteinDistance"]:.6g}' in html_report.text
+
+        alias_json = client.get(f"/api/jobs/{job_id}/evaluation")
+        assert alias_json.status_code == 200
+        alias_statistical = next(
+            metric for metric in alias_json.json()["metrics"]
+            if metric["key"] == "statistical_similarity"
+        )
+        assert alias_statistical["fieldResults"] == statistical["fieldResults"]
+
+        alias_html = client.get(f"/api/jobs/{job_id}/evaluation-report")
+        assert alias_html.status_code == 200
+        assert "KS statistic" in alias_html.text
+        assert "Wasserstein distance" in alias_html.text
+
+
+def test_report_aliases_handle_historical_and_incomplete_jobs(monkeypatch, tmp_path):
+    historical_stats = {
+        "causalIntegrity": "Not evaluated",
+        "referentialIntegrity": "100.0%",
+        "compliance": "Not evaluated",
+        "recordsGenerated": 3,
+        "flaggedRecords": 0,
+        "durationSeconds": 0.1,
+        "tableRowCounts": {"Parent": 3},
+        "pathCounts": {"default": 3},
+        "evaluationResult": "partial",
+        "evaluationMetrics": [
+            {
+                "key": "statistical_similarity",
+                "label": "Statistical similarity",
+                "status": "not_evaluated",
+                "value": "No reference",
+                "detail": "Historical aggregate result",
+                "violations": 0,
+            },
+            {
+                "key": "privacy_leakage",
+                "label": "Privacy leakage risk",
+                "status": "pass",
+                "value": "k=3; risk=0.0%",
+                "detail": "Historical privacy result",
+                "violations": 0,
+            },
+        ],
+    }
+    with _client(monkeypatch, tmp_path) as client:
+        with database.SessionLocal() as session:
+            session.add_all(
+                [
+                    JobRecord(
+                        id="historical-report",
+                        status="complete",
+                        progress=100,
+                        current_stage="Complete",
+                        scenario=_scenario(record_count=3),
+                        stats=historical_stats,
+                        user_id=_TEST_USER.id,
+                    ),
+                    JobRecord(
+                        id="report-pending",
+                        status="evaluating",
+                        progress=90,
+                        current_stage="Evaluating",
+                        scenario=_scenario(record_count=3),
+                        user_id=_TEST_USER.id,
+                    ),
+                ]
+            )
+            session.commit()
+
+        historical_json = client.get("/api/jobs/historical-report/evaluation")
+        assert historical_json.status_code == 200
+        statistical = next(
+            metric for metric in historical_json.json()["metrics"]
+            if metric["key"] == "statistical_similarity"
+        )
+        assert "fieldResults" not in statistical
+
+        historical_html = client.get("/api/jobs/historical-report/evaluation-report")
+        assert historical_html.status_code == 200
+        assert "Per-field statistical details were not recorded for this run." in historical_html.text
+        assert "Privacy leakage risk" in historical_html.text
+
+        assert client.get("/api/jobs/report-pending/evaluation").status_code == 409
+        assert client.get("/api/jobs/report-pending/evaluation-report").status_code == 409
+        assert client.get("/api/jobs/missing-report/evaluation").status_code == 404
+        assert client.get("/api/jobs/missing-report/evaluation-report").status_code == 404
+
+
+@pytest.mark.parametrize("diagnostic_limit", [1000, 2])
+def test_schema_semantic_failure_is_reported_and_blocks_download(monkeypatch, tmp_path, diagnostic_limit):
+    from app.services import schema_evaluation
+    monkeypatch.setattr(schema_evaluation, "MAX_SCHEMA_VIOLATIONS", diagnostic_limit)
+    scenario = _scenario(record_count=3, paths=[{
+        "name": "default", "steps": ["Parent", "Child"], "weight": 1,
+        "overrides": {"Parent": {"name": "repeated"}},
+    }])
+    scenario["schemas"]["Parent"]["name"] = {
+        "type": "text", "constraints": {"unique": True},
+    }
+    with _client(monkeypatch, tmp_path) as client:
+        response = client.post("/api/generate", json={"scenario": scenario})
+        assert response.status_code == 200
+        job_id = response.json()["jobId"]
+        job = client.get(f"/api/status/{job_id}").json()
+        assert job["status"] == "failed"
+        assert job["stats"]["evaluationResult"] == "fail"
+        report = client.get(f"/api/evaluation/{job_id}/report")
+        assert report.status_code == 200
+        violations = report.json()["violations"]
+        assert len(violations) == min(3, diagnostic_limit)
+        semantic = next(m for m in report.json()["metrics"] if m["key"] == "semantic_correctness")
+        assert semantic["violations"] == 3
+        assert semantic["omittedViolations"] == max(0, 3 - diagnostic_limit)
+        assert all(v["rule"] == "schema.name.unique" for v in violations)
+        assert all(v["table"] == "Parent" for v in violations)
+        html = client.get(f"/api/evaluation/{job_id}/report?format=html")
+        assert html.status_code == 200
+        assert "schema.name.unique" in html.text
+        if diagnostic_limit < 3:
+            assert "1 additional schema violation details omitted" in html.text
+        assert client.get(f"/api/download/{job_id}").status_code == 409
+        assert client.get(f"/api/preview/{job_id}").status_code == 409
+
+
+@pytest.mark.parametrize("constraints", [{"enum": "APPROVED"}, {"enum": 7}, {"unique": "sometimes"}, {"decimals": 1.5}])
+def test_malformed_constraints_are_rejected_before_job_creation(monkeypatch, tmp_path, constraints):
+    scenario = _scenario()
+    scenario["schemas"]["Parent"]["name"] = {"type": "text", "constraints": constraints}
+    with _client(monkeypatch, tmp_path) as client:
+        preflight = client.post("/api/validate", json={"scenario": scenario})
+        assert preflight.status_code == 200
+        assert preflight.json()["valid"] is False
+        response = client.post("/api/generate", json={"scenario": scenario})
+        assert response.status_code == 422
+        assert "Parent.name" in response.json()["detail"]
+        with database.SessionLocal() as db:
+            assert db.query(JobRecord).count() == 0
+
+
+def test_canonical_numeric_constraints_survive_generation_download_and_sqlite_export(monkeypatch, tmp_path):
+    import sqlite3
+    scenario = _scenario(record_count=3)
+    scenario["schemas"]["Parent"]["code"] = {
+        "type": "integer", "unique": True, "enum": ["01", "2.0", 3],
+        "min": "1.0", "max": "3.0",
+    }
+    with _client(monkeypatch, tmp_path) as client:
+        response = client.post("/api/generate", json={"scenario": scenario})
+        assert response.status_code == 200
+        job_id = response.json()["jobId"]
+        job = client.get(f"/api/status/{job_id}").json()
+        assert job["status"] == "complete"
+        semantic = next(m for m in job["stats"]["evaluationMetrics"] if m["key"] == "semantic_correctness")
+        assert semantic["status"] == "pass"
+        download = client.get(f"/api/download/{job_id}")
+        assert download.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(download.content)) as archive:
+            name = next(name for name in archive.namelist() if name.lower().endswith("parent.csv"))
+            rows = list(csv.DictReader(io.StringIO(archive.read(name).decode())))
+        codes = [int(row["code"]) for row in rows]
+        assert sorted(codes) == [1, 2, 3]
+        with sqlite3.connect(":memory:") as connection:
+            connection.execute("CREATE TABLE exported (code INTEGER UNIQUE)")
+            connection.executemany("INSERT INTO exported (code) VALUES (?)", [(code,) for code in codes])
+            assert connection.execute("SELECT COUNT(*) FROM exported").fetchone()[0] == 3
+
+
+def test_unique_float_precision_survives_preview_and_json_download(monkeypatch, tmp_path):
+    scenario = _scenario(record_count=10)
+    scenario["schemas"]["Parent"]["code"] = {
+        "type": "float", "constraints": {"unique": True, "min": 0.001, "max": 0.009},
+    }
+    with _client(monkeypatch, tmp_path) as client:
+        response = client.post("/api/generate", json={"scenario": scenario})
+        assert response.status_code == 200
+        job_id = response.json()["jobId"]
+        assert client.get(f"/api/status/{job_id}").json()["status"] == "complete"
+        preview = client.get(f"/api/preview/{job_id}?table=Parent").json()
+        codes = [row["code"] for row in preview["tables"]["parent"]["rows"]]
+        assert len(set(codes)) == 10
+        single = client.get(f"/api/download/{job_id}?table=Parent&format=json")
+        assert [row["code"] for row in single.json()] == codes
+        download = client.get(f"/api/download/{job_id}?format=json")
+        with zipfile.ZipFile(io.BytesIO(download.content)) as archive:
+            name = next(name for name in archive.namelist() if name.lower() == "parent.json")
+            import json
+            rows = json.loads(archive.read(name))
+        assert [row["code"] for row in rows] == codes
 
 
 def test_generation_honors_weighted_scenario_paths(monkeypatch, tmp_path):
@@ -217,6 +619,16 @@ def test_generation_honors_weighted_scenario_paths(monkeypatch, tmp_path):
             "edge": 2,
             "failure": 2,
         }
+        assert {
+            item["path"]: (item["expectedInstances"], item["actualInstances"], item["status"])
+            for item in result["stats"]["pathCoverage"]
+        } == {
+            "complete": (4, 4, "pass"),
+            "edge": (2, 2, "pass"),
+            "failure": (2, 2, "pass"),
+        }
+        report = client.get(f"/api/evaluation/{created.json()['jobId']}/report").json()
+        assert report["pathCoverage"] == result["stats"]["pathCoverage"]
 
         download = client.get(result["downloadUrl"])
         with zipfile.ZipFile(io.BytesIO(download.content)) as archive:
@@ -581,3 +993,126 @@ def test_preview_pages_one_table_filtered_by_column_value(monkeypatch, tmp_path)
         other = User(id=uuid.uuid4(), email="other@example.com", hashed_password="x", is_active=True, is_superuser=False, is_verified=True)
         app.dependency_overrides[require_authenticated] = lambda: other
         assert client.get(f"/api/preview/{job_id}?table=Child").status_code == 404
+
+
+def test_privacy_leakage_counts_distinct_patients_in_a_claim_group():
+    claims = pd.DataFrame({"patient_id": [42, 42, 42], "age": [40, 40, 40]})
+    metric = generation._privacy_leakage_metric({"Claim": claims})
+    assert metric.status == "fail"
+    assert metric.value == "k=1; risk=100.0%"
+
+    claims["patient_id"] = [42, 43, 44]
+    assert generation._privacy_leakage_metric({"Claim": claims}).status == "pass"
+
+
+def _claims_demo(count: int, amount: int) -> dict:
+    return {
+        "title": "Synthetic claims outcomes",
+        "description": "Track paid, denied, and in-review claims.",
+        "recordCount": count,
+        "secondaryMetric": {"label": "Paths", "value": "3"},
+        "workflow": ["Patient", "Claim", "Payment"],
+        "rules": ["Paid claims have a positive payment."],
+        "schemas": {
+            "Patient": {
+                "patient_id": {"type": "integer", "primary_key": True},
+                "age": {"type": "integer", "min": 40, "max": 40},
+            },
+            "Claim": {
+                "claim_id": {"type": "integer", "primary_key": True},
+                "patient_id": "foreign_key",
+                "__foreign_keys__": {"patient_id": "Patient.patient_id"},
+                "submitted_on": "date",
+                "status": {"type": "text", "enum": ["paid", "denied", "review"]},
+            },
+            "Payment": {
+                "payment_id": {"type": "integer", "primary_key": True},
+                "claim_id": "foreign_key",
+                "__foreign_keys__": {"claim_id": "Claim.claim_id"},
+                "paid_on": "date",
+                "amount": {"type": "integer", "min": 1},
+            },
+        },
+        "paths": [
+            {"name": "paid", "steps": ["Patient", "Claim", "Payment"],
+             "weight": 2, "overrides": {"Claim": {"status": "paid"}, "Payment": {"amount": amount}}},
+            {"name": "denied", "steps": ["Patient", "Claim"],
+             "weight": 1, "overrides": {"Claim": {"status": "denied"}}},
+            {"name": "review", "steps": ["Patient", "Claim"],
+             "weight": 1, "overrides": {"Claim": {"status": "review"}}},
+        ],
+        "checks": [
+            {"name": "pay_after_submission", "kind": "temporal_order",
+             "before": "Claim.submitted_on", "after": "Payment.paid_on"},
+            {"name": "payment_is_positive", "kind": "semantic_invariant",
+             "table": "Payment", "expression": "amount > 0"},
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "count, amount, expected, missing_paths",
+    [(12, 100, "pass", set()), (12, 0, "fail", set()), (1, 100, "fail", {"denied", "review"})],
+)
+def test_claims_evaluation_reports_integrate_all_metrics(
+    monkeypatch, tmp_path, count, amount, expected, missing_paths,
+):
+    from test_scenario_agent_mocked import _fake_llm, _ScenarioToolTestModel
+
+    # Keep provider output deterministic while exercising the actual draft tool.
+    draft = _claims_demo(count, 100)
+    patch = {**draft, "schemas": json.dumps(draft["schemas"])}
+    _fake_llm(monkeypatch, _ScenarioToolTestModel(
+        tool_name="create_scenario_draft", tool_args=patch, final_message="Drafted the three claims outcomes.",
+    ))
+    monkeypatch.setattr(agent, "resolve_provider", lambda *_: {
+        "id": "gemini", "model": "test", "agent_model": "google:test", "key": "test",
+    })
+    reference = {"Patient": [{"age": 40}, {"age": 40}, {"age": 40}]}
+
+    with _client(monkeypatch, tmp_path) as client:
+        compiled = client.post("/api/agent/chat/complete", json={
+            "prompt": f"Generate {count} synthetic healthcare claims with paid, denied and review paths.",
+        })
+        assert compiled.status_code == 200 and compiled.json()["scenario"], compiled.text
+        scenario = compiled.json()["scenario"]
+        saved = client.post("/api/scenarios", json=scenario)
+        assert saved.status_code == 201
+        scenario_id = saved.json()["id"]
+
+        # Use the saved draft, with the same edit a demo operator can make in Studio.
+        scenario["paths"][0]["overrides"]["Payment"]["amount"] = amount
+        edited = client.put(f"/api/scenarios/{scenario_id}", json=scenario)
+        assert edited.status_code == 200
+        scenario = edited.json()["configuration"]
+        validation = client.post("/api/validate", json={"scenario": scenario})
+        assert validation.status_code == 200 and validation.json()["valid"], validation.text
+        estimate = client.post("/api/estimate", json={"scenario": scenario})
+        assert estimate.status_code == 200
+        assert estimate.json()["estimatedCostUsd"] == 0
+        created = client.post("/api/generate", json={
+            "scenario": scenario, "scenarioId": scenario_id, "referenceData": reference,
+        })
+        assert created.status_code == 200
+        job_id = created.json()["jobId"]
+        status = client.get(f"/api/status/{job_id}").json()
+        report = client.get(f"/api/evaluation/{job_id}/report").json()
+        html_report = client.get(f"/api/evaluation/{job_id}/report?format=html").text
+        metrics = {metric["key"]: metric for metric in report["metrics"]}
+
+        assert report["result"] == expected
+        assert metrics["statistical_similarity"]["status"] == ("pass" if count > 1 else "not_evaluated")
+        assert metrics["causal_consistency"]["status"] == "pass"
+        assert {path["path"] for path in report["pathCoverage"] if path["status"] == "fail"} == missing_paths
+        assert "Scenario path coverage" in html_report and "Statistical similarity details" in html_report
+        if amount == 0:
+            assert metrics["semantic_correctness"]["status"] == "fail"
+            assert "schema.amount.min" in html_report
+            assert "payment_is_positive" in html_report
+        if expected == "pass":
+            assert all(metric["status"] == "pass" for metric in metrics.values())
+            assert status["status"] == "complete"
+            assert client.get(f"/api/download/{job_id}?table=Claim&format=json").status_code == 200
+        else:
+            assert status["status"] == "failed"
+            assert client.get(f"/api/download/{job_id}").status_code == 409

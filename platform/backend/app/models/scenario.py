@@ -73,8 +73,41 @@ class ChatResponse(BaseModel):
 class GenerateRequest(BaseModel):
     scenario: ScenarioConfiguration
     scenario_id: Optional[str] = Field(default=None, alias="scenarioId")
+    reference_data: Dict[str, List[Dict[str, Any]]] = Field(
+        default_factory=dict,
+        alias="referenceData",
+        description=(
+            "Optional synthetic or non-sensitive reference rows keyed by table name "
+            "for statistical distribution evaluation."
+        ),
+    )
 
     model_config = ConfigDict(populate_by_name=True)
+
+
+class StatisticalFieldResult(BaseModel):
+    table: str
+    column: str
+    kind: Literal["numeric", "categorical"]
+    score: float
+    ks_statistic: Optional[float] = Field(
+        default=None,
+        alias="ksStatistic",
+        exclude_if=lambda value: value is None,
+    )
+    wasserstein_distance: Optional[float] = Field(
+        default=None,
+        alias="wassersteinDistance",
+        exclude_if=lambda value: value is None,
+    )
+    chi_square_statistic: Optional[float] = Field(
+        default=None,
+        alias="chiSquareStatistic",
+        exclude_if=lambda value: value is None,
+    )
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+
 
 class EvaluationMetric(BaseModel):
     key: str
@@ -83,6 +116,12 @@ class EvaluationMetric(BaseModel):
     value: str
     detail: str
     violations: int = 0
+    field_results: Optional[List[StatisticalFieldResult]] = Field(
+        default=None,
+        alias="fieldResults",
+        exclude_if=lambda value: value is None,
+    )
+    omitted_violations: int = Field(default=0, alias="omittedViolations", ge=0)
 
     model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
 
@@ -100,6 +139,16 @@ class ViolationRecord(BaseModel):
     )
 
 
+class PathCoverage(BaseModel):
+    path: str
+    expected_instances: int = Field(alias="expectedInstances")
+    actual_instances: int = Field(alias="actualInstances")
+    status: Literal["pass", "fail"]
+    detail: str
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+
+
 class JobStats(BaseModel):
     causal_integrity: str = Field(alias="causalIntegrity")
     referential_integrity: str = Field(alias="referentialIntegrity")
@@ -109,6 +158,7 @@ class JobStats(BaseModel):
     duration_seconds: float = Field(alias="durationSeconds")
     table_row_counts: Dict[str, int] = Field(default_factory=dict, alias="tableRowCounts")
     path_counts: Dict[str, int] = Field(default_factory=dict, alias="pathCounts")
+    path_coverage: List[PathCoverage] = Field(default_factory=list, alias="pathCoverage")
     evaluation_metrics: List[EvaluationMetric] = Field(default_factory=list, alias="evaluationMetrics")
     evaluation_result: Literal["pass", "fail", "partial"] = Field(default="partial", alias="evaluationResult")
     violations: List[ViolationRecord] = Field(default_factory=list, alias="violations")

@@ -5,6 +5,8 @@ import random
 import logging
 from pathlib import Path
 from datetime import datetime, timedelta
+from decimal import Decimal, localcontext, ROUND_CEILING, ROUND_FLOOR
+from math import inf, isfinite, nextafter
 from typing import Dict, Any, Optional, Literal
 import pandas as pd
 from syda.schemas import validate_schema, ModelConfig
@@ -13,18 +15,141 @@ from syda.output import save_dataframes
 from syda.templates import TemplateProcessor
 from syda.scenarios import ScenarioEngine, ScenarioValidationError
 from ..scenario_definition import scenario_definition as _scenario_definition
-from ..models.scenario import ScenarioConfiguration, EvaluationMetric, JobStats, ViolationRecord
+from ..evaluation.statistical_similarity import evaluate_statistical_similarity
+from ..models.scenario import (
+    ScenarioConfiguration,
+    EvaluationMetric,
+    JobStats,
+    PathCoverage,
+    StatisticalFieldResult,
+    ViolationRecord,
+)
+from .schema_evaluation import evaluate_schema_constraints, normalize_schema_constraints
 logger = logging.getLogger(__name__)
+
+_K_ANONYMITY_THRESHOLD = 3
+_SUBJECT_ID_NAMES = ("patient_id", "member_id", "person_id", "customer_id")
+_QUASI_IDENTIFIER_NAMES = frozenset(
+    {"age", "birth_date", "date_of_birth", "dob", "gender", "postal_code", "sex", "zip", "zip_code"}
+)
+
+class _PendingUniqueValues:
+    """Stage one call's allocations without copying the accumulated value pool."""
+
+    def __init__(self, committed):
+        self.committed = committed
+        self.added = set()
+
+    def __contains__(self, value):
+        return value in self.committed or value in self.added
+
+    def add(self, value):
+        self.added.add(value)
+
+def _unique_local_value(table, column, field_type, constraints, sequence, state):
+    """Allocate unique local values across all chunks in this generator's run."""
+    key = (table, column)
+    entry = state.setdefault(key, {"used": set(), "next": None})
+    used = entry["used"]
+    required = (constraints.get("not_null") or constraints.get("nullable") is False
+                or constraints.get("primary_key"))
+    if constraints.get("enum") is not None or field_type in ("boolean", "bool"):
+        pool = constraints.get("enum", [False, True])
+        if field_type in ("integer", "int", "number", "float"):
+            lower, upper = constraints.get("min"), constraints.get("max")
+            pool = [
+                value for value in pool
+                if value is None or ((lower is None or value >= lower) and (upper is None or value <= upper))
+            ]
+        start = entry["next"] or 0
+        start = start if start < len(pool) else 0
+        for indexes in (range(start, len(pool)), range(start)):
+            for index in indexes:
+                value = pool[index]
+                if value is not None and value not in used:
+                    used.add(value)
+                    entry["next"] = index + 1
+                    return value
+        if None in pool and not required:
+            return None
+        raise ValueError(f"{table}.{column}: unique value pool exhausted; no distinct values available.")
+    if field_type in ("integer", "int", "number", "float"):
+        # Allocate on a decimal grid for floating fields, respecting declared precision.
+        integer = field_type in ("integer", "int")
+        declared_precision = constraints.get("decimals")
+        if integer:
+            precision = 0
+        elif declared_precision is not None:
+            precision = int(declared_precision)
+            if precision < 0 or precision > 324:
+                raise ValueError(f"{table}.{column}: offline unique precision must be between 0 and 324.")
+        else:
+            exponents = [Decimal(str(abs(constraints[k]))).adjusted()
+                         for k in ("min", "max") if constraints.get(k)]
+            precision = max(0, 17 - min(exponents, default=0))
+        scale = 10 ** precision
+        if integer:
+            lower, upper = constraints.get("min"), constraints.get("max")
+        else:
+            # Finite binary64 bounds need at most 309 integer digits. Keep grid
+            # arithmetic exact even at large magnitudes and fine precision.
+            with localcontext() as context:
+                context.prec = 350 + precision
+                lower = (int((Decimal(str(constraints["min"])) * scale).to_integral_value(rounding=ROUND_CEILING))
+                         if constraints.get("min") is not None else None)
+                upper = (int((Decimal(str(constraints["max"])) * scale).to_integral_value(rounding=ROUND_FLOOR))
+                         if constraints.get("max") is not None else None)
+        direction = -1 if lower is None and upper is not None else 1
+        start = lower if lower is not None else upper if upper is not None else scale
+        candidate = entry["next"] if entry["next"] is not None else start
+        if ((lower is not None and candidate < lower) or (upper is not None and candidate > upper)):
+            candidate = start
+        while ((lower is None or candidate >= lower) and (upper is None or candidate <= upper)):
+            try:
+                value = candidate if integer else candidate / scale
+            except OverflowError:
+                break
+            if isinstance(value, float) and not isfinite(value):
+                break
+            if value not in used:
+                used.add(value)
+                entry["next"] = candidate + direction
+                return value
+            if integer:
+                candidate += direction
+            else:
+                successor = nextafter(value, inf if direction > 0 else -inf)
+                if not isfinite(successor):
+                    break
+                with localcontext() as context:
+                    context.prec = 350 + precision
+                    next_grid = int((Decimal.from_float(successor) * scale).to_integral_value(
+                        rounding=ROUND_CEILING if direction > 0 else ROUND_FLOOR
+                    ))
+                candidate = max(candidate + 1, next_grid) if direction > 0 else min(candidate - 1, next_grid)
+        raise ValueError(f"{table}.{column}: unique numeric pool exhausted at the requested precision.")
+    if field_type == "email" or "email" in column:
+        return f"user_{sequence}@example.com"
+    if field_type in ("text", "string", "phone", "address", "url"):
+        return f"{table}-{column}-{sequence}"
+    raise ValueError(f"{table}.{column}: offline unique generation is unavailable for type {field_type}.")
+
 
 def _synthesize_relational_tables(
     schemas: Dict[str, Any],
     sample_sizes: Dict[str, int],
+    *,
+    row_offsets: Optional[Dict[str, int]] = None,
+    unique_state: Optional[Dict[Any, Any]] = None,
 ) -> Dict[str, pd.DataFrame]:
     """
     Intelligent fallback synthesizer that preserves 100% foreign-key referential integrity
     and causal timelines when running offline or without an active LLM provider.
     """
+    schemas = normalize_schema_constraints(schemas)
     dfs: Dict[str, pd.DataFrame] = {}
+    row_offsets = row_offsets if row_offsets is not None else {}
+    unique_state = unique_state if unique_state is not None else {}
     base_time = datetime.now() - timedelta(days=60)
 
     for table_idx, (table_name, schema_def) in enumerate(schemas.items()):
@@ -35,7 +160,9 @@ def _synthesize_relational_tables(
         fields = {k: v for k, v in schema_def.items() if not (k.startswith("__") and k.endswith("__"))}
         fks = schema_def.get("__foreign_keys__", {})
 
-        for i in range(1, n_rows + 1):
+        offset = row_offsets.get(table_name, 0)
+        for local_index in range(1, n_rows + 1):
+            i = offset + local_index
             row = {}
             for col_name, col_info in fields.items():
                 col_type = col_info if isinstance(col_info, str) else col_info.get("type", "text")
@@ -43,7 +170,11 @@ def _synthesize_relational_tables(
                 enum_values = constraints.get("enum")
 
                 # 1. Preserve constrained values, including scenario-ledger row keys.
-                if enum_values:
+                if (constraints.get("unique") or constraints.get("primary_key")) and col_name not in fks:
+                    row[col_name] = _unique_local_value(
+                        table_name, col_name, col_type, constraints, i, unique_state,
+                    )
+                elif enum_values:
                     row[col_name] = enum_values[(i - 1) % len(enum_values)]
 
                 # 2. Primary keys
@@ -111,7 +242,7 @@ def _synthesize_relational_tables(
                     event_time = base_time + timedelta(days=table_idx * 2, hours=i * 4)
                     row[col_name] = event_time.date().isoformat() if col_type == "date" else event_time.isoformat()
 
-                elif col_type == "boolean":
+                elif col_type in ("boolean", "bool"):
                     row[col_name] = random.choice([True, True, False])
 
                 else:
@@ -121,12 +252,17 @@ def _synthesize_relational_tables(
             rows.append(row)
 
         dfs[table_name] = pd.DataFrame(rows)
+        row_offsets[table_name] = offset + n_rows
 
     return dfs
 
 
 class _LocalTableGenerator:
     """Expose the offline synthesizer through the core generator protocol."""
+
+    def __init__(self):
+        self._row_offsets: Dict[str, int] = {}
+        self._unique_state: Dict[Any, Any] = {}
 
     def generate_for_schemas(
         self,
@@ -135,7 +271,22 @@ class _LocalTableGenerator:
         sample_sizes: Optional[Dict[str, int]] = None,
         **_: Any,
     ) -> Dict[str, pd.DataFrame]:
-        return _synthesize_relational_tables(schemas, sample_sizes or {})
+        offsets = dict(self._row_offsets)
+        pending = {
+            key: {**entry, "used": _PendingUniqueValues(entry["used"])}
+            for key, entry in self._unique_state.items()
+        }
+        result = _synthesize_relational_tables(
+            schemas, sample_sizes or {},
+            row_offsets=offsets, unique_state=pending,
+        )
+        for entry in pending.values():
+            used = entry["used"]
+            if isinstance(used, _PendingUniqueValues):
+                used.committed.update(used.added)
+                entry["used"] = used.committed
+        self._row_offsets, self._unique_state = offsets, pending
+        return result
 
 
 def _scenario_schemas(scenario: ScenarioConfiguration) -> Dict[str, Any]:
@@ -190,28 +341,7 @@ def _constraint_compliance(
     dfs: Dict[str, pd.DataFrame],
     schemas: Dict[str, Any],
 ) -> tuple[str, int, int]:
-    checked = 0
-    violations = 0
-    for table_name, schema_def in schemas.items():
-        df = dfs.get(table_name)
-        if df is None:
-            continue
-        for column_name, field in schema_def.items():
-            if column_name.startswith("__") or column_name not in df or not isinstance(field, dict):
-                continue
-            constraints = field.get("constraints", {})
-            if "min" in constraints:
-                values = pd.to_numeric(df[column_name], errors="coerce").dropna()
-                checked += len(values)
-                violations += int((values < float(constraints["min"])).sum())
-            if "max" in constraints:
-                values = pd.to_numeric(df[column_name], errors="coerce").dropna()
-                checked += len(values)
-                violations += int((values > float(constraints["max"])).sum())
-    if checked == 0:
-        return "Not evaluated", 0, 0
-    compliance = 100 * (checked - violations) / checked
-    return f"{compliance:.1f}%", violations, checked
+    return evaluate_schema_constraints(dfs, schemas)[:3]
 
 
 def _temporal_consistency(
@@ -269,14 +399,76 @@ def _temporal_consistency(
     return f"{consistency:.1f}%", violations, checked
 
 
+def _privacy_leakage_metric(dfs: Dict[str, pd.DataFrame]) -> EvaluationMetric:
+    """Measure k-anonymity using recognized quasi-identifier columns."""
+    evaluated_records = 0
+    vulnerable_records = 0
+    minimum_k: Optional[int] = None
+    detected_columns: list[str] = []
+
+    for table_name, df in dfs.items():
+        if df is None or df.empty:
+            continue
+        quasi_identifiers = [
+            column for column in df.columns
+            if str(column).lower() in _QUASI_IDENTIFIER_NAMES
+        ]
+        if not quasi_identifiers:
+            continue
+
+        columns_by_name = {str(column).lower(): column for column in df}
+        subject_id = next(
+            (columns_by_name[name] for name in _SUBJECT_ID_NAMES if name in columns_by_name), None,
+        )
+        groups = df.groupby(quasi_identifiers, dropna=False, sort=False, observed=True)
+        if subject_id is None:
+            group_sizes = groups[quasi_identifiers[0]].transform("size")
+            subject_detail = ""
+        else:
+            group_sizes = groups[subject_id].transform("nunique")
+            subject_detail = f"; distinct subjects by {subject_id}"
+        table_minimum_k = int(group_sizes.min())
+        minimum_k = table_minimum_k if minimum_k is None else min(minimum_k, table_minimum_k)
+        evaluated_records += len(df)
+        vulnerable_records += int((group_sizes < _K_ANONYMITY_THRESHOLD).sum())
+        detected_columns.append(f"{table_name} ({', '.join(map(str, quasi_identifiers))}{subject_detail})")
+
+    if minimum_k is None or evaluated_records == 0:
+        return EvaluationMetric(
+            key="privacy_leakage",
+            label="Privacy leakage risk",
+            status="not_evaluated",
+            value="No quasi-identifiers detected",
+            detail="No populated table contains a recognized quasi-identifier column.",
+        )
+
+    risk_percentage = 100 * vulnerable_records / evaluated_records
+    return EvaluationMetric(
+        key="privacy_leakage",
+        label="Privacy leakage risk",
+        status="pass" if minimum_k >= _K_ANONYMITY_THRESHOLD else "fail",
+        value=f"k={minimum_k}; risk={risk_percentage:.1f}%",
+        detail=(
+            f"Evaluated {evaluated_records} records using {'; '.join(detected_columns)}. "
+            f"{vulnerable_records} records are in equivalence classes smaller than "
+            f"{_K_ANONYMITY_THRESHOLD}."
+        ),
+        violations=vulnerable_records,
+    )
+
+
 def _evaluation_metrics(
     dfs: Dict[str, pd.DataFrame],
     schemas: Dict[str, Any],
     scenario: ScenarioConfiguration,
+    reference_data: Optional[Dict[str, list[Dict[str, Any]]]] = None,
     return_details: bool = False,
+    return_path_coverage: bool = False,
 ) -> tuple:
     referential_value, referential_violations = _referential_integrity(dfs, schemas)
-    semantic_value, semantic_violations, semantic_checked = _constraint_compliance(dfs, schemas)
+    semantic_value, semantic_violations, semantic_checked, semantic_details = evaluate_schema_constraints(dfs, schemas)
+    privacy_metric = _privacy_leakage_metric(dfs)
+    statistical_result = evaluate_statistical_similarity(dfs, schemas, reference_data)
     definition = _scenario_definition(scenario, schemas)
     executable_checks = ScenarioEngine.evaluate_checks(definition, dfs)
     # Use the same temporal/FSM rules as core validation. Choosing arbitrary date
@@ -294,10 +486,68 @@ def _evaluation_metrics(
     )
     check_violations = sum(item["violations"] for item in executable_checks)
     checked_rules = len(executable_checks)
-    expected_counts = ScenarioEngine.summarize(definition, scenario.record_count).table_row_counts
-    expected_tables = [table for table, count in expected_counts.items() if count > 0]
-    missing_steps = [table for table in expected_tables if table not in dfs or dfs[table].empty]
-    coverage_value = f"{100 * (len(expected_tables) - len(missing_steps)) / max(1, len(expected_tables)):.1f}%"
+    planned_counts = ScenarioEngine.summarize(definition, scenario.record_count).path_counts
+    path_coverage: list[PathCoverage] = []
+    tracked = all(
+        frame.empty or {definition.instance_id_field, definition.path_field}.issubset(frame.columns)
+        for frame in dfs.values()
+    )
+    if tracked:
+        steps = {step.name: step for step in definition.steps}
+        for path in definition.resolved_paths():
+            expected = planned_counts[path.name]
+            path_rows = {
+                table: frame.loc[frame[definition.path_field] == path.name]
+                for table, frame in dfs.items()
+                if not frame.empty
+            }
+            instance_ids = set().union(*(
+                set(rows[definition.instance_id_field].dropna().astype(str))
+                for rows in path_rows.values()
+            ))
+            issues = []
+            if expected == 0:
+                issues.append("No instances were allocated to this path. Increase the instance count or adjust path weights.")
+            if len(instance_ids) != expected:
+                issues.append(f"expected {expected} instances, found {len(instance_ids)}")
+            expected_rows = {
+                steps[name].table: expected * steps[name].records_per_instance
+                for name in path.steps
+            }
+            for table in set(expected_rows) | set(path_rows):
+                rows = path_rows.get(table)
+                actual_rows = len(rows) if rows is not None else 0
+                if actual_rows != expected_rows.get(table, 0):
+                    issues.append(f"{table}: expected {expected_rows.get(table, 0)} rows, found {actual_rows}")
+                if table in expected_rows and rows is not None:
+                    step_ids = set(rows[definition.instance_id_field].dropna().astype(str))
+                    if step_ids != instance_ids:
+                        issues.append(f"{table}: instance IDs differ from the path")
+            path_coverage.append(PathCoverage(
+                path=path.name,
+                expectedInstances=expected,
+                actualInstances=len(instance_ids),
+                status="fail" if issues else "pass",
+                detail="; ".join(issues) if issues else "All planned instances and step rows are present.",
+            ))
+        unexpected_paths = set().union(*(
+            set(frame[definition.path_field].dropna().astype(str))
+            for frame in dfs.values() if not frame.empty
+        )) - set(planned_counts)
+        for name in sorted(unexpected_paths):
+            actual = len(set().union(*(
+                set(frame.loc[frame[definition.path_field] == name, definition.instance_id_field].dropna().astype(str))
+                for frame in dfs.values() if not frame.empty
+            )))
+            path_coverage.append(PathCoverage(
+                path=name, expectedInstances=0, actualInstances=actual,
+                status="fail", detail="Path is not declared in the scenario.",
+            ))
+    coverage_failures = sum(item.status == "fail" for item in path_coverage)
+    coverage_value = (
+        f"{len(path_coverage) - coverage_failures}/{len(path_coverage)} paths matched"
+        if tracked else "Not evaluated"
+    )
 
     violation_records: list[ViolationRecord] = []
     for check_item in executable_checks:
@@ -310,6 +560,12 @@ def _evaluation_metrics(
                     error=detail["error"],
                 )
             )
+    for path in path_coverage:
+        if path.status == "fail":
+            violation_records.append(ViolationRecord(
+                table="Scenario", row=path.path, rule="scenario_coverage", error=path.detail,
+            ))
+    violation_records.extend(semantic_details)
 
     def measured_status(violations: int, checked: int) -> Literal["not_evaluated", "pass", "fail"]:
         if checked == 0:
@@ -323,17 +579,38 @@ def _evaluation_metrics(
         EvaluationMetric(
             key="statistical_similarity",
             label="Statistical similarity",
-            status="not_evaluated",
-            value="No reference",
-            detail="Provide a reference sample to compare numeric and categorical distributions.",
+            status=statistical_result.status,
+            value=(
+                f"{statistical_result.score:.3f}" if statistical_result.score is not None
+                else "No comparable data" if reference_data else "No reference"
+            ),
+            detail=statistical_result.detail,
+            violations=statistical_result.violations,
+            fieldResults=[
+                StatisticalFieldResult(
+                    table=field.table,
+                    column=field.column,
+                    kind=field.kind,
+                    score=field.score,
+                    ksStatistic=field.ks_statistic,
+                    wassersteinDistance=field.wasserstein_distance,
+                    chiSquareStatistic=field.chi_square_statistic,
+                )
+                for field in statistical_result.evaluated_fields
+            ],
         ),
         EvaluationMetric(
             key="semantic_correctness",
             label="Semantic correctness",
             status=measured_status(semantic_violations, semantic_checked),
             value=semantic_value,
-            detail="Checks declared numeric minimum and maximum constraints.",
+            detail=(
+                "Checks declared required fields, uniqueness, allowed values or reference code lists, and numeric/date bounds. Violations count failed cell checks."
+                + (f" {semantic_violations - len(semantic_details)} additional schema violation details omitted."
+                   if semantic_violations > len(semantic_details) else "")
+            ),
             violations=semantic_violations,
+            omittedViolations=semantic_violations - len(semantic_details),
         ),
         EvaluationMetric(
             key="causal_consistency",
@@ -346,18 +623,12 @@ def _evaluation_metrics(
         EvaluationMetric(
             key="scenario_coverage",
             label="Scenario coverage",
-            status=binary_status(not missing_steps),
+            status=measured_status(coverage_failures, len(path_coverage)) if tracked else "not_evaluated",
             value=coverage_value,
-            detail="Checks that every table required by the allocated scenario paths produced records.",
-            violations=len(missing_steps),
+            detail="Compares generated instance IDs and step rows with each planned path allocation.",
+            violations=coverage_failures,
         ),
-        EvaluationMetric(
-            key="privacy_leakage",
-            label="Privacy leakage risk",
-            status="not_evaluated",
-            value="Not configured",
-            detail="Declare quasi-identifiers before running a k-anonymity check.",
-        ),
+        privacy_metric,
         EvaluationMetric(
             key="referential_integrity",
             label="Referential integrity",
@@ -386,7 +657,8 @@ def _evaluation_metrics(
     )
     total_violations = sum(metric.violations for metric in metrics)
     if return_details:
-        return metrics, result, total_violations, violation_records
+        details = (metrics, result, total_violations, violation_records)
+        return (*details, path_coverage) if return_path_coverage else details
     return metrics, result, total_violations
 
 
@@ -423,7 +695,15 @@ def _render_documents(dfs: Dict[str, pd.DataFrame], schemas: Dict[str, Any], job
         TemplateProcessor(url_fetcher=_no_external_resources).process_template_dataframes(jobs, str(job_dir))
 
 
-def run_generation(job_id: str, scenario: ScenarioConfiguration, provider: dict[str, Any], *, output_dir: Path, update_job):
+def run_generation(
+    job_id: str,
+    scenario: ScenarioConfiguration,
+    provider: dict[str, Any],
+    *,
+    output_dir: Path,
+    update_job,
+    reference_data: Optional[Dict[str, list[Dict[str, Any]]]] = None,
+):
     """
     Generation pipeline using syda.generate.SyntheticDataGenerator
     and saving datasets to disk while persisting job metadata in the database.
@@ -497,8 +777,9 @@ def run_generation(job_id: str, scenario: ScenarioConfiguration, provider: dict[
 
     elapsed = round(time.time() - t0, 1)
     total_records = sum(len(df) for df in dfs.values())
-    metrics, evaluation_result, total_violations, violation_records = _evaluation_metrics(
-        dfs, schemas, scenario, return_details=True
+    metrics, evaluation_result, total_violations, violation_records, path_coverage = _evaluation_metrics(
+        dfs, schemas, scenario, reference_data=reference_data,
+        return_details=True, return_path_coverage=True
     )
     metric_by_key = {metric.key: metric for metric in metrics}
     table_row_counts = {name: len(df) for name, df in dfs.items()}
@@ -512,6 +793,7 @@ def run_generation(job_id: str, scenario: ScenarioConfiguration, provider: dict[
         durationSeconds=elapsed,
         tableRowCounts=table_row_counts,
         pathCounts=path_counts,
+        pathCoverage=path_coverage,
         evaluationMetrics=metrics,
         evaluationResult=evaluation_result,
         violations=violation_records,
