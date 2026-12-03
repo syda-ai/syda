@@ -263,14 +263,14 @@ async def preview_generated_dataset(
         row_count = row_counts_by_name.get(path.stem.lower(), 0)
         if filtering:
             # ponytail: reads the whole table to filter; index the CSVs if tables outgrow memory.
-            full = pd.read_csv(path, dtype={column: str})
+            full = pd.read_csv(path, dtype={column: str}, float_precision="round_trip")
             if column not in full.columns:
                 raise HTTPException(status_code=400, detail=f"Unknown column '{column}'")
             matches = full[full[column] == value]
             row_count = len(matches)
             raw_frame = matches.iloc[offset:offset + limit]
         else:
-            raw_frame = pd.read_csv(path, skiprows=range(1, offset + 1), nrows=limit)
+            raw_frame = pd.read_csv(path, skiprows=range(1, offset + 1), nrows=limit, float_precision="round_trip")
         frame = raw_frame.astype(object).where(pd.notna(raw_frame), None)
         tables[path.stem] = {
             "columns": frame.columns.tolist(),
@@ -330,6 +330,7 @@ def _evaluation_report_payload(job_id: str, stats: JobStats) -> Dict[str, Any]:
         "result": stats.evaluation_result,
         "recordsGenerated": stats.records_generated,
         "pathCounts": stats.path_counts,
+        "pathCoverage": [item.model_dump(by_alias=True) for item in stats.path_coverage],
         "metrics": [metric.model_dump(by_alias=True, exclude_none=True) for metric in stats.evaluation_metrics],
         "violations": [violation.model_dump(by_alias=True) for violation in stats.violations],
     }
@@ -348,7 +349,9 @@ def _evaluation_report_html(
         f'<article class="card"><h3>{html.escape(metric.label)}</h3>'
         f'<span class="badge {metric.status}">{html.escape(metric.status.replace("_", " ").title())}</span>'
         f'<strong>{html.escape(metric.value)}</strong><p>{html.escape(metric.detail)}</p>'
-        f'<small>{metric.violations:,} violations</small></article>'
+        f'<small>{metric.violations:,} violations'
+        + (f' ({metric.omitted_violations:,} details omitted)' if metric.omitted_violations else '')
+        + '</small></article>'
         for metric in stats.evaluation_metrics
     )
     status_counts = {
@@ -381,6 +384,19 @@ def _evaluation_report_html(
         )
     else:
         statistical_section = '<p>No comparable numeric or categorical fields were evaluated.</p>'
+    path_rows = "".join(
+        "<tr>"
+        f"<td>{html.escape(path.path)}</td><td>{path.expected_instances}</td>"
+        f"<td>{path.actual_instances}</td><td>{html.escape(path.status.title())}</td>"
+        f"<td>{html.escape(path.detail)}</td></tr>"
+        for path in stats.path_coverage
+    )
+    path_section = (
+        '<section><h2>Scenario path coverage</h2><table><thead><tr><th>Path</th>'
+        '<th>Expected instances</th><th>Actual instances</th><th>Status</th>'
+        f'<th>Detail</th></tr></thead><tbody>{path_rows}</tbody></table></section>'
+        if path_rows else ''
+    )
     violation_rows = "".join(
         "<tr>"
         f"<td>{html.escape(item.table)}</td><td>{html.escape(str(item.row))}</td>"
@@ -403,6 +419,7 @@ def _evaluation_report_html(
 <section><h2>Metric scorecards</h2><div class="cards">{scorecards}</div></section>
 <section><h2>Quality status chart</h2>{chart}</section>
 <section><h2>Statistical similarity details</h2>{statistical_section}</section>
+{path_section}
 <section><h2>Causal &amp; Semantic Rule Violations ({len(stats.violations)})</h2>{violation_section}</section>
 </main></body></html>'''
 
@@ -492,7 +509,7 @@ async def download_generated_dataset(
                 filename=f"{table.lower()}_{job_id}.csv",
             )
         if target_file is not None:
-            raw_frame = pd.read_csv(target_file)
+            raw_frame = pd.read_csv(target_file, float_precision="round_trip")
             records = raw_frame.astype(object).where(pd.notna(raw_frame), None).to_dict(orient="records")
             return JSONResponse(
                 records,
@@ -509,7 +526,7 @@ async def download_generated_dataset(
 
     if csv_files and format == "json":
         if len(csv_files) == 1 and not documents:
-            raw_frame = pd.read_csv(csv_files[0])
+            raw_frame = pd.read_csv(csv_files[0], float_precision="round_trip")
             records = raw_frame.astype(object).where(pd.notna(raw_frame), None).to_dict(orient="records")
             return JSONResponse(
                 records,
@@ -518,7 +535,7 @@ async def download_generated_dataset(
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
             for path in csv_files:
-                raw_frame = pd.read_csv(path)
+                raw_frame = pd.read_csv(path, float_precision="round_trip")
                 records = raw_frame.astype(object).where(pd.notna(raw_frame), None).to_dict(orient="records")
                 zf.writestr(f"{path.stem}.json", json.dumps(records, default=str))
             for path in documents:
