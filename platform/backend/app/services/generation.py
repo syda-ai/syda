@@ -1,0 +1,826 @@
+"""Generation and evaluation, independent of HTTP routes and task transport."""
+import tempfile
+import time
+import random
+import logging
+from pathlib import Path
+from datetime import datetime, timedelta
+from decimal import Decimal, localcontext, ROUND_CEILING, ROUND_FLOOR
+from math import inf, isfinite, nextafter
+from typing import Dict, Any, Optional, Literal
+import pandas as pd
+from syda.schemas import validate_schema, ModelConfig
+from syda.generate import SyntheticDataGenerator
+from syda.output import save_dataframes
+from syda.templates import TemplateProcessor
+from syda.scenarios import ScenarioEngine, ScenarioValidationError
+from ..scenario_definition import scenario_definition as _scenario_definition
+from ..evaluation.statistical_similarity import evaluate_statistical_similarity
+from ..models.scenario import (
+    ScenarioConfiguration,
+    EvaluationMetric,
+    JobStats,
+    PathCoverage,
+    StatisticalFieldResult,
+    ViolationRecord,
+)
+from .schema_evaluation import evaluate_schema_constraints, normalize_schema_constraints
+logger = logging.getLogger(__name__)
+
+_K_ANONYMITY_THRESHOLD = 3
+_SUBJECT_ID_NAMES = ("patient_id", "member_id", "person_id", "customer_id")
+_QUASI_IDENTIFIER_NAMES = frozenset(
+    {"age", "birth_date", "date_of_birth", "dob", "gender", "postal_code", "sex", "zip", "zip_code"}
+)
+
+class _PendingUniqueValues:
+    """Stage one call's allocations without copying the accumulated value pool."""
+
+    def __init__(self, committed):
+        self.committed = committed
+        self.added = set()
+
+    def __contains__(self, value):
+        return value in self.committed or value in self.added
+
+    def add(self, value):
+        self.added.add(value)
+
+def _unique_local_value(table, column, field_type, constraints, sequence, state):
+    """Allocate unique local values across all chunks in this generator's run."""
+    key = (table, column)
+    entry = state.setdefault(key, {"used": set(), "next": None})
+    used = entry["used"]
+    required = (constraints.get("not_null") or constraints.get("nullable") is False
+                or constraints.get("primary_key"))
+    if constraints.get("enum") is not None or field_type in ("boolean", "bool"):
+        pool = constraints.get("enum", [False, True])
+        if field_type in ("integer", "int", "number", "float"):
+            lower, upper = constraints.get("min"), constraints.get("max")
+            pool = [
+                value for value in pool
+                if value is None or ((lower is None or value >= lower) and (upper is None or value <= upper))
+            ]
+        start = entry["next"] or 0
+        start = start if start < len(pool) else 0
+        for indexes in (range(start, len(pool)), range(start)):
+            for index in indexes:
+                value = pool[index]
+                if value is not None and value not in used:
+                    used.add(value)
+                    entry["next"] = index + 1
+                    return value
+        if None in pool and not required:
+            return None
+        raise ValueError(f"{table}.{column}: unique value pool exhausted; no distinct values available.")
+    if field_type in ("integer", "int", "number", "float"):
+        # Allocate on a decimal grid for floating fields, respecting declared precision.
+        integer = field_type in ("integer", "int")
+        declared_precision = constraints.get("decimals")
+        if integer:
+            precision = 0
+        elif declared_precision is not None:
+            precision = int(declared_precision)
+            if precision < 0 or precision > 324:
+                raise ValueError(f"{table}.{column}: offline unique precision must be between 0 and 324.")
+        else:
+            exponents = [Decimal(str(abs(constraints[k]))).adjusted()
+                         for k in ("min", "max") if constraints.get(k)]
+            precision = max(0, 17 - min(exponents, default=0))
+        scale = 10 ** precision
+        if integer:
+            lower, upper = constraints.get("min"), constraints.get("max")
+        else:
+            # Finite binary64 bounds need at most 309 integer digits. Keep grid
+            # arithmetic exact even at large magnitudes and fine precision.
+            with localcontext() as context:
+                context.prec = 350 + precision
+                lower = (int((Decimal(str(constraints["min"])) * scale).to_integral_value(rounding=ROUND_CEILING))
+                         if constraints.get("min") is not None else None)
+                upper = (int((Decimal(str(constraints["max"])) * scale).to_integral_value(rounding=ROUND_FLOOR))
+                         if constraints.get("max") is not None else None)
+        direction = -1 if lower is None and upper is not None else 1
+        start = lower if lower is not None else upper if upper is not None else scale
+        candidate = entry["next"] if entry["next"] is not None else start
+        if ((lower is not None and candidate < lower) or (upper is not None and candidate > upper)):
+            candidate = start
+        while ((lower is None or candidate >= lower) and (upper is None or candidate <= upper)):
+            try:
+                value = candidate if integer else candidate / scale
+            except OverflowError:
+                break
+            if isinstance(value, float) and not isfinite(value):
+                break
+            if value not in used:
+                used.add(value)
+                entry["next"] = candidate + direction
+                return value
+            if integer:
+                candidate += direction
+            else:
+                successor = nextafter(value, inf if direction > 0 else -inf)
+                if not isfinite(successor):
+                    break
+                with localcontext() as context:
+                    context.prec = 350 + precision
+                    next_grid = int((Decimal.from_float(successor) * scale).to_integral_value(
+                        rounding=ROUND_CEILING if direction > 0 else ROUND_FLOOR
+                    ))
+                candidate = max(candidate + 1, next_grid) if direction > 0 else min(candidate - 1, next_grid)
+        raise ValueError(f"{table}.{column}: unique numeric pool exhausted at the requested precision.")
+    if field_type == "email" or "email" in column:
+        return f"user_{sequence}@example.com"
+    if field_type in ("text", "string", "phone", "address", "url"):
+        return f"{table}-{column}-{sequence}"
+    raise ValueError(f"{table}.{column}: offline unique generation is unavailable for type {field_type}.")
+
+
+def _synthesize_relational_tables(
+    schemas: Dict[str, Any],
+    sample_sizes: Dict[str, int],
+    *,
+    row_offsets: Optional[Dict[str, int]] = None,
+    unique_state: Optional[Dict[Any, Any]] = None,
+) -> Dict[str, pd.DataFrame]:
+    """
+    Intelligent fallback synthesizer that preserves 100% foreign-key referential integrity
+    and causal timelines when running offline or without an active LLM provider.
+    """
+    schemas = normalize_schema_constraints(schemas)
+    dfs: Dict[str, pd.DataFrame] = {}
+    row_offsets = row_offsets if row_offsets is not None else {}
+    unique_state = unique_state if unique_state is not None else {}
+    base_time = datetime.now() - timedelta(days=60)
+
+    for table_idx, (table_name, schema_def) in enumerate(schemas.items()):
+        rows = []
+        n_rows = sample_sizes.get(table_name, 0)
+
+        # Extract fields and foreign keys
+        fields = {k: v for k, v in schema_def.items() if not (k.startswith("__") and k.endswith("__"))}
+        fks = schema_def.get("__foreign_keys__", {})
+
+        offset = row_offsets.get(table_name, 0)
+        for local_index in range(1, n_rows + 1):
+            i = offset + local_index
+            row = {}
+            for col_name, col_info in fields.items():
+                col_type = col_info if isinstance(col_info, str) else col_info.get("type", "text")
+                constraints = col_info.get("constraints", {}) if isinstance(col_info, dict) else {}
+                enum_values = constraints.get("enum")
+
+                # 1. Preserve constrained values, including scenario-ledger row keys.
+                if (constraints.get("unique") or constraints.get("primary_key")) and col_name not in fks:
+                    row[col_name] = _unique_local_value(
+                        table_name, col_name, col_type, constraints, i, unique_state,
+                    )
+                elif enum_values:
+                    row[col_name] = enum_values[(i - 1) % len(enum_values)]
+
+                # 2. Primary keys
+                elif constraints.get("primary_key") or col_name.endswith("_id") and col_name == f"{table_name.lower()}_id":
+                    row[col_name] = i
+
+                # 3. Foreign keys referencing previously generated parent tables
+                elif col_name in fks or col_type == "foreign_key":
+                    fk_target = fks.get(col_name)
+                    parent_table = None
+                    if isinstance(fk_target, str) and "." in fk_target:
+                        parent_table = fk_target.split(".")[0]
+                    elif isinstance(fk_target, (list, tuple)) and len(fk_target) >= 1:
+                        parent_table = fk_target[0]
+                    elif col_name.endswith("_id"):
+                        candidate = col_name[:-3].capitalize()
+                        if candidate in dfs:
+                            parent_table = candidate
+
+                    if parent_table == table_name:
+                        if i == 1 or (i <= max(2, n_rows // 10) and random.random() < 0.4):
+                            row[col_name] = None
+                        else:
+                            row[col_name] = random.randint(1, i - 1)
+                    elif parent_table and parent_table in dfs and not dfs[parent_table].empty:
+                        parent_df = dfs[parent_table]
+                        parent_pk_col = [c for c in parent_df.columns if c.endswith("_id") or "id" in c]
+                        if parent_pk_col:
+                            row[col_name] = random.choice(parent_df[parent_pk_col[0]].tolist())
+                        else:
+                            row[col_name] = random.randint(1, len(parent_df))
+                    else:
+                        row[col_name] = max(1, (i % 20) + 1)
+
+                # 4. Numeric types
+                elif col_type in ("integer", "int"):
+                    min_val = constraints.get("min", 1)
+                    max_val = constraints.get("max", 1000)
+                    row[col_name] = random.randint(int(min_val), int(max_val))
+
+                elif col_type in ("float", "number"):
+                    min_val = constraints.get("min", 10.0)
+                    max_val = constraints.get("max", 500.0)
+                    row[col_name] = round(random.uniform(float(min_val), float(max_val)), 2)
+
+                # 5. Email / date / datetime / text
+                elif col_type == "email" or "email" in col_name:
+                    row[col_name] = f"user_{i}@example.com"
+
+                elif col_type in ("date", "datetime") and col_name.lower() in {
+                    "birth_date",
+                    "date_of_birth",
+                    "dob",
+                }:
+                    birth_date = datetime.now() - timedelta(
+                        days=random.randint(21 * 365, 90 * 365)
+                    )
+                    row[col_name] = (
+                        birth_date.date().isoformat()
+                        if col_type == "date"
+                        else birth_date.isoformat()
+                    )
+
+                elif col_type in ("date", "datetime"):
+                    event_time = base_time + timedelta(days=table_idx * 2, hours=i * 4)
+                    row[col_name] = event_time.date().isoformat() if col_type == "date" else event_time.isoformat()
+
+                elif col_type in ("boolean", "bool"):
+                    row[col_name] = random.choice([True, True, False])
+
+                else:
+                    prefixes = ["ALPHA", "BETA", "STANDARD", "ACTIVE", "COMPLETED", "VERIFIED"]
+                    row[col_name] = f"{random.choice(prefixes)}-{table_name[:3].upper()}-{i}"
+
+            rows.append(row)
+
+        dfs[table_name] = pd.DataFrame(rows)
+        row_offsets[table_name] = offset + n_rows
+
+    return dfs
+
+
+class _LocalTableGenerator:
+    """Expose the offline synthesizer through the core generator protocol."""
+
+    def __init__(self):
+        self._row_offsets: Dict[str, int] = {}
+        self._unique_state: Dict[Any, Any] = {}
+
+    def generate_for_schemas(
+        self,
+        schemas: Dict[str, Any],
+        prompts: Optional[Dict[str, str]] = None,
+        sample_sizes: Optional[Dict[str, int]] = None,
+        **_: Any,
+    ) -> Dict[str, pd.DataFrame]:
+        offsets = dict(self._row_offsets)
+        pending = {
+            key: {**entry, "used": _PendingUniqueValues(entry["used"])}
+            for key, entry in self._unique_state.items()
+        }
+        result = _synthesize_relational_tables(
+            schemas, sample_sizes or {},
+            row_offsets=offsets, unique_state=pending,
+        )
+        for entry in pending.values():
+            used = entry["used"]
+            if isinstance(used, _PendingUniqueValues):
+                used.committed.update(used.added)
+                entry["used"] = used.committed
+        self._row_offsets, self._unique_state = offsets, pending
+        return result
+
+
+def _scenario_schemas(scenario: ScenarioConfiguration) -> Dict[str, Any]:
+    if scenario.schemas:
+        return scenario.schemas
+    return {
+        step: {
+            f"{step.lower()}_id": {
+                "type": "integer",
+                "constraints": {"primary_key": True},
+            },
+            "title": "text",
+            "status": "text",
+            "created_at": "date",
+        }
+        for step in scenario.workflow or ["Entity", "Record"]
+    }
+
+
+def _referential_integrity(
+    dfs: Dict[str, pd.DataFrame],
+    schemas: Dict[str, Any],
+) -> tuple[str, int]:
+    """Calculate foreign-key integrity from generated values, without invented scores."""
+    checked = 0
+    violations = 0
+
+    for table_name, schema_def in schemas.items():
+        child_df = dfs.get(table_name)
+        if child_df is None:
+            continue
+        for child_column, target in schema_def.get("__foreign_keys__", {}).items():
+            if not isinstance(target, str) or "." not in target or child_column not in child_df:
+                continue
+            parent_table, parent_column = target.split(".", 1)
+            parent_df = dfs.get(parent_table)
+            non_null_values = child_df[child_column].dropna()
+            checked += len(non_null_values)
+            if parent_df is None or parent_column not in parent_df:
+                violations += len(non_null_values)
+                continue
+            parent_values = set(parent_df[parent_column].dropna().tolist())
+            violations += int((~non_null_values.isin(parent_values)).sum())
+
+    if checked == 0:
+        return "Not applicable", 0
+    integrity = 100 * (checked - violations) / checked
+    return f"{integrity:.1f}%", violations
+
+
+def _constraint_compliance(
+    dfs: Dict[str, pd.DataFrame],
+    schemas: Dict[str, Any],
+) -> tuple[str, int, int]:
+    return evaluate_schema_constraints(dfs, schemas)[:3]
+
+
+def _temporal_consistency(
+    dfs: Dict[str, pd.DataFrame],
+    schemas: Dict[str, Any],
+) -> tuple[str, int, int]:
+    """Measure child-before-parent temporal violations across declared FK relationships."""
+    checked = 0
+    violations = 0
+
+    def temporal_columns(schema_def: Dict[str, Any]) -> list[str]:
+        columns = []
+        for name, field in schema_def.items():
+            field_type = field if isinstance(field, str) else field.get("type") if isinstance(field, dict) else None
+            if field_type in ("date", "datetime"):
+                columns.append(name)
+        return columns
+
+    for child_table, child_schema in schemas.items():
+        child_df = dfs.get(child_table)
+        if child_df is None:
+            continue
+        child_dates = [c for c in temporal_columns(child_schema) if c in child_df]
+        if not child_dates:
+            continue
+        for child_fk, target in child_schema.get("__foreign_keys__", {}).items():
+            if not isinstance(target, str) or "." not in target or child_fk not in child_df:
+                continue
+            parent_table, parent_pk = target.split(".", 1)
+            parent_schema = schemas.get(parent_table, {})
+            parent_df = dfs.get(parent_table)
+            if parent_df is None or parent_pk not in parent_df:
+                continue
+            parent_dates = [c for c in temporal_columns(parent_schema) if c in parent_df]
+            if not parent_dates:
+                continue
+            child_date = child_dates[0]
+            parent_date = parent_dates[-1]
+            merged = child_df[[child_fk, child_date]].merge(
+                parent_df[[parent_pk, parent_date]],
+                left_on=child_fk,
+                right_on=parent_pk,
+                how="inner",
+                suffixes=("_child", "_parent"),
+            )
+            child_values = pd.to_datetime(merged[f"{child_date}_child"] if child_date == parent_date else merged[child_date], errors="coerce")
+            parent_values = pd.to_datetime(merged[f"{parent_date}_parent"] if child_date == parent_date else merged[parent_date], errors="coerce")
+            comparable = child_values.notna() & parent_values.notna()
+            checked += int(comparable.sum())
+            violations += int((child_values[comparable] < parent_values[comparable]).sum())
+
+    if checked == 0:
+        return "Not evaluated", 0, 0
+    consistency = 100 * (checked - violations) / checked
+    return f"{consistency:.1f}%", violations, checked
+
+
+def _privacy_leakage_metric(dfs: Dict[str, pd.DataFrame]) -> EvaluationMetric:
+    """Measure k-anonymity using recognized quasi-identifier columns."""
+    evaluated_records = 0
+    vulnerable_records = 0
+    minimum_k: Optional[int] = None
+    detected_columns: list[str] = []
+
+    for table_name, df in dfs.items():
+        if df is None or df.empty:
+            continue
+        quasi_identifiers = [
+            column for column in df.columns
+            if str(column).lower() in _QUASI_IDENTIFIER_NAMES
+        ]
+        if not quasi_identifiers:
+            continue
+
+        columns_by_name = {str(column).lower(): column for column in df}
+        subject_id = next(
+            (columns_by_name[name] for name in _SUBJECT_ID_NAMES if name in columns_by_name), None,
+        )
+        groups = df.groupby(quasi_identifiers, dropna=False, sort=False, observed=True)
+        if subject_id is None:
+            group_sizes = groups[quasi_identifiers[0]].transform("size")
+            subject_detail = ""
+        else:
+            group_sizes = groups[subject_id].transform("nunique")
+            subject_detail = f"; distinct subjects by {subject_id}"
+        table_minimum_k = int(group_sizes.min())
+        minimum_k = table_minimum_k if minimum_k is None else min(minimum_k, table_minimum_k)
+        evaluated_records += len(df)
+        vulnerable_records += int((group_sizes < _K_ANONYMITY_THRESHOLD).sum())
+        detected_columns.append(f"{table_name} ({', '.join(map(str, quasi_identifiers))}{subject_detail})")
+
+    if minimum_k is None or evaluated_records == 0:
+        return EvaluationMetric(
+            key="privacy_leakage",
+            label="Privacy leakage risk",
+            status="not_evaluated",
+            value="No quasi-identifiers detected",
+            detail="No populated table contains a recognized quasi-identifier column.",
+        )
+
+    risk_percentage = 100 * vulnerable_records / evaluated_records
+    return EvaluationMetric(
+        key="privacy_leakage",
+        label="Privacy leakage risk",
+        status="pass" if minimum_k >= _K_ANONYMITY_THRESHOLD else "fail",
+        value=f"k={minimum_k}; risk={risk_percentage:.1f}%",
+        detail=(
+            f"Evaluated {evaluated_records} records using {'; '.join(detected_columns)}. "
+            f"{vulnerable_records} records are in equivalence classes smaller than "
+            f"{_K_ANONYMITY_THRESHOLD}."
+        ),
+        violations=vulnerable_records,
+    )
+
+
+def _evaluation_metrics(
+    dfs: Dict[str, pd.DataFrame],
+    schemas: Dict[str, Any],
+    scenario: ScenarioConfiguration,
+    reference_data: Optional[Dict[str, list[Dict[str, Any]]]] = None,
+    return_details: bool = False,
+    return_path_coverage: bool = False,
+) -> tuple:
+    referential_value, referential_violations = _referential_integrity(dfs, schemas)
+    semantic_value, semantic_violations, semantic_checked, semantic_details = evaluate_schema_constraints(dfs, schemas)
+    privacy_metric = _privacy_leakage_metric(dfs)
+    statistical_result = evaluate_statistical_similarity(dfs, schemas, reference_data)
+    definition = _scenario_definition(scenario, schemas)
+    executable_checks = ScenarioEngine.evaluate_checks(definition, dfs)
+    # Use the same temporal/FSM rules as core validation. Choosing arbitrary date
+    # columns by schema order can contradict an explicitly declared workflow.
+    causal_names = {
+        check.name for check in [*definition.checks, *ScenarioEngine.infer_causal_checks(definition)]
+        if check.kind in {"temporal_order", "state_transition", "state_machine"}
+    }
+    causal_checks = [item for item in executable_checks if item["name"] in causal_names]
+    causal_checked = len(causal_checks)
+    causal_violations = sum(item["violations"] for item in causal_checks)
+    causal_value = (
+        f"{100 * sum(item['violations'] == 0 for item in causal_checks) / causal_checked:.1f}%"
+        if causal_checked else "Not evaluated"
+    )
+    check_violations = sum(item["violations"] for item in executable_checks)
+    checked_rules = len(executable_checks)
+    planned_counts = ScenarioEngine.summarize(definition, scenario.record_count).path_counts
+    path_coverage: list[PathCoverage] = []
+    tracked = all(
+        frame.empty or {definition.instance_id_field, definition.path_field}.issubset(frame.columns)
+        for frame in dfs.values()
+    )
+    if tracked:
+        steps = {step.name: step for step in definition.steps}
+        for path in definition.resolved_paths():
+            expected = planned_counts[path.name]
+            path_rows = {
+                table: frame.loc[frame[definition.path_field] == path.name]
+                for table, frame in dfs.items()
+                if not frame.empty
+            }
+            instance_ids = set().union(*(
+                set(rows[definition.instance_id_field].dropna().astype(str))
+                for rows in path_rows.values()
+            ))
+            issues = []
+            if expected == 0:
+                issues.append("No instances were allocated to this path. Increase the instance count or adjust path weights.")
+            if len(instance_ids) != expected:
+                issues.append(f"expected {expected} instances, found {len(instance_ids)}")
+            expected_rows = {
+                steps[name].table: expected * steps[name].records_per_instance
+                for name in path.steps
+            }
+            for table in set(expected_rows) | set(path_rows):
+                rows = path_rows.get(table)
+                actual_rows = len(rows) if rows is not None else 0
+                if actual_rows != expected_rows.get(table, 0):
+                    issues.append(f"{table}: expected {expected_rows.get(table, 0)} rows, found {actual_rows}")
+                if table in expected_rows and rows is not None:
+                    step_ids = set(rows[definition.instance_id_field].dropna().astype(str))
+                    if step_ids != instance_ids:
+                        issues.append(f"{table}: instance IDs differ from the path")
+            path_coverage.append(PathCoverage(
+                path=path.name,
+                expectedInstances=expected,
+                actualInstances=len(instance_ids),
+                status="fail" if issues else "pass",
+                detail="; ".join(issues) if issues else "All planned instances and step rows are present.",
+            ))
+        unexpected_paths = set().union(*(
+            set(frame[definition.path_field].dropna().astype(str))
+            for frame in dfs.values() if not frame.empty
+        )) - set(planned_counts)
+        for name in sorted(unexpected_paths):
+            actual = len(set().union(*(
+                set(frame.loc[frame[definition.path_field] == name, definition.instance_id_field].dropna().astype(str))
+                for frame in dfs.values() if not frame.empty
+            )))
+            path_coverage.append(PathCoverage(
+                path=name, expectedInstances=0, actualInstances=actual,
+                status="fail", detail="Path is not declared in the scenario.",
+            ))
+    coverage_failures = sum(item.status == "fail" for item in path_coverage)
+    coverage_value = (
+        f"{len(path_coverage) - coverage_failures}/{len(path_coverage)} paths matched"
+        if tracked else "Not evaluated"
+    )
+
+    violation_records: list[ViolationRecord] = []
+    for check_item in executable_checks:
+        for detail in check_item.get("details", []):
+            violation_records.append(
+                ViolationRecord(
+                    table=detail["table"],
+                    row=detail["row"],
+                    rule=detail["rule"],
+                    error=detail["error"],
+                )
+            )
+    for path in path_coverage:
+        if path.status == "fail":
+            violation_records.append(ViolationRecord(
+                table="Scenario", row=path.path, rule="scenario_coverage", error=path.detail,
+            ))
+    violation_records.extend(semantic_details)
+
+    def measured_status(violations: int, checked: int) -> Literal["not_evaluated", "pass", "fail"]:
+        if checked == 0:
+            return "not_evaluated"
+        return "pass" if violations == 0 else "fail"
+
+    def binary_status(is_pass: bool) -> Literal["pass", "fail"]:
+        return "pass" if is_pass else "fail"
+
+    metrics = [
+        EvaluationMetric(
+            key="statistical_similarity",
+            label="Statistical similarity",
+            status=statistical_result.status,
+            value=(
+                f"{statistical_result.score:.3f}" if statistical_result.score is not None
+                else "No comparable data" if reference_data else "No reference"
+            ),
+            detail=statistical_result.detail,
+            violations=statistical_result.violations,
+            fieldResults=[
+                StatisticalFieldResult(
+                    table=field.table,
+                    column=field.column,
+                    kind=field.kind,
+                    score=field.score,
+                    ksStatistic=field.ks_statistic,
+                    wassersteinDistance=field.wasserstein_distance,
+                    chiSquareStatistic=field.chi_square_statistic,
+                )
+                for field in statistical_result.evaluated_fields
+            ],
+        ),
+        EvaluationMetric(
+            key="semantic_correctness",
+            label="Semantic correctness",
+            status=measured_status(semantic_violations, semantic_checked),
+            value=semantic_value,
+            detail=(
+                "Checks declared required fields, uniqueness, allowed values or reference code lists, and numeric/date bounds. Violations count failed cell checks."
+                + (f" {semantic_violations - len(semantic_details)} additional schema violation details omitted."
+                   if semantic_violations > len(semantic_details) else "")
+            ),
+            violations=semantic_violations,
+            omittedViolations=semantic_violations - len(semantic_details),
+        ),
+        EvaluationMetric(
+            key="causal_consistency",
+            label="Causal consistency",
+            status=measured_status(causal_violations, causal_checked),
+            value=causal_value,
+            detail="Checks declared and inferred temporal ordering and state-transition rules.",
+            violations=causal_violations,
+        ),
+        EvaluationMetric(
+            key="scenario_coverage",
+            label="Scenario coverage",
+            status=measured_status(coverage_failures, len(path_coverage)) if tracked else "not_evaluated",
+            value=coverage_value,
+            detail="Compares generated instance IDs and step rows with each planned path allocation.",
+            violations=coverage_failures,
+        ),
+        privacy_metric,
+        EvaluationMetric(
+            key="referential_integrity",
+            label="Referential integrity",
+            status=binary_status(referential_violations == 0),
+            value=referential_value,
+            detail="Checks every declared foreign key against generated parent keys.",
+            violations=referential_violations,
+        ),
+        EvaluationMetric(
+            key="declared_rules",
+            label="Declared rule checks",
+            status=measured_status(check_violations, checked_rules),
+            value=(
+                "No executable checks" if checked_rules == 0
+                else f"{checked_rules - sum(bool(item['violations']) for item in executable_checks)}/{checked_rules} checks passed"
+            ),
+            detail=(
+                "Checks machine-readable rules. Free-text rules are provided to the model but need a structured check to be verified."
+            ),
+            violations=check_violations,
+        ),
+    ]
+    evaluated = [metric for metric in metrics if metric.status != "not_evaluated"]
+    result = "fail" if any(metric.status == "fail" for metric in evaluated) else (
+        "pass" if len(evaluated) == len(metrics) else "partial"
+    )
+    total_violations = sum(metric.violations for metric in metrics)
+    if return_details:
+        details = (metrics, result, total_violations, violation_records)
+        return (*details, path_coverage) if return_path_coverage else details
+    return metrics, result, total_violations
+
+
+# ponytail: rendering is sequential, one PDF per row; cap keeps big runs bounded. Parallelize if needed.
+MAX_DOCUMENTS_PER_TEMPLATE = 1000
+
+
+def _no_external_resources(url, *args, **kwargs):
+    """Templates are user-supplied, so WeasyPrint may not fetch files or URLs."""
+    # ponytail: data: images blocked too; allow via weasyprint.URLFetcher(allowed_protocols={"data"}) if needed.
+    raise ValueError("Linked documents cannot load external resources")
+
+
+def _render_documents(dfs: Dict[str, pd.DataFrame], schemas: Dict[str, Any], job_dir: Path) -> None:
+    """Render template tables to <job_dir>/<table>/document_N.<pdf|html> with Syda's template pipeline."""
+    templates = {
+        name: schema for name, schema in schemas.items()
+        if schema.get("__template__") and name in dfs and not dfs[name].empty
+    }
+    if not templates:
+        return
+    with tempfile.TemporaryDirectory() as source_dir:
+        jobs = {}
+        for index, (name, schema) in enumerate(templates.items()):
+            # The platform stores the template inline; the SDK reads it from a file.
+            source = Path(source_dir) / f"template_{index}.html"
+            source.write_text(schema["__template_source__"], encoding="utf-8")
+            jobs[name] = (dfs[name].head(MAX_DOCUMENTS_PER_TEMPLATE), {
+                **schema,
+                "__template_source__": str(source),
+                "__input_file_type__": "html",
+                "__output_file_type__": schema.get("__output_file_type__", "pdf"),
+            })
+        TemplateProcessor(url_fetcher=_no_external_resources).process_template_dataframes(jobs, str(job_dir))
+
+
+def run_generation(
+    job_id: str,
+    scenario: ScenarioConfiguration,
+    provider: dict[str, Any],
+    *,
+    output_dir: Path,
+    update_job,
+    reference_data: Optional[Dict[str, list[Dict[str, Any]]]] = None,
+):
+    """
+    Generation pipeline using syda.generate.SyntheticDataGenerator
+    and saving datasets to disk while persisting job metadata in the database.
+    """
+    job_dir = output_dir
+    job_dir.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+
+    # Stage 1: Inspect & validate schema dependencies
+    update_job(job_id, {
+        "status": "generating",
+        "progress": 20,
+        "current_stage": "Analyzing relational schemas and foreign-key dependencies with Syda",
+    })
+
+    schemas = _scenario_schemas(scenario)
+
+    # Stage 2: Execute generation
+    update_job(job_id, {
+        "status": "generating",
+        "progress": 55,
+        "current_stage": "Generating synthetic records across schema tables",
+    })
+
+    dfs: Dict[str, pd.DataFrame] = {}
+    path_counts: Dict[str, int] = {}
+    definition = _scenario_definition(scenario, schemas)
+    last_reported_progress = [55]
+
+    def report_generation_progress(
+        completed_rows: int,
+        total_rows: int,
+        table_name: str,
+    ) -> None:
+        if total_rows < 1:
+            return
+        progress = 55 + min(29, int(29 * completed_rows / total_rows))
+        if progress > last_reported_progress[0]:
+            last_reported_progress[0] = progress
+            update_job(job_id, {
+                "progress": progress,
+                "current_stage": (
+                    f"Generating {table_name} records "
+                    f"({completed_rows:,}/{total_rows:,} rows)"
+                ),
+            })
+
+    # The provider is fixed when the run is submitted, even if settings change.
+    if provider["id"] != "offline":
+        model_cfg = ModelConfig(provider=provider["id"], model_name=provider["model"], batch_size=10, extra_kwargs={"api_key": provider["key"], **({"base_url": provider["base_url"]} if provider.get("base_url") else {})})
+        generator = SyntheticDataGenerator(model_config=model_cfg)
+    else:
+        generator = _LocalTableGenerator()
+    try:
+        result = ScenarioEngine(generator).generate(
+            definition,
+            scenario.record_count,
+            progress_callback=report_generation_progress,
+        )
+    except ScenarioValidationError as error:
+        result = error.result
+    dfs = result.tables
+    path_counts = result.path_counts
+
+    # Stage 3: Evaluate before publishing any dataset files
+    update_job(job_id, {
+        "status": "evaluating",
+        "progress": 85,
+        "current_stage": "Evaluating causal rules and relational constraints",
+    })
+
+    elapsed = round(time.time() - t0, 1)
+    total_records = sum(len(df) for df in dfs.values())
+    metrics, evaluation_result, total_violations, violation_records, path_coverage = _evaluation_metrics(
+        dfs, schemas, scenario, reference_data=reference_data,
+        return_details=True, return_path_coverage=True
+    )
+    metric_by_key = {metric.key: metric for metric in metrics}
+    table_row_counts = {name: len(df) for name, df in dfs.items()}
+
+    stats = JobStats(
+        causalIntegrity=metric_by_key["causal_consistency"].value,
+        referentialIntegrity=metric_by_key["referential_integrity"].value,
+        compliance=metric_by_key["semantic_correctness"].value,
+        recordsGenerated=total_records,
+        flaggedRecords=total_violations,
+        durationSeconds=elapsed,
+        tableRowCounts=table_row_counts,
+        pathCounts=path_counts,
+        pathCoverage=path_coverage,
+        evaluationMetrics=metrics,
+        evaluationResult=evaluation_result,
+        violations=violation_records,
+    )
+
+    if evaluation_result == "fail":
+        update_job(job_id, {
+            "status": "failed",
+            "progress": 100,
+            "current_stage": "Dataset rejected by validation; review the evaluation report",
+            "stats": stats.model_dump(by_alias=True),
+            "download_url": None,
+        })
+        return
+
+    save_dataframes(
+        {name: df for name, df in dfs.items() if not df.empty},
+        str(job_dir), format="csv",
+    )
+    if any(schema.get("__template__") for schema in schemas.values()):
+        update_job(job_id, {"progress": 95, "current_stage": "Rendering linked documents"})
+        _render_documents(dfs, schemas, job_dir)
+
+    update_job(job_id, {
+        "status": "complete",
+        "progress": 100,
+        "current_stage": "Generation and referential evaluation complete",
+        "stats": stats.model_dump(by_alias=True),
+        "download_url": f"/api/download/{job_id}",
+    })

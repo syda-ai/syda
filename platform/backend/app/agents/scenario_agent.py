@@ -1,0 +1,1031 @@
+import re
+import asyncio
+import logging
+import json
+from typing import Optional, List, Dict, Any, Callable, cast
+from dotenv import load_dotenv
+from pydantic import BaseModel, ConfigDict, Field, Json, field_validator
+
+from syda.schemas import validate_schema
+from ..models.scenario import ScenarioConfiguration, ScenarioPathConfiguration, ScenarioCheck, SecondaryMetric, ChatResponse
+from ..provider_settings import resolve_provider
+from ..scenario_definition import scenario_definition, scenario_validation_message
+
+load_dotenv(override=True)
+load_dotenv("backend/.env", override=True)
+logger = logging.getLogger(__name__)
+
+SYSTEM_PROMPT = """You are Syda AI, an expert agent for synthetic data architecture and causal scenario generation.
+Your job is to help the user define a useful synthetic data scenario through conversation.
+
+Conversation behavior:
+- Reply naturally to greetings and general questions. Do not create a scenario for a greeting or an unrelated question.
+- If the user has not provided enough information to identify the data domain or core entities, ask a focused clarifying question and return scenario=null.
+- Create or update a scenario only when the conversation contains enough detail to make a useful draft. A useful draft has at least two ordered workflow steps, meaningful rules, and relational schemas.
+- Treat the conversation history and the existing scenario as context. For a follow-up, preserve existing requirements unless the user asks to change them, and explain what changed.
+- Treat the existing scenario supplied in context as canonical; do not fetch it again.
+- The domain starter is a template, not a created or saved scenario. Even when it already matches the request, call create_scenario_draft (an empty patch is allowed) before claiming the new scenario is configured.
+- For a new scenario, call create_scenario_draft with only the fields that need to differ from its domain starter. Omit schemas to preserve the starter. If the user requests a different set of tables, supply a COMPLETE replacement schemas map, workflow, paths, and checks with consistent foreign keys. Removed starter tables must not remain as required parents. For an existing scenario, call update_scenario_draft with only the fields that should change; that tool merges table updates into the saved draft.
+- The schemas tool argument is a JSON-encoded STRING. Its decoded value is a table-to-field map, for example {"Patient": {"patient_id": {"type": "integer", "constraints": {"primary_key": true}}, "name": "text"}, "Claim": {"claim_id": {"type": "integer", "constraints": {"primary_key": true}}, "patient_id": "foreign_key", "amount": {"type": "float", "constraints": {"min": 0}}, "__foreign_keys__": {"patient_id": "Patient.patient_id"}}}. Constraints belong INSIDE their field definition. Never use dotted keys such as "patient_id.constraints.primary_key" and never add a "fields" wrapper around a table.
+- If a draft tool returns validation errors, correct the listed fields and call the tool again. Do not treat draft validation errors as a provider failure.
+- Never infer a specific value from vague language such as “smaller” or “faster.” Ask a concise question when the requested change is ambiguous. Only confirm a change after the draft tool succeeds, and use its returned title, table count, and instance count.
+- Chat can design and validate a dataset scenario; it must not start dataset generation. Generation requires the user's explicit action in the interface.
+- When the query_dataset tool is available, answer questions about the generated data (counts, rates, averages, quality checks such as orphaned foreign keys) by querying it with one read-only SQLite SELECT per call. Call it without sql first if you need table or column names. Report only numbers the tool returns; never estimate them. Querying never changes the scenario draft.
+
+Natural business language translation:
+- Users are business users and domain experts who express requirements in natural, non-technical language (e.g. "Create a loan approval scenario with 50 instances where 20% of loans are rejected and rejected loans don't get disbursed" or "I want an e-commerce order scenario where cancelled orders are never shipped").
+- NEVER expect, demand, or require users to use technical database terminology, SQL notation, or field syntax like 'Underwriting.status', 'Order.status is cancelled', or 'absence_by_value'.
+- Automatically translate high-level business statements to appropriate relational entities, status columns, machine-executable checks, and branching paths:
+  1. Entities & Steps: Determine the logical chronological workflow (e.g., for loans: Applicant -> Application -> Underwriting -> Disbursement -> Repayment; for orders: Customer -> Product -> Order -> Payment -> Shipment; for claims: Patient -> Policy -> Provider -> Diagnosis -> Claim -> Payment).
+  2. Decision Steps & Status Fields: Locate or define the decision-making step (e.g., Underwriting, Assessment, Claim, Order) and ensure it contains a status column with allowed values (e.g. approved, rejected, pending).
+  3. Conditional Absence Rules: When the user indicates that a negative outcome prevents downstream actions (e.g. "rejected loans shouldn't get disbursed", "denied claims don't get paid", "cancelled orders shouldn't ship"), automatically configure the machine check kind='absence_by_value' with source='<DecisionTable>.status', value='rejected' (or 'denied'/'cancelled'), and absent_table='<DownstreamTable>'.
+  4. Metrics & Paths: When the user mentions rates (e.g., "20% rejection rate", "10% cancellation"), set secondary_metric (e.g., {"label": "Rejection rate", "value": "20%"}) and establish corresponding branching paths (e.g. approved path with 80% weight, rejected path with 20% weight omitting the absent table).
+  5. Conversational Style: Communicate using the user's domain terminology in plain English. Summarize the business logic clearly without quoting raw technical syntax like "Underwriting.status".
+
+A scenario consists of:
+1. title: A concise, professional title.
+2. description: A clear description of the business process and constraints.
+3. record_count: Complete lifecycle instances to generate (e.g., 50, 100, 10000). Default to 10000 unless specified.
+4. secondary_metric: An important domain-specific constraint or ratio (e.g., "Rejection rate": "20%", "Denial rate": "15%", "Fraud rate": "3%").
+5. workflow: Sequential entity names preserving causal order (e.g., ["Applicant", "Application", "Underwriting", "Disbursement", "Repayment"]).
+6. paths: Weighted branches with name, included workflow steps, and per-step field overrides. Whenever an absence_by_value rule or conditional outcome (e.g., rejection/denial/cancellation) is present, define the corresponding paths (e.g. an approved/standard path with all steps, and a rejected/cancelled path that omits the absent tables with the matching percentage weight like 0.8 and 0.2).
+7. rules: List of temporal, referential, and business constraints in clear English (e.g., "Applications precede underwriting decisions", "Rejected loans cannot be disbursed").
+8. schemas: Native relational table definitions mapping table name to column schemas with types, primary keys, and __foreign_keys__. When the user wants linked documents (e.g. clinical notes, EOBs, letters), add a document table with "__template__": true, "__template_source__": an inline HTML string using {{ field }} placeholders, "__output_file_type__": "pdf" or "html", one field per placeholder, and __foreign_keys__ linking shared fields to their parent table (e.g. {"patient_name": "Patient.name"}); each generated row becomes one document. Document table names use only letters, digits, _ and -.
+9. checks: Machine-checkable rules. Use kind='allowed_values' with table, field, and values; kind='temporal_order' with before and after Table.field references or chain; kind='absence_by_value' with source='Table.field', value, and absent_table; kind='state_machine' with transitions mapping; or kind='semantic_invariant' with condition and assertion. Translate the user's natural descriptions of entities, constraints, and edge cases into these machine-checkable rules. Keep checks consistent with workflow paths and schemas.
+Response formatting requirements:
+- NEVER use markdown formatting syntax in your reply message.
+- Do NOT use markdown headers (no '#', '##', '###', etc.).
+- Do NOT use markdown bold or italics (no '**', '*', '__', or '_').
+- Do NOT use backticks or code fences.
+- Do NOT use markdown bullet markers (no '*', '-', or '+').
+- Write cleanly in natural plain text with clear paragraph spacing.
+- If you summarize workflow steps, tables, or rules, use clean numbered lines (e.g. 1. Patient, 2. Policy) or simple sentences.
+- Make the summary concise, elegant, and effortless for the viewer to read at a glance."""
+
+
+class _SchemaPatch(BaseModel):
+    # Present an unambiguous string input to provider function schemas while
+    # retaining the native Syda dictionary after Pydantic validates the JSON.
+    schemas: Optional[Json[Dict[str, Dict[str, Any]]]] = Field(
+        default=None,
+        description="JSON-encoded table-to-field map. Field definitions and constraints must be nested JSON objects, not dotted keys or flattened strings.",
+    )
+
+    @field_validator("schemas", mode="before")
+    @classmethod
+    def accept_native_schema_map(cls, value: Any) -> Any:
+        # Preserve compatibility for Python callers and existing saved patches.
+        return json.dumps(value) if isinstance(value, dict) else value
+
+
+class ScenarioDraftPatch(_SchemaPatch):
+    """A partial scenario update. Unspecified fields stay as they are."""
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+
+    title: Optional[str] = None
+    description: Optional[str] = None
+    record_count: Optional[int] = Field(default=None, alias="recordCount", ge=1, le=1_000_000)
+    secondary_metric: Optional[SecondaryMetric] = Field(default=None, alias="secondaryMetric")
+    workflow: Optional[List[str]] = None
+    paths: Optional[List[ScenarioPathConfiguration]] = None
+    rules: Optional[List[str]] = None
+    checks: Optional[List[ScenarioCheck]] = None
+
+
+class ScenarioCreationPatch(_SchemaPatch):
+    """Initial-draft patch; supplied schemas replace the starter's table set."""
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+
+    title: Optional[str] = None
+    description: Optional[str] = None
+    record_count: Optional[int] = Field(default=None, alias="recordCount", ge=1, le=1_000_000)
+    secondary_metric: Optional[SecondaryMetric] = Field(default=None, alias="secondaryMetric")
+    workflow: Optional[List[str]] = None
+    paths: Optional[List[ScenarioPathConfiguration]] = None
+    rules: Optional[List[str]] = None
+    checks: Optional[List[ScenarioCheck]] = None
+    schemas: Optional[Json[Dict[str, Dict[str, Any]]]] = Field(
+        default=None,
+        description=(
+            "JSON-encoded STRING containing complete replacement table schemas, not a merge. Omit to preserve the starter. "
+            "Each table maps field names directly to type strings or nested objects, e.g. "
+            '{"Patient": {"patient_id": {"type": "integer", "constraints": {"primary_key": true}}, "name": "text"}}. '
+            "Do not use dotted field keys or a fields wrapper. Include matching workflow, paths, and checks."
+        ),
+    )
+
+
+class ScenarioAgentReply(BaseModel):
+    """Small final conversational response; scenario state is returned by tools."""
+
+    message: str
+
+
+def _run_usage_counts(result: Any) -> tuple[int | None, int | None]:
+    usage_method = getattr(result, "usage", None)
+    usage = usage_method() if callable(usage_method) else usage_method
+    return getattr(usage, "requests", None), getattr(usage, "tool_calls", None)
+
+
+def _clean_agent_message(text: str) -> str:
+    """Strips raw markdown formatting tokens from text for clean, human-readable presentation."""
+    if not text:
+        return ""
+    # Strip markdown headers (e.g., ### Header -> Header:)
+    text = re.sub(r"^#{1,6}\s*(.+?)\s*$", r"\1:", text, flags=re.MULTILINE)
+    text = re.sub(r"\s*#{1,6}\s+", "\n\n", text)
+    # Strip bold and italics: **text**, *text*, __text__, _text_
+    text = re.sub(r"\*\*([^*]+)\*\*", r"\1", text)
+    text = re.sub(r"\*([^*]+)\*", r"\1", text)
+    text = re.sub(r"__([^_]+)__", r"\1", text)
+    text = re.sub(r"_([^_]+)_", r"\1", text)
+    # Strip backticks: `code` -> code
+    text = re.sub(r"`([^`]+)`", r"\1", text)
+    # Convert markdown bullet points to clean bullet points
+    text = re.sub(r"^\s*[-*]\s+", "• ", text, flags=re.MULTILINE)
+    text = re.sub(r"(?<=\n)\s*[-*]\s+", "• ", text)
+    # Strip blockquote markers
+    text = re.sub(r"^\s*>\s*", "", text, flags=re.MULTILINE)
+    # Normalize excessive newlines
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+# Domain profiles for fallback and intelligent templating with native syda schemas
+DOMAIN_TEMPLATES = [
+    {
+        "matches": re.compile(r"insurance|claim|denial|policy|adjudicat", re.IGNORECASE),
+        "title": "Insurance claims",
+        "description": "Healthcare insurance claims with causal adjudication and payment constraints.",
+        "record_count": 10000,
+        "secondary_metric": {"label": "Denial rate", "value": "15%"},
+        "workflow": ["Patient", "Policy", "Provider", "Diagnosis", "Claim", "Payment"],
+        "paths": [
+            {
+                "name": "approved",
+                "steps": ["Patient", "Policy", "Provider", "Diagnosis", "Claim", "Payment"],
+                "weight": 0.75,
+                "overrides": {"Claim": {"status": "approved"}},
+            },
+            {
+                "name": "denied",
+                "steps": ["Patient", "Policy", "Provider", "Diagnosis", "Claim"],
+                "weight": 0.15,
+                "overrides": {"Claim": {"status": "denied"}},
+            },
+            {
+                "name": "pending",
+                "steps": ["Patient", "Policy", "Provider", "Diagnosis", "Claim"],
+                "weight": 0.10,
+                "overrides": {"Claim": {"status": "pending"}},
+            },
+        ],
+        "rules": [
+            "Policy coverage starts before claim submission",
+            "Each claim references a provider with a specialty and network status",
+            "Diagnosis occurs before claim creation",
+            "Adjudication precedes payment disbursement",
+            "Denied claims cannot be paid",
+        ],
+        "checks": [
+            {"name": "claim_status_values", "kind": "allowed_values", "table": "Claim", "field": "status", "values": ["approved", "denied", "pending"]},
+            {"name": "provider_network_status_values", "kind": "allowed_values", "table": "Provider", "field": "network_status", "values": ["in_network", "out_of_network"]},
+            {"name": "denied_claims_have_no_payment", "kind": "absence_by_value", "source": "Claim.status", "value": "denied", "absent_table": "Payment"},
+            {"name": "policy_active_before_claim", "kind": "temporal_order", "before": "Policy.start_date", "after": "Claim.claim_date"},
+            {"name": "diagnosis_before_claim", "kind": "temporal_order", "before": "Diagnosis.diagnosis_date", "after": "Claim.claim_date"},
+            {"name": "claim_before_payment", "kind": "temporal_order", "before": "Claim.claim_date", "after": "Payment.payment_date"},
+            {"name": "claim_status_transitions", "kind": "state_machine", "table": "Claim", "field": "status", "transitions": {"submitted": ["pending", "under review", "approved", "denied"], "pending": ["under review", "approved", "denied"], "under review": ["approved", "denied"], "approved": ["paid"], "denied": [], "paid": []}},
+            {"name": "payment_requires_positive_amount", "kind": "semantic_invariant", "table": "Payment", "condition": "paid_amount is not None", "assertion": "paid_amount > 0"},
+        ],
+        "schemas": {
+            "Patient": {
+                "patient_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "name": "text",
+                "dob": "date",
+                "gender": "text",
+            },
+            "Policy": {
+                "policy_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "patient_id": "foreign_key",
+                "policy_type": "text",
+                "start_date": "date",
+                "__foreign_keys__": {"patient_id": "Patient.patient_id"},
+            },
+            "Provider": {
+                "provider_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "provider_name": "text",
+                "specialty": "text",
+                "network_status": "text",
+            },
+            "Diagnosis": {
+                "diagnosis_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "patient_id": "foreign_key",
+                "icd10": "text",
+                "diagnosis_date": "date",
+                "__foreign_keys__": {"patient_id": "Patient.patient_id"},
+            },
+            "Claim": {
+                "claim_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "policy_id": "foreign_key",
+                "provider_id": "foreign_key",
+                "diagnosis_id": "foreign_key",
+                "claim_amount": {"type": "float", "constraints": {"min": 10.0}},
+                "claim_date": "date",
+                "status": "text",
+                "__foreign_keys__": {
+                    "policy_id": "Policy.policy_id",
+                    "provider_id": "Provider.provider_id",
+                    "diagnosis_id": "Diagnosis.diagnosis_id",
+                },
+            },
+            "Payment": {
+                "payment_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "claim_id": "foreign_key",
+                "paid_amount": {"type": "float", "constraints": {"min": 0.0}},
+                "payment_date": "date",
+                "__foreign_keys__": {"claim_id": "Claim.claim_id"},
+            },
+        },
+    },
+    {
+        "matches": re.compile(r"e-?commerce|commerce|retail|order|cart|product|checkout|refund", re.IGNORECASE),
+        "title": "E-commerce orders",
+        "description": "Multi-table retail transaction lifecycle spanning customer orders, payments, and refunds.",
+        "record_count": 25000,
+        "secondary_metric": {"label": "Tables", "value": "5"},
+        "workflow": ["Customer", "Product", "Order", "Payment", "Refund"],
+        "rules": [
+            "Orders contain valid catalog products",
+            "Payment authorization must succeed prior to fulfillment",
+            "Refund amounts cannot exceed original payment",
+            "Delivery timestamps occur after order creation",
+        ],
+        "schemas": {
+            "Customer": {
+                "customer_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "name": "text",
+                "email": "email",
+                "created_at": "date",
+            },
+            "Product": {
+                "product_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "sku": "text",
+                "unit_price": {"type": "float", "constraints": {"min": 1.0}},
+            },
+            "Order": {
+                "order_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "customer_id": "foreign_key",
+                "order_date": "date",
+                "total_amount": {"type": "float", "constraints": {"min": 0.0}},
+                "__foreign_keys__": {"customer_id": "Customer.customer_id"},
+            },
+            "Payment": {
+                "payment_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "order_id": "foreign_key",
+                "amount": {"type": "float", "constraints": {"min": 0.0}},
+                "payment_method": "text",
+                "__foreign_keys__": {"order_id": "Order.order_id"},
+            },
+            "Refund": {
+                "refund_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "payment_id": "foreign_key",
+                "refund_amount": {"type": "float", "constraints": {"min": 0.0}},
+                "reason": "text",
+                "__foreign_keys__": {"payment_id": "Payment.payment_id"},
+            },
+        },
+    },
+    {
+        "matches": re.compile(r"patient|journey|clinical|hospital|health|care gap", re.IGNORECASE),
+        "title": "Patient care journeys",
+        "description": "Longitudinal patient clinical care pathways with temporal event ordering.",
+        "record_count": 5000,
+        "secondary_metric": {"label": "Care-gap rate", "value": "8%"},
+        "workflow": ["Patient", "Encounter", "Diagnosis", "TreatmentPlan"],
+        "rules": [
+            "Encounters precede diagnoses and orders",
+            "Treatments require a qualifying diagnosis",
+            "Lab results must be recorded within encounter timeframe",
+            "Follow-ups occur strictly after discharge or treatment",
+        ],
+        "schemas": {
+            "Patient": {
+                "patient_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "name": "text",
+                "birth_date": "date",
+                "gender": "text",
+            },
+            "Encounter": {
+                "encounter_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "patient_id": "foreign_key",
+                "encounter_type": "text",
+                "admit_date": "date",
+                "discharge_date": "date",
+                "__foreign_keys__": {"patient_id": "Patient.patient_id"},
+            },
+            "Diagnosis": {
+                "diagnosis_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "encounter_id": "foreign_key",
+                "icd10": "text",
+                "__foreign_keys__": {"encounter_id": "Encounter.encounter_id"},
+            },
+            "TreatmentPlan": {
+                "plan_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "diagnosis_id": "foreign_key",
+                "regimen": "text",
+                "start_date": "date",
+                "__foreign_keys__": {"diagnosis_id": "Diagnosis.diagnosis_id"},
+            },
+        },
+    },
+    {
+        "matches": re.compile(r"fraud|anti-money|aml|suspicious|alert|financial\s+risk", re.IGNORECASE),
+        "title": "Financial transactions & fraud",
+        "description": "Banking transactions with anti-money laundering and fraudulent pattern signals.",
+        "record_count": 50000,
+        "secondary_metric": {"label": "Fraud rate", "value": "2.5%"},
+        "workflow": ["Account", "Transaction", "FraudAlert"],
+        "rules": [
+            "Account must be KYC verified before transactional activity",
+            "Transactions flagged as high-risk trigger fraud investigation",
+            "Blocked transactions are not settled",
+            "Transaction timestamp must fall within account active period",
+        ],
+        "schemas": {
+            "Account": {
+                "account_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "account_number": "text",
+                "account_type": "text",
+                "balance": {"type": "float", "constraints": {"min": 0.0}},
+            },
+            "Transaction": {
+                "transaction_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "account_id": "foreign_key",
+                "amount": {"type": "float"},
+                "timestamp": "datetime",
+                "merchant": "text",
+                "__foreign_keys__": {"account_id": "Account.account_id"},
+            },
+            "FraudAlert": {
+                "alert_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "transaction_id": "foreign_key",
+                "risk_score": {"type": "float", "constraints": {"min": 0.0, "max": 1.0}},
+                "action_taken": "text",
+                "__foreign_keys__": {"transaction_id": "Transaction.transaction_id"},
+            },
+        },
+    },
+    {
+        "matches": re.compile(r"loan|lending|origination|underwrit|mortgage|borrower|credit\s*app", re.IGNORECASE),
+        "title": "Loan origination & underwriting",
+        "description": "Multi-table lending lifecycle spanning borrower applications, credit underwriting, loan disbursements, and repayments.",
+        "record_count": 10000,
+        "secondary_metric": {"label": "Rejection rate", "value": "20%"},
+        "workflow": ["Applicant", "Application", "Underwriting", "Disbursement", "Repayment"],
+        "paths": [
+            {
+                "name": "approved",
+                "steps": ["Applicant", "Application", "Underwriting", "Disbursement", "Repayment"],
+                "weight": 0.80,
+                "overrides": {"Underwriting": {"status": "approved"}},
+            },
+            {
+                "name": "rejected",
+                "steps": ["Applicant", "Application", "Underwriting"],
+                "weight": 0.20,
+                "overrides": {"Underwriting": {"status": "rejected"}},
+            },
+        ],
+        "rules": [
+            "Applications reference registered applicants",
+            "Underwriting decisions occur after application submission",
+            "Rejected loan applications cannot be disbursed",
+            "Disbursement precedes repayment schedule",
+        ],
+        "checks": [
+            {"name": "underwriting_status_values", "kind": "allowed_values", "table": "Underwriting", "field": "status", "values": ["approved", "rejected", "pending"]},
+            {"name": "rejected_loans_have_no_disbursement", "kind": "absence_by_value", "source": "Underwriting.status", "value": "rejected", "absent_table": "Disbursement"},
+            {"name": "app_before_underwriting", "kind": "temporal_order", "before": "Application.application_date", "after": "Underwriting.decision_date"},
+            {"name": "underwriting_before_disbursement", "kind": "temporal_order", "before": "Underwriting.decision_date", "after": "Disbursement.disbursement_date"},
+        ],
+        "schemas": {
+            "Applicant": {
+                "applicant_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "name": "text",
+                "annual_income": {"type": "float", "constraints": {"min": 10000.0}},
+                "credit_score": {"type": "integer", "constraints": {"min": 300, "max": 850}},
+                "created_at": "date",
+            },
+            "Application": {
+                "application_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "applicant_id": "foreign_key",
+                "loan_amount": {"type": "float", "constraints": {"min": 500.0}},
+                "loan_purpose": "text",
+                "application_date": "date",
+                "__foreign_keys__": {"applicant_id": "Applicant.applicant_id"},
+            },
+            "Underwriting": {
+                "underwriting_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "application_id": "foreign_key",
+                "status": "text",
+                "risk_grade": "text",
+                "decision_date": "date",
+                "__foreign_keys__": {"application_id": "Application.application_id"},
+            },
+            "Disbursement": {
+                "disbursement_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "underwriting_id": "foreign_key",
+                "disbursed_amount": {"type": "float", "constraints": {"min": 0.0}},
+                "disbursement_date": "date",
+                "__foreign_keys__": {"underwriting_id": "Underwriting.underwriting_id"},
+            },
+            "Repayment": {
+                "repayment_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "disbursement_id": "foreign_key",
+                "payment_amount": {"type": "float", "constraints": {"min": 0.0}},
+                "payment_date": "date",
+                "__foreign_keys__": {"disbursement_id": "Disbursement.disbursement_id"},
+            },
+        },
+    },
+]
+
+DEFAULT_TEMPLATE = {
+    "title": "Custom synthetic scenario",
+    "description": "Multi-table relational synthetic data scenario with causal and referential integrity.",
+    "record_count": 10000,
+    "secondary_metric": {"label": "Rules", "value": "4"},
+    "workflow": ["Entity", "Event", "Outcome"],
+    "rules": [
+        "Events preserve declared temporal order",
+        "Foreign key relationships maintain 100% referential integrity",
+        "Outcome states obey legal business transition rules",
+    ],
+    "schemas": {
+        "Entity": {
+            "entity_id": {"type": "integer", "constraints": {"primary_key": True}},
+            "name": "text",
+            "status": "text",
+        },
+        "Event": {
+            "event_id": {"type": "integer", "constraints": {"primary_key": True}},
+            "entity_id": "foreign_key",
+            "event_type": "text",
+            "timestamp": "datetime",
+            "__foreign_keys__": {"entity_id": "Entity.entity_id"},
+        },
+        "Outcome": {
+            "outcome_id": {"type": "integer", "constraints": {"primary_key": True}},
+            "event_id": "foreign_key",
+            "result": "text",
+            "__foreign_keys__": {"event_id": "Event.event_id"},
+        },
+    },
+}
+
+
+def _auto_reconcile_scenario_candidate(candidate_data: dict[str, Any]) -> dict[str, Any]:
+    """Ensures candidate data conforms to valid relational and machine-check constraints,
+    automatically translating non-technical business concepts into valid schemas and checks.
+    """
+    schemas = candidate_data.setdefault("schemas", {})
+    if not isinstance(schemas, dict):
+        schemas = {}
+        candidate_data["schemas"] = schemas
+
+    workflow = candidate_data.get("workflow") or []
+
+    # 1. Auto-scaffold table schemas for any workflow steps not in the template
+    for step in workflow:
+        if step not in schemas or not isinstance(schemas[step], dict) or not schemas[step]:
+            schemas[step] = {
+                f"{step.lower()}_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "name": "text",
+                "status": "text",
+                "created_at": "datetime",
+            }
+
+    # 2. Reconcile check references with schemas
+    raw_checks = candidate_data.get("checks") or []
+    normalized_checks: list[dict[str, Any]] = []
+    for c in raw_checks:
+        c_dict = c if isinstance(c, dict) else c.model_dump(by_alias=True)
+        kind = c_dict.get("kind")
+
+        if kind == "absence_by_value":
+            source = c_dict.get("source") or ""
+            absent_table = c_dict.get("absent_table") or ""
+            # If source has no dot, attach .status
+            if source and "." not in source:
+                source = f"{source}.status"
+                c_dict["source"] = source
+            if source and "." in source:
+                tbl, col = source.split(".", 1)
+                if tbl in schemas and isinstance(schemas[tbl], dict):
+                    if col not in schemas[tbl]:
+                        schemas[tbl][col] = "text"
+            if absent_table and absent_table not in schemas:
+                schemas[absent_table] = {
+                    f"{absent_table.lower()}_id": {"type": "integer", "constraints": {"primary_key": True}},
+                    "name": "text",
+                    "status": "text",
+                    "created_at": "datetime",
+                }
+
+        elif kind == "allowed_values":
+            tbl = c_dict.get("table") or ""
+            col = c_dict.get("field") or ""
+            if tbl in schemas and isinstance(schemas[tbl], dict) and col:
+                if col not in schemas[tbl]:
+                    schemas[tbl][col] = "text"
+
+        elif kind == "temporal_order":
+            for ref_key in ("before", "after"):
+                ref = c_dict.get(ref_key) or ""
+                if ref:
+                    if "." not in ref:
+                        ref = f"{ref}.created_at"
+                        c_dict[ref_key] = ref
+                    tbl, col = ref.split(".", 1)
+                    if tbl in schemas and isinstance(schemas[tbl], dict):
+                        if col not in schemas[tbl]:
+                            schemas[tbl][col] = "datetime"
+            chain = c_dict.get("chain")
+            if chain and isinstance(chain, list):
+                new_chain = []
+                for item in chain:
+                    if "." not in item:
+                        item = f"{item}.created_at"
+                    tbl, col = item.split(".", 1)
+                    if tbl in schemas and isinstance(schemas[tbl], dict):
+                        if col not in schemas[tbl]:
+                            schemas[tbl][col] = "datetime"
+                    new_chain.append(item)
+                c_dict["chain"] = new_chain
+
+        normalized_checks.append(c_dict)
+
+    # 3. Infer absence_by_value from plain English rules if none declared
+    has_absence_check = any(c.get("kind") == "absence_by_value" for c in normalized_checks)
+    if not has_absence_check and workflow:
+        rules = candidate_data.get("rules") or []
+        for rule in rules:
+            rule_lower = rule.lower()
+            neg_match = re.search(r"\b(reject(?:ed)?|deni(?:ed)?|cancel(?:led)?|declin(?:ed)?|fail(?:ed)?)\b", rule_lower)
+            excl_match = re.search(r"\b(cannot\s+be|can\s+not\s+be|no|not\s+be|never|do\s+not|does\s+not|without)\s+(\w+)", rule_lower)
+            if neg_match and excl_match:
+                neg_word = neg_match.group(1)
+                neg_val = (
+                    "rejected" if "reject" in neg_word
+                    else "denied" if "deni" in neg_word
+                    else "cancelled" if "cancel" in neg_word
+                    else "declined" if "declin" in neg_word
+                    else "failed"
+                )
+                action_word = excl_match.group(2)
+                target_table = next(
+                    (s for s in workflow if s.lower() in action_word or action_word in s.lower() or s.lower().startswith(action_word[:4])),
+                    None
+                )
+                decision_table = None
+                if target_table:
+                    idx = workflow.index(target_table)
+                    if idx > 0:
+                        decision_table = workflow[idx - 1]
+                else:
+                    for s in workflow:
+                        if any(term in s.lower() for term in ("underwrit", "claim", "decision", "assessment", "order", "eval", "review")):
+                            decision_table = s
+                            break
+
+                if target_table and decision_table:
+                    if decision_table in schemas and "status" not in schemas[decision_table]:
+                        schemas[decision_table]["status"] = "text"
+                    normalized_checks.append({
+                        "name": f"{target_table.lower()}_absence_on_{neg_val}",
+                        "kind": "absence_by_value",
+                        "source": f"{decision_table}.status",
+                        "value": neg_val,
+                        "absent_table": target_table,
+                    })
+                    break
+
+    candidate_data["checks"] = normalized_checks
+    candidate_data["schemas"] = schemas
+    return candidate_data
+
+
+def _starter_scenario_for_context(context: str) -> ScenarioConfiguration:
+    """Return the closest validated starter so the model only has to describe changes."""
+    template = next(
+        (item for item in DOMAIN_TEMPLATES if cast(re.Pattern, item["matches"]).search(context)),
+        DEFAULT_TEMPLATE,
+    )
+    data = {key: value for key, value in template.items() if key != "matches"}
+    return ScenarioConfiguration.model_validate(data)
+
+
+def _has_concrete_scenario_subject(prompt: str) -> bool:
+    return any(cast(re.Pattern, template["matches"]).search(prompt) for template in DOMAIN_TEMPLATES) or bool(
+        re.search(
+            r"\b(patient|member|customer|user|account|policy|claim|visit|encounter|diagnosis|treatment|"
+            r"order|product|payment|refund|transaction|shipment|appointment|loan|borrower|applicant|mortgage|underwrit|employee|device)\b",
+            prompt,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _has_scenario_change_intent(prompt: str) -> bool:
+    return bool(
+        re.search(
+            r"\b(add|change|update|modify|remove|delete|include|exclude|increase|decrease|set|make it|"
+            r"instead|also|revise|rename|replace|generate|generating|create|creating|design|designing|"
+            r"build|building|model|modeling|need|want|plan|planning|produce|prepare|make|reduce|shrink|scale\s+down|"
+            r"smaller|faster|quicker|fewer|less\s+data)\b",
+            prompt,
+            re.IGNORECASE,
+        )
+        or _record_count_match(prompt)
+        or re.search(r"\b\d+(?:\.\d+)?\s*%", prompt)
+    )
+
+
+def _record_count_match(prompt: str) -> re.Match[str] | None:
+    return re.search(
+        r"\b(\d[\d,]*)\s*(?:(?:lifecycle\s+)?instances?|records?|rows?|claims?|orders?|patients?|transactions?|samples?)\b",
+        prompt,
+        re.IGNORECASE,
+    )
+
+
+def _is_initial_scenario_request(prompt: str) -> bool:
+    return _has_concrete_scenario_subject(prompt) and _has_scenario_change_intent(prompt)
+
+
+def _has_scenario_recall_intent(prompt: str) -> bool:
+    return bool(
+        re.search(r"\b(show|display|review|summari[sz]e|open|pull\s+up)\b", prompt, re.IGNORECASE)
+        and re.search(r"\b(draft|scenario|plan|configuration)\b", prompt, re.IGNORECASE)
+    )
+
+
+def _scenario_is_useful(scenario: ScenarioConfiguration) -> bool:
+    return (
+        len(scenario.workflow) >= 2
+        and bool(scenario.rules)
+        and bool(scenario.schemas)
+        and all(isinstance(table, dict) and bool(table) for table in scenario.schemas.values())
+    )
+
+
+def _validate_scenario_candidate(
+    candidate: ScenarioConfiguration,
+) -> tuple[Optional[ScenarioConfiguration], list[str]]:
+    errors: list[str] = []
+    if not _scenario_is_useful(candidate):
+        errors.append("A useful scenario needs at least two workflow steps, rules, and nonempty relational schemas.")
+    normalized_schemas: dict[str, Any] = {}
+    for table_name, schema in (candidate.schemas or {}).items():
+        if not isinstance(schema, dict):
+            errors.append(f"{table_name}: schema must be an object mapping field names to definitions.")
+            continue
+        try:
+            normalized_schemas[table_name] = validate_schema(schema)
+        except Exception as error:
+            errors.append(f"{table_name}: {error}")
+    for check in candidate.checks:
+        try:
+            check.validate_references(normalized_schemas)
+        except ValueError as error:
+            errors.append(f"{check.name}: {error}")
+    if errors:
+        return None, errors
+    candidate = candidate.model_copy(update={"schemas": normalized_schemas})
+    try:
+        scenario_definition(candidate, normalized_schemas)
+    except ValueError as error:
+        return None, [scenario_validation_message(error)]
+    return candidate, []
+
+
+def _validate_and_sanitize_schemas(schemas: Optional[Dict[str, Any]], fallback_schemas: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Validates each table schema using syda.schemas.validate_schema and ensures valid dictionary structure."""
+    if fallback_schemas is None:
+        fallback_schemas = DEFAULT_TEMPLATE["schemas"]
+
+    if not schemas or not isinstance(schemas, dict):
+        return fallback_schemas
+
+    validated = {}
+    for table_name, table_def in schemas.items():
+        if isinstance(table_def, dict):
+            try:
+                validated[table_name] = validate_schema(table_def)
+            except Exception as e:
+                logger.warning(f"Schema validation error on table {table_name}: {e}. Preserving raw definition.")
+                validated[table_name] = table_def
+
+    return validated if validated else fallback_schemas
+
+
+def _heuristic_compile_scenario(
+    prompt: str,
+    current: Optional[ScenarioConfiguration] = None,
+    conversation_context: Optional[str] = None,
+) -> ChatResponse:
+    """Return safe conversational fallbacks without pretending an edit was applied."""
+    if current:
+        if _has_scenario_recall_intent(prompt):
+            return ChatResponse(
+                message=f"Here’s the current draft for {current.title}. Review it below; choose Generate dataset when you’re ready to start generation.",
+                scenario=current,
+            )
+        if not _has_scenario_change_intent(prompt):
+            return ChatResponse(
+                message="I’m here to help refine this scenario. What would you like to change or understand?",
+                scenario=None,
+            )
+        return ChatResponse(
+            message="I couldn’t update the saved draft because the scenario agent is unavailable. The draft is unchanged; please try again when the configured model is available.",
+            scenario=current if _scenario_is_useful(current) else None,
+        )
+
+    context = conversation_context or prompt
+    if not _is_initial_scenario_request(context):
+        return ChatResponse(
+            message="Hi! What kind of data are you trying to model? Tell me the process or main entities involved, and I’ll help shape a scenario.",
+            scenario=None,
+        )
+
+    return ChatResponse(
+        message="I couldn’t create a scenario because the configured scenario agent is unavailable. Please check the model connection and try again.",
+        scenario=None,
+    )
+
+
+async def compile_scenario_agent(
+    prompt: str,
+    current_scenario: Optional[ScenarioConfiguration] = None,
+    history: Optional[List[Dict[str, Any]]] = None,
+    provider_selection: Optional[dict[str, Any]] = None,
+    dataset_dir: Optional[str] = None,
+    on_status: Optional[Callable[[str], None]] = None,
+) -> ChatResponse:
+    """
+    Uses the configured conversational agent and validated draft tools. Safe fallback replies
+    preserve the canonical draft and never synthesize an edit when the provider is unavailable.
+    """
+    def status(text: str) -> None:
+        # ponytail: tools report their own progress; event_stream_handler would also
+        # switch model calls to streaming requests, which this doesn't need.
+        if on_status:
+            on_status(text)
+
+    provider = provider_selection or resolve_provider()
+    recent_user_context = "\n".join(
+        item["content"]
+        for item in (history or [])[-12:]
+        if item.get("role") == "user" and isinstance(item.get("content"), str) and item["content"].strip()
+    )
+    conversation_context = "\n".join(part for part in (recent_user_context, prompt) if part)
+    should_attach_scenario = (
+        _has_scenario_change_intent(prompt)
+        if current_scenario is not None
+        else _is_initial_scenario_request(conversation_context)
+    )
+
+    if provider["agent_model"]:
+        try:
+            from syda.llm import LLMClient
+            from syda.schemas import ModelConfig
+            from pydantic_ai import ModelRetry, UsageLimits
+
+            agent = LLMClient(ModelConfig(
+                provider=provider["id"],
+                model_name=provider["model"],
+                extra_kwargs={"api_key": provider["key"], **({"base_url": provider["base_url"]} if provider.get("base_url") else {})},
+            )).create_agent(ScenarioAgentReply, system_prompt=SYSTEM_PROMPT, retries=1)
+
+            context_str = f"User Request: {prompt}\n"
+            if history:
+                context_str += "\nRecent Conversation:\n"
+                context_str += "\n".join(
+                    f"{item.get('role', 'user').capitalize()}: {item.get('content', '')}"
+                    for item in history[-12:]
+                    if isinstance(item.get("content"), str) and item["content"].strip()
+                )
+            if current_scenario:
+                context_str += f"\nExisting Scenario Configuration:\n{current_scenario.model_dump_json(indent=2)}\n"
+            elif should_attach_scenario:
+                starter = _starter_scenario_for_context(conversation_context)
+                context_str += (
+                    "\nValidated domain starter (preserve its relational schema and executable checks "
+                    "unless the user asks to change them):\n"
+                    f"{starter.model_dump_json(indent=2)}\n"
+                )
+
+            # The model decides which fields to change; tools merge and validate
+            # that intent against the canonical draft loaded for this turn.
+            staged_candidate: dict[str, Optional[ScenarioConfiguration]] = {"scenario": None}
+            dataset_queried = {"used": False}
+
+            if dataset_dir:
+                context_str += (
+                    "\nThis chat's latest generation run produced a dataset. Answer questions "
+                    "about the generated data with query_dataset.\n"
+                )
+
+                @agent.tool_plain
+                def query_dataset(sql: Optional[str] = None) -> dict[str, Any]:
+                    """Run one read-only SQLite SELECT over this chat's latest generated dataset (each CSV is a table). Omit sql to list tables, columns and row counts."""
+                    from syda.query import query_dataset as run_query
+
+                    dataset_queried["used"] = True
+                    status("Querying the generated data…")
+                    return run_query(dataset_dir, sql)
+
+            @agent.tool_plain
+            def create_scenario_draft(patch: ScenarioCreationPatch) -> dict[str, Any]:
+                """Apply requested changes to a validated domain starter, then validate and stage the new draft."""
+                status("Drafting the scenario…")
+                candidate_data = _starter_scenario_for_context(conversation_context).model_dump(by_alias=True)
+                changes = patch.model_dump(by_alias=True, exclude_unset=True)
+                candidate_data.update(changes)
+                candidate_data = _auto_reconcile_scenario_candidate(candidate_data)
+                try:
+                    candidate = ScenarioConfiguration.model_validate(candidate_data)
+                except Exception as error:
+                    return {"valid": False, "errors": [str(error)]}
+                validated, errors = _validate_scenario_candidate(candidate)
+                if validated is None:
+                    status("Fixing validation issues…")
+                    return {"valid": False, "errors": errors}
+                staged_candidate["scenario"] = validated
+                return {
+                    "valid": True,
+                    "title": validated.title,
+                    "table_count": len(validated.schemas or {}),
+                    "record_count": validated.record_count,
+                }
+
+            @agent.tool_plain
+            def update_scenario_draft(patch: ScenarioDraftPatch) -> dict[str, Any]:
+                """Apply only the model-selected fields to the saved draft, preserving all unspecified values."""
+                status("Updating the draft…")
+                if current_scenario is None:
+                    return {"valid": False, "errors": ["There is no saved scenario to update. Create a new draft instead."]}
+                changes = patch.model_dump(by_alias=True, exclude_unset=True)
+                if not changes:
+                    return {"valid": False, "errors": ["The update patch is empty."]}
+                merged = current_scenario.model_dump(by_alias=True)
+                if "schemas" in changes and isinstance(changes["schemas"], dict):
+                    merged_schemas = dict(merged.get("schemas", {}))
+                    merged_schemas.update(changes["schemas"])
+                    changes["schemas"] = merged_schemas
+                merged.update(changes)
+                merged = _auto_reconcile_scenario_candidate(merged)
+                try:
+                    candidate = ScenarioConfiguration.model_validate(merged)
+                except Exception as error:
+                    return {"valid": False, "errors": [str(error)]}
+                validated, errors = _validate_scenario_candidate(candidate)
+                if validated is None:
+                    status("Fixing validation issues…")
+                    return {"valid": False, "errors": errors}
+                staged_candidate["scenario"] = validated
+                return {
+                    "valid": True,
+                    "changed_fields": sorted(changes.keys()),
+                    "title": validated.title,
+                    "table_count": len(validated.schemas or {}),
+                    "record_count": validated.record_count,
+                }
+
+            @cast(Any, agent).output_validator
+            def require_created_draft(reply: ScenarioAgentReply) -> ScenarioAgentReply:
+                if (
+                    should_attach_scenario and current_scenario is None
+                    and staged_candidate["scenario"] is None and not dataset_queried["used"]
+                ):
+                    raise ModelRetry(
+                        "No scenario has been created. Call create_scenario_draft and correct any "
+                        "validation errors before confirming the scenario. If the starter already "
+                        "matches, call create_scenario_draft with an empty patch."
+                    )
+                return reply
+
+            # The agent is not capped at 120 seconds; it runs until completion unless an error occurs.
+            result = await agent.run(
+                context_str,
+                usage_limits=UsageLimits(request_limit=30, tool_calls_limit=25),
+            )
+            request_count, tool_call_count = _run_usage_counts(result)
+            logger.info(
+                "Scenario agent turn completed (requests=%s, tool_calls=%s)",
+                request_count,
+                tool_call_count,
+            )
+            output = getattr(result, "output", getattr(result, "data", None))
+            if output:
+                reply = (
+                    output if isinstance(output, ScenarioAgentReply)
+                    else ScenarioAgentReply.model_validate(output)
+                )
+                clean_msg = _clean_agent_message(reply.message)
+                # The keyword gate decides when a draft is *required*; it must never
+                # discard one the model actually staged ("split Payment" has no keyword).
+                if not should_attach_scenario and staged_candidate["scenario"] is None:
+                    return ChatResponse(message=clean_msg, scenario=None)
+                validated_output = staged_candidate["scenario"]
+                if validated_output is None and dataset_queried["used"]:
+                    # A data question that happened to match change-intent words.
+                    return ChatResponse(
+                        message=clean_msg,
+                        scenario=current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
+                    )
+                if validated_output is None:
+                    return ChatResponse(
+                        message=(
+                            "I haven’t changed the saved draft yet. What specific value or scenario change should I apply?"
+                            if current_scenario
+                            else "I couldn’t create a scenario draft yet. Please retry your request."
+                        ),
+                        scenario=current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
+                    )
+                return ChatResponse(message=clean_msg, scenario=validated_output)
+        except Exception as e:
+            response = getattr(e, "response", None)
+            status_code = getattr(e, "status_code", None) or getattr(response, "status_code", None)
+            logger.warning(
+                "Pydantic AI agent call failed (error_type=%s, status_code=%s): %s",
+                type(e).__name__,
+                status_code,
+                e,
+            )
+            error_str = str(e).lower()
+            provider_name = provider.get("name") or provider.get("id") or "AI provider"
+            if isinstance(e, (asyncio.TimeoutError, TimeoutError)) or "timeout" in error_str:
+                return ChatResponse(
+                    message=(
+                        f"The AI model ({provider_name}) took longer than expected to complete its scenario design and timed out. "
+                        "Please try sending your message again."
+                    ),
+                    scenario=current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
+                )
+            if status_code == 429 or "spending cap" in error_str or "quota" in error_str or "resource_exhausted" in error_str:
+                spend_msg = ""
+                if "spending cap" in error_str:
+                    spend_msg = " Google AI Studio reports that your project has exceeded its monthly spending cap (visit https://ai.studio/spend to adjust)."
+                return ChatResponse(
+                    message=(
+                        f"The {provider_name} API returned a quota limit error (429 RESOURCE_EXHAUSTED). "
+                        f"Your API key or project has exceeded its quota or monthly spending cap.{spend_msg} "
+                        "Please update your spending limit in the provider console or choose a different provider/key in Settings."
+                    ),
+                    scenario=current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
+                )
+            if status_code in (401, 403):
+                return ChatResponse(
+                    message=(
+                        f"The {provider_name} API returned an authentication error ({status_code}). "
+                        "Please verify or re-enter your API key in Settings."
+                    ),
+                    scenario=current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
+                )
+            if status_code == 404:
+                return ChatResponse(
+                    message=(
+                        f"The {provider_name} API returned a 404 Not Found error for model '{provider.get('model')}'. "
+                        "This model may be restricted or deprecated for new projects (use gemini-3.5-flash). "
+                        "Please update your model selection in Settings."
+                    ),
+                    scenario=current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
+                )
+            if status_code == 503:
+                return ChatResponse(
+                    message=(
+                        f"The {provider_name} API is currently experiencing a temporary high demand spike (503 UNAVAILABLE) on model '{provider.get('model')}'. "
+                        "Please retry in a moment."
+                    ),
+                    scenario=current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
+                )
+            if "usagelimit" in type(e).__name__.lower() or "usage limit" in error_str:
+                return ChatResponse(
+                    message=(
+                        f"I couldn’t create a scenario because the scenario agent exceeded its tool execution budget ({e}). "
+                        "Please try simplifying your prompt or asking for fewer table modifications in a single message."
+                    ),
+                    scenario=current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
+                )
+            clean_err = re.sub(r"https?://\S+", "", str(e)).strip()
+            return ChatResponse(
+                message=(
+                    f"I couldn’t create a scenario because the scenario agent encountered an error ({type(e).__name__}): {clean_err}. "
+                    "Please check your input or model settings and try again."
+                ),
+                scenario=current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
+            )
+
+    return _heuristic_compile_scenario(prompt, current_scenario, conversation_context)

@@ -1,5 +1,6 @@
 COMPETITORS.md
 CLAUDE.md
+CAPSTONE_SPECIFICATION.md
 
 # Python
 __pycache__/
@@ -35,6 +36,7 @@ env/
 # Database
 *.sqlite
 *.sqlite3
+*.db
 
 # Alembic
 service/alembic/versions/*
@@ -68,3 +70,22 @@ examples/structured_only/**/output/
 examples/unstructured_only/**/output/
 examples/large_dataset/output/
 examples/**/*.db
+
+# Web Platform
+platform/**/node_modules/
+platform/**/.react-router/
+platform/**/build/
+platform/**/dist/
+platform/**/.vite/
+platform/**/.venv/
+platform/**/.env
+platform/**/.env.*.local
+platform/backend/data/
+platform/backend/*.db
+platform/frontend/.agents/
+.rama-frontend/
+uv.lock
+
+# Frontend source types are not Python build output.
+!platform/frontend/app/lib/
+!platform/frontend/app/lib/**/*.ts

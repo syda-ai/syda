@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Scenario engine** — deterministic, ledger-first generation for weighted multi-table business workflows, including exact path allocation, per-instance identity and foreign-key alignment, shared-value bindings, ordered timestamps, context-aware LLM enrichment, and post-generation integrity validation.
+- **`query_dataset` MCP tool** — chat with a generated dataset. Loads every `<table>.csv` in `output_dir` into an in-memory SQLite database and runs a single read-only `SELECT`/`WITH` query (writes, `ATTACH` and `PRAGMA` are denied by a SQLite authorizer; results capped at `max_rows`). Call without `sql` to list tables, columns and row counts. The assistant writes the SQL, so users can ask "what % of claims were denied?" or check quality (orphaned FKs, out-of-range values) in plain English.
+- **Dataset Q&A in the studio chat** — the scenario agent gets a `query_dataset` tool over the conversation's newest completed run (owned by the same user), so users can ask questions about generated data right in the chat. The logic lives in `syda/query.py`, which has no MCP dependency; the MCP server wraps it.
 
 ## [0.4.0] - 2026-08-08
 
