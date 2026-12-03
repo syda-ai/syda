@@ -4,6 +4,7 @@ import html
 import uuid
 import logging
 import zipfile
+from math import isfinite
 from urllib.parse import quote
 from pathlib import Path
 from typing import Dict, Any, Literal, Optional
@@ -331,13 +332,13 @@ def _evaluation_report_payload(job_id: str, stats: JobStats) -> Dict[str, Any]:
         "recordsGenerated": stats.records_generated,
         "pathCounts": stats.path_counts,
         "pathCoverage": [item.model_dump(by_alias=True) for item in stats.path_coverage],
-        "metrics": [metric.model_dump(by_alias=True, exclude_none=True) for metric in stats.evaluation_metrics],
+        "metrics": [json.loads(metric.model_dump_json(by_alias=True, exclude_none=True)) for metric in stats.evaluation_metrics],
         "violations": [violation.model_dump(by_alias=True) for violation in stats.violations],
     }
 
 
 def _format_report_number(value: Optional[float]) -> str:
-    return "—" if value is None else f"{value:.6g}"
+    return "—" if value is None or not isfinite(value) else f"{value:.6g}"
 
 
 def _evaluation_report_html(
@@ -369,7 +370,7 @@ def _evaluation_report_html(
         field_rows = "".join(
             "<tr>"
             f"<td>{html.escape(field.table)}</td><td>{html.escape(field.column)}</td><td>{html.escape(field.kind)}</td>"
-            f"<td>{field.score:.6g}</td><td>{_format_report_number(field.ks_statistic)}</td>"
+            f"<td>{_format_report_number(field.score)}</td><td>{_format_report_number(field.ks_statistic)}</td>"
             f"<td>{_format_report_number(field.wasserstein_distance)}</td>"
             f"<td>{_format_report_number(field.chi_square_statistic)}</td></tr>"
             for field in statistical.field_results

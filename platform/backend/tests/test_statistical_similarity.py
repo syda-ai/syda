@@ -150,3 +150,20 @@ def test_matching_uneven_categorical_distribution_scores_one():
     assert result.score == 1.0
     assert result.evaluated_fields[0].chi_square_statistic == 0.0
 
+
+def test_boolean_csv_values_match_generated_booleans():
+    schemas = {"Claim": {"approved": "boolean"}}
+    generated = {"Claim": pd.DataFrame({"approved": [True, True, False, False]})}
+    reference = {"Claim": [{"approved": value} for value in ("true", "true", "false", "false")]}
+    result = evaluate_statistical_similarity(generated, schemas, reference)
+    assert result.status == "pass"
+    assert result.score == 1.0
+
+
+def test_non_finite_reference_values_cannot_produce_a_passing_numeric_score():
+    schemas = {"Claim": {"amount": "float"}}
+    generated = {"Claim": pd.DataFrame({"amount": [1.0, 1.0]})}
+    reference = {"Claim": [{"amount": "Infinity"}, {"amount": "Infinity"}]}
+    result = evaluate_statistical_similarity(generated, schemas, reference)
+    assert result.status == "not_evaluated"
+    assert result.evaluated_fields == ()

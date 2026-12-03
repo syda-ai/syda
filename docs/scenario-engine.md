@@ -185,8 +185,15 @@ The platform also verifies scenario path coverage against the deterministic plan
 evaluation report lists each path's expected and observed instance counts, status,
 and any missing or extra step rows. The observed counts come from generated
 `scenario_instance_id` and `scenario_path` values. A mismatch fails the quality
-gate and appears in the violation report. Runs without those tracking fields
-report path coverage as `not_evaluated`.
+gate and appears in the violation report. Every declared path needs at least one
+instance. If a path was allocated zero instances, increase the batch size or
+adjust the path weights. Runs without tracking fields report path coverage as
+`not_evaluated`.
+
+The privacy check counts distinct subjects within each quasi-identifier group
+when a recognized subject ID is present, such as `patient_id`. Repeated claims
+for the same patient contribute one subject. The reported risk percentage is
+the share of evaluated rows in undersized groups.
 
 ### Schema semantic checks in the platform
 
@@ -253,3 +260,24 @@ Built-in previews, JSON downloads, database exports, and dataset queries read
 CSV floats with round-trip precision so distinct validated values remain
 distinct. When reading CSV files directly with pandas, use
 `pd.read_csv(path, float_precision="round_trip")` to preserve the same values.
+
+### Integrated synthetic claims check
+
+The integration test submits a natural-language claims request to the scenario
+agent using a deterministic test model. It saves and edits the resulting draft,
+validates the schema, estimates cost, and runs the offline worker with a
+synthetic reference sample. It verifies the persisted JSON and HTML reports
+and checks the dataset download gate.
+
+| Case | Paid / denied / review instances | Result |
+| --- | --- | --- |
+| Positive payments | 6 / 3 / 3 | Passed all seven metrics and produced 30 downloadable rows. |
+| Zero payments | 6 / 3 / 3 | Failed schema semantics and the positive-payment rule. The report retained both violations. |
+| One-instance batch | 1 / 0 / 0 | Failed scenario coverage and the privacy threshold. The two absent paths were recorded as failures. |
+
+Run the three cases from the repository root with:
+
+```sh
+uv run --project platform/backend --extra test pytest -q -o addopts= \
+  platform/backend/tests/test_generation_api.py -k claims_evaluation
+```

@@ -101,3 +101,10 @@ export interface SavedConversation extends SavedConversationSummary {
   scenarioDraft?: ScenarioConfiguration | null;
   draftVersion: number;
 }
+
+export type ReferenceData = Record<string, Record<string, unknown>[]>;
+export type ReferenceAttachment = {
+  data: ReferenceData;
+  fileName: string;
+  schemaSummary: string;
+};

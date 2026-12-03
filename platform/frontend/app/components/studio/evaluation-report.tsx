@@ -183,7 +183,7 @@ export function EvaluationReport({ stats, jobId }: { stats?: JobStats; jobId?: s
                     <TableCell className="font-medium">{path.path}</TableCell>
                     <TableCell className="tabular-nums">{path.expectedInstances.toLocaleString()}</TableCell>
                     <TableCell className="tabular-nums">{path.actualInstances.toLocaleString()}</TableCell>
-                    <TableCell><Badge variant={statusVariant[path.status]}>{path.status}</Badge></TableCell>
+                    <TableCell><Badge className={statusPresentation[path.status].badgeClassName} variant={path.status === "fail" ? "destructive" : "outline"}>{statusPresentation[path.status].label}</Badge></TableCell>
                     <TableCell className="max-w-xs whitespace-normal text-muted-foreground">{path.detail}</TableCell>
                   </TableRow>
                 ))}

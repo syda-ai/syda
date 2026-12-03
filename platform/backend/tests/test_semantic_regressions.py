@@ -272,3 +272,15 @@ def test_invalid_precision_is_rejected_before_generation(precision):
         normalize_schema_constraints({"Claim": {"code": {"type": "float", "constraints": {
             "unique": True, "decimals": precision,
         }}}})
+
+
+def test_offline_unique_numeric_enum_respects_bounds():
+    schemas = {"Claim": {"code": {"type": "integer", "constraints": {
+        "unique": True, "enum": [1, 2, 3, 4], "min": 2, "max": 3,
+    }}}}
+    generator = _LocalTableGenerator()
+    tables = generator.generate_for_schemas(schemas, sample_sizes={"Claim": 2})
+    assert tables["Claim"]["code"].tolist() == [2, 3]
+    assert evaluate_schema_constraints(tables, schemas)[1] == 0
+    with pytest.raises(ValueError, match="unique value pool exhausted"):
+        generator.generate_for_schemas(schemas, sample_sizes={"Claim": 1})

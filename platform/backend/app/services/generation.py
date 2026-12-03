@@ -28,6 +28,7 @@ from .schema_evaluation import evaluate_schema_constraints, normalize_schema_con
 logger = logging.getLogger(__name__)
 
 _K_ANONYMITY_THRESHOLD = 3
+_SUBJECT_ID_NAMES = ("patient_id", "member_id", "person_id", "customer_id")
 _QUASI_IDENTIFIER_NAMES = frozenset(
     {"age", "birth_date", "date_of_birth", "dob", "gender", "postal_code", "sex", "zip", "zip_code"}
 )
@@ -54,6 +55,12 @@ def _unique_local_value(table, column, field_type, constraints, sequence, state)
                 or constraints.get("primary_key"))
     if constraints.get("enum") is not None or field_type in ("boolean", "bool"):
         pool = constraints.get("enum", [False, True])
+        if field_type in ("integer", "int", "number", "float"):
+            lower, upper = constraints.get("min"), constraints.get("max")
+            pool = [
+                value for value in pool
+                if value is None or ((lower is None or value >= lower) and (upper is None or value <= upper))
+            ]
         start = entry["next"] or 0
         start = start if start < len(pool) else 0
         for indexes in (range(start, len(pool)), range(start)):
@@ -409,16 +416,22 @@ def _privacy_leakage_metric(dfs: Dict[str, pd.DataFrame]) -> EvaluationMetric:
         if not quasi_identifiers:
             continue
 
-        working = df[quasi_identifiers].copy()
-        working["__privacy_row__"] = range(len(working))
-        group_sizes = working.groupby(
-            quasi_identifiers, dropna=False, sort=False
-        )["__privacy_row__"].transform("size")
+        columns_by_name = {str(column).lower(): column for column in df}
+        subject_id = next(
+            (columns_by_name[name] for name in _SUBJECT_ID_NAMES if name in columns_by_name), None,
+        )
+        groups = df.groupby(quasi_identifiers, dropna=False, sort=False, observed=True)
+        if subject_id is None:
+            group_sizes = groups[quasi_identifiers[0]].transform("size")
+            subject_detail = ""
+        else:
+            group_sizes = groups[subject_id].transform("nunique")
+            subject_detail = f"; distinct subjects by {subject_id}"
         table_minimum_k = int(group_sizes.min())
         minimum_k = table_minimum_k if minimum_k is None else min(minimum_k, table_minimum_k)
-        evaluated_records += len(working)
+        evaluated_records += len(df)
         vulnerable_records += int((group_sizes < _K_ANONYMITY_THRESHOLD).sum())
-        detected_columns.append(f"{table_name} ({', '.join(map(str, quasi_identifiers))})")
+        detected_columns.append(f"{table_name} ({', '.join(map(str, quasi_identifiers))}{subject_detail})")
 
     if minimum_k is None or evaluated_records == 0:
         return EvaluationMetric(
@@ -493,6 +506,8 @@ def _evaluation_metrics(
                 for rows in path_rows.values()
             ))
             issues = []
+            if expected == 0:
+                issues.append("No instances were allocated to this path. Increase the instance count or adjust path weights.")
             if len(instance_ids) != expected:
                 issues.append(f"expected {expected} instances, found {len(instance_ids)}")
             expected_rows = {
@@ -565,7 +580,10 @@ def _evaluation_metrics(
             key="statistical_similarity",
             label="Statistical similarity",
             status=statistical_result.status,
-            value="No reference" if statistical_result.score is None else f"{statistical_result.score:.3f}",
+            value=(
+                f"{statistical_result.score:.3f}" if statistical_result.score is not None
+                else "No comparable data" if reference_data else "No reference"
+            ),
             detail=statistical_result.detail,
             violations=statistical_result.violations,
             fieldResults=[

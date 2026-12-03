@@ -1,7 +1,7 @@
 """Statistical distribution comparisons for generated and reference datasets."""
 
 from dataclasses import dataclass
-from math import sqrt
+from math import isfinite, sqrt
 from typing import Any, Dict, Iterable, Literal, Mapping, Sequence
 
 import pandas as pd
@@ -107,6 +107,8 @@ def _numeric_similarity(
 ) -> FieldSimilarity | None:
     generated_values = pd.to_numeric(generated, errors="coerce").dropna().astype(float)
     reference_values = pd.to_numeric(reference, errors="coerce").dropna().astype(float)
+    generated_values = generated_values[generated_values.map(isfinite)]
+    reference_values = reference_values[reference_values.map(isfinite)]
     if len(generated_values) < _MIN_SAMPLE_SIZE or len(reference_values) < _MIN_SAMPLE_SIZE:
         return None
 
@@ -114,6 +116,8 @@ def _numeric_similarity(
     distance = float(wasserstein_distance(generated_values, reference_values))
     reference_range = float(reference_values.max() - reference_values.min())
     reference_scale = reference_range or max(abs(float(reference_values.mean())), 1.0)
+    if not all(map(isfinite, (ks_statistic, distance, reference_scale))):
+        return None
     wasserstein_similarity = 1.0 / (1.0 + (distance / reference_scale))
     score = _clamp(((1.0 - ks_statistic) + wasserstein_similarity) / 2.0)
     return FieldSimilarity(
@@ -126,14 +130,26 @@ def _numeric_similarity(
     )
 
 
+def _boolean_category(value: Any) -> str | None:
+    normalized = str(value).strip().casefold()
+    if normalized in {"true", "1", "t", "yes", "y", "on"}:
+        return "true"
+    if normalized in {"false", "0", "f", "no", "n", "off"}:
+        return "false"
+    return None
+
+
 def _categorical_similarity(
     table: str,
     column: str,
     generated: pd.Series,
     reference: pd.Series,
+    *,
+    boolean: bool = False,
 ) -> FieldSimilarity | None:
-    generated_values = generated.dropna().map(str)
-    reference_values = reference.dropna().map(str)
+    canonicalize = _boolean_category if boolean else str
+    generated_values = generated.dropna().map(canonicalize).dropna()
+    reference_values = reference.dropna().map(canonicalize).dropna()
     if len(generated_values) < _MIN_SAMPLE_SIZE or len(reference_values) < _MIN_SAMPLE_SIZE:
         return None
 
@@ -217,7 +233,9 @@ def evaluate_statistical_similarity(
                 )
             elif kind == "categorical":
                 result = _categorical_similarity(
-                    table, column, generated_frame[column], reference_frame[column]
+                    table, column, generated_frame[column], reference_frame[column],
+                    boolean=_field_type(field) in {"bool", "boolean"}
+                    or pd.api.types.is_bool_dtype(generated_frame[column]),
                 )
             else:
                 result = None
@@ -257,4 +275,3 @@ def evaluate_statistical_similarity(
             f"Lowest scores: {_lowest_scores(evaluated)}."
         ),
     )
-

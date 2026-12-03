@@ -9,7 +9,7 @@ import { Button } from "~/components/ui/button";
 import { Card, CardContent } from "~/components/ui/card";
 import { Spinner } from "~/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/components/ui/tabs";
-import type { CostEstimate, SavedScenario, ScenarioConfiguration } from "~/lib/studio-types";
+import type { CostEstimate, ReferenceAttachment, SavedScenario, ScenarioConfiguration } from "~/lib/studio-types";
 
 export function meta({}: Route.MetaArgs) {
   return [{ title: "Scenario editor — Syda" }];
@@ -27,6 +27,7 @@ export default function ScenarioEditor() {
   const { scenarioId } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
+  const referenceAttachment = (location.state as { referenceAttachment?: ReferenceAttachment } | null)?.referenceAttachment;
   const search = new URLSearchParams(location.search);
   const requestedReturnTo = search.get("returnTo");
   const returnTo = requestedReturnTo?.startsWith("/app") ? requestedReturnTo : undefined;
@@ -91,7 +92,11 @@ export default function ScenarioEditor() {
       const validation = await validationResponse.json() as { valid: boolean; schema_errors?: string[] };
       if (!validation.valid) throw new Error(validation.schema_errors?.join(" ") || "Fix the scenario configuration before generating.");
       if (dirty) await save();
-      const response = await fetch("/api/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scenario: draft, scenarioId }) });
+      const response = await fetch("/api/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scenario: draft, scenarioId, referenceData: referenceAttachment?.data }),
+      });
       if (!response.ok) {
         const body = await response.json().catch(() => undefined) as { detail?: string } | undefined;
         throw new Error(body?.detail ?? `Could not start generation (${response.status}).`);
@@ -101,6 +106,7 @@ export default function ScenarioEditor() {
         navigate(returnTo, {
           state: {
             editedScenario: draft,
+            referenceAttachment,
             messageId: returnMessageId,
             generatedRun: {
               messageId: returnMessageId,
@@ -125,7 +131,7 @@ export default function ScenarioEditor() {
     try {
       if (dirty) await save();
       navigate(returnTo, {
-        state: draft && returnMessageId ? { editedScenario: draft, messageId: returnMessageId, scenarioId } : null,
+        state: draft && returnMessageId ? { editedScenario: draft, messageId: returnMessageId, scenarioId, referenceAttachment } : null,
       });
     } catch {
       // Keep the editor open so the user can correct or retry a failed save.

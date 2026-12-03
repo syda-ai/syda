@@ -65,7 +65,7 @@ import { Progress, ProgressLabel, ProgressValue } from "~/components/ui/progress
 import { AppShell } from "~/components/studio/app-shell";
 import { CleanMessageText } from "~/components/studio/clean-message-text";
 import { DataPreview } from "~/components/studio/data-preview";
-import type { ChatRunReference, CostEstimate, GenerationJob, SavedConversation, ScenarioConfiguration } from "~/lib/studio-types";
+import type { ChatRunReference, CostEstimate, GenerationJob, ReferenceAttachment, ReferenceData, SavedConversation, ScenarioConfiguration } from "~/lib/studio-types";
 
 export function meta({}: Route.MetaArgs) {
   return [
@@ -113,14 +113,6 @@ type SydaMessage = UIMessage<{ scenarioId?: string }, { scenario: ScenarioConfig
 
 type ChatRun = ChatRunReference;
 
-type ReferenceRow = Record<string, unknown>;
-type ReferenceData = Record<string, ReferenceRow[]>;
-type ReferenceAttachment = {
-  data: ReferenceData;
-  fileName: string;
-  schemaSummary: string;
-};
-
 function parseReferenceData(text: string): ReferenceData {
   let parsed: unknown;
   try {
@@ -144,7 +136,7 @@ function parseReferenceData(text: string): ReferenceData {
       if (!row || typeof row !== "object" || Array.isArray(row) || !Object.keys(row).length) {
         throw new Error(`Reference table ${table} row ${index + 1} must be a non-empty object.`);
       }
-      return row as ReferenceRow;
+      return row as Record<string, unknown>;
     });
   }
   return referenceData;
@@ -591,6 +583,7 @@ export default function Home() {
     scenarioId?: string;
     messageId: string;
     generatedRun?: ChatRun;
+    referenceAttachment?: ReferenceAttachment;
   } | undefined>(undefined);
   const persistedSnapshotRef = useRef("");
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -626,6 +619,7 @@ export default function Home() {
       scenarioId?: string;
       messageId?: string;
       generatedRun?: ChatRun;
+      referenceAttachment?: ReferenceAttachment;
     } | null;
     if (returnState?.schemaSource) {
       setSource(returnState.schemaSource);
@@ -655,6 +649,7 @@ export default function Home() {
         ? runs
         : [...runs, returnState.generatedRun!]);
     }
+    if (returnState.referenceAttachment) setReferenceAttachment(returnState.referenceAttachment);
     editorReturnRef.current = undefined;
   }, [conversationId, loadedConversationId, setMessages]);
 
@@ -922,7 +917,9 @@ export default function Home() {
     // ponytail: the editor hands scenarioId back on return; leaving it with browser Back loses that link for a first save.
     const id = await saveMessageScenario(scenario, messageId);
     const returnTo = conversationId ? `/app/${conversationId}` : "/app";
-    navigate(`/scenarios/${id}?returnTo=${encodeURIComponent(returnTo)}&messageId=${encodeURIComponent(messageId)}`);
+    navigate(`/scenarios/${id}?returnTo=${encodeURIComponent(returnTo)}&messageId=${encodeURIComponent(messageId)}`, {
+      state: { referenceAttachment },
+    });
   };
 
   const startGeneration = async (scenario: ScenarioConfiguration, messageId: string) => {

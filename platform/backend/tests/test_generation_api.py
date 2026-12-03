@@ -1,5 +1,6 @@
 import csv
 import io
+import json
 import uuid
 import zipfile
 import pytest
@@ -12,7 +13,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app import database, job_queue, job_runner
-from app.api import generation
+from app.api import agent, generation
 from app.main import app
 from app.models.entities import JobRecord
 from app.models.user import User
@@ -154,6 +155,7 @@ def test_generation_reports_and_downloads_the_rows_it_created(monkeypatch, tmp_p
             "value": "No reference",
             "detail": "Provide a reference sample to compare numeric and categorical distributions.",
             "violations": 0,
+            "omittedViolations": 0,
             "fieldResults": [],
         }
         declared_rules = next(
@@ -172,6 +174,7 @@ def test_generation_reports_and_downloads_the_rows_it_created(monkeypatch, tmp_p
             "value": "No quasi-identifiers detected",
             "detail": "No populated table contains a recognized quasi-identifier column.",
             "violations": 0,
+            "omittedViolations": 0,
         }
 
         download = client.get(result["downloadUrl"])
@@ -990,3 +993,126 @@ def test_preview_pages_one_table_filtered_by_column_value(monkeypatch, tmp_path)
         other = User(id=uuid.uuid4(), email="other@example.com", hashed_password="x", is_active=True, is_superuser=False, is_verified=True)
         app.dependency_overrides[require_authenticated] = lambda: other
         assert client.get(f"/api/preview/{job_id}?table=Child").status_code == 404
+
+
+def test_privacy_leakage_counts_distinct_patients_in_a_claim_group():
+    claims = pd.DataFrame({"patient_id": [42, 42, 42], "age": [40, 40, 40]})
+    metric = generation._privacy_leakage_metric({"Claim": claims})
+    assert metric.status == "fail"
+    assert metric.value == "k=1; risk=100.0%"
+
+    claims["patient_id"] = [42, 43, 44]
+    assert generation._privacy_leakage_metric({"Claim": claims}).status == "pass"
+
+
+def _claims_demo(count: int, amount: int) -> dict:
+    return {
+        "title": "Synthetic claims outcomes",
+        "description": "Track paid, denied, and in-review claims.",
+        "recordCount": count,
+        "secondaryMetric": {"label": "Paths", "value": "3"},
+        "workflow": ["Patient", "Claim", "Payment"],
+        "rules": ["Paid claims have a positive payment."],
+        "schemas": {
+            "Patient": {
+                "patient_id": {"type": "integer", "primary_key": True},
+                "age": {"type": "integer", "min": 40, "max": 40},
+            },
+            "Claim": {
+                "claim_id": {"type": "integer", "primary_key": True},
+                "patient_id": "foreign_key",
+                "__foreign_keys__": {"patient_id": "Patient.patient_id"},
+                "submitted_on": "date",
+                "status": {"type": "text", "enum": ["paid", "denied", "review"]},
+            },
+            "Payment": {
+                "payment_id": {"type": "integer", "primary_key": True},
+                "claim_id": "foreign_key",
+                "__foreign_keys__": {"claim_id": "Claim.claim_id"},
+                "paid_on": "date",
+                "amount": {"type": "integer", "min": 1},
+            },
+        },
+        "paths": [
+            {"name": "paid", "steps": ["Patient", "Claim", "Payment"],
+             "weight": 2, "overrides": {"Claim": {"status": "paid"}, "Payment": {"amount": amount}}},
+            {"name": "denied", "steps": ["Patient", "Claim"],
+             "weight": 1, "overrides": {"Claim": {"status": "denied"}}},
+            {"name": "review", "steps": ["Patient", "Claim"],
+             "weight": 1, "overrides": {"Claim": {"status": "review"}}},
+        ],
+        "checks": [
+            {"name": "pay_after_submission", "kind": "temporal_order",
+             "before": "Claim.submitted_on", "after": "Payment.paid_on"},
+            {"name": "payment_is_positive", "kind": "semantic_invariant",
+             "table": "Payment", "expression": "amount > 0"},
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "count, amount, expected, missing_paths",
+    [(12, 100, "pass", set()), (12, 0, "fail", set()), (1, 100, "fail", {"denied", "review"})],
+)
+def test_claims_evaluation_reports_integrate_all_metrics(
+    monkeypatch, tmp_path, count, amount, expected, missing_paths,
+):
+    from test_scenario_agent_mocked import _fake_llm, _ScenarioToolTestModel
+
+    # Keep provider output deterministic while exercising the actual draft tool.
+    draft = _claims_demo(count, 100)
+    patch = {**draft, "schemas": json.dumps(draft["schemas"])}
+    _fake_llm(monkeypatch, _ScenarioToolTestModel(
+        tool_name="create_scenario_draft", tool_args=patch, final_message="Drafted the three claims outcomes.",
+    ))
+    monkeypatch.setattr(agent, "resolve_provider", lambda *_: {
+        "id": "gemini", "model": "test", "agent_model": "google:test", "key": "test",
+    })
+    reference = {"Patient": [{"age": 40}, {"age": 40}, {"age": 40}]}
+
+    with _client(monkeypatch, tmp_path) as client:
+        compiled = client.post("/api/agent/chat/complete", json={
+            "prompt": f"Generate {count} synthetic healthcare claims with paid, denied and review paths.",
+        })
+        assert compiled.status_code == 200 and compiled.json()["scenario"], compiled.text
+        scenario = compiled.json()["scenario"]
+        saved = client.post("/api/scenarios", json=scenario)
+        assert saved.status_code == 201
+        scenario_id = saved.json()["id"]
+
+        # Use the saved draft, with the same edit a demo operator can make in Studio.
+        scenario["paths"][0]["overrides"]["Payment"]["amount"] = amount
+        edited = client.put(f"/api/scenarios/{scenario_id}", json=scenario)
+        assert edited.status_code == 200
+        scenario = edited.json()["configuration"]
+        validation = client.post("/api/validate", json={"scenario": scenario})
+        assert validation.status_code == 200 and validation.json()["valid"], validation.text
+        estimate = client.post("/api/estimate", json={"scenario": scenario})
+        assert estimate.status_code == 200
+        assert estimate.json()["estimatedCostUsd"] == 0
+        created = client.post("/api/generate", json={
+            "scenario": scenario, "scenarioId": scenario_id, "referenceData": reference,
+        })
+        assert created.status_code == 200
+        job_id = created.json()["jobId"]
+        status = client.get(f"/api/status/{job_id}").json()
+        report = client.get(f"/api/evaluation/{job_id}/report").json()
+        html_report = client.get(f"/api/evaluation/{job_id}/report?format=html").text
+        metrics = {metric["key"]: metric for metric in report["metrics"]}
+
+        assert report["result"] == expected
+        assert metrics["statistical_similarity"]["status"] == ("pass" if count > 1 else "not_evaluated")
+        assert metrics["causal_consistency"]["status"] == "pass"
+        assert {path["path"] for path in report["pathCoverage"] if path["status"] == "fail"} == missing_paths
+        assert "Scenario path coverage" in html_report and "Statistical similarity details" in html_report
+        if amount == 0:
+            assert metrics["semantic_correctness"]["status"] == "fail"
+            assert "schema.amount.min" in html_report
+            assert "payment_is_positive" in html_report
+        if expected == "pass":
+            assert all(metric["status"] == "pass" for metric in metrics.values())
+            assert status["status"] == "complete"
+            assert client.get(f"/api/download/{job_id}?table=Claim&format=json").status_code == 200
+        else:
+            assert status["status"] == "failed"
+            assert client.get(f"/api/download/{job_id}").status_code == 409
