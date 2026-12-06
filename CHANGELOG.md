@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **Code-gen sandbox** — `ModelConfig(codegen_sandbox=True)` (or `SYDA_CODEGEN_SANDBOX=1`) runs model-written column generators in an isolated child process instead of `exec()` in the caller: a static allowlist check, an empty environment, CPU/memory/file-size/process limits, and an audit hook that denies file, network, import, subprocess and `exec` operations before any generated code runs. Values return as JSON. Use it whenever prompts, schemas or model endpoints come from someone other than the person running syda. The cached code-gen file is only parsed, never executed, in this mode. Syda Studio always enables it, because its users control both the prompt and the model endpoint.
+
+### Fixed
+- **Code-gen columns were generated twice** — after `_run_local_generation` filled them, `apply_type_generators` ran the same generators again, overwriting the uniqueness and min/max fixes applied in between. Code-gen generators are now applied once.
+
 ### Added
 - **Scenario engine** — deterministic, ledger-first generation for weighted multi-table business workflows, including exact path allocation, per-instance identity and foreign-key alignment, shared-value bindings, ordered timestamps, context-aware LLM enrichment, and post-generation integrity validation.
 - **`query_dataset` MCP tool** — chat with a generated dataset. Loads every `<table>.csv` in `output_dir` into an in-memory SQLite database and runs a single read-only `SELECT`/`WITH` query (writes, `ATTACH` and `PRAGMA` are denied by a SQLite authorizer; results capped at `max_rows`). Call without `sql` to list tables, columns and row counts. The assistant writes the SQL, so users can ask "what % of claims were denied?" or check quality (orphaned FKs, out-of-range values) in plain English.
