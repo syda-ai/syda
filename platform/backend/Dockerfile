@@ -32,9 +32,11 @@ WORKDIR /app/platform/backend
 # Install backend + syda core exactly as pinned in uv.lock
 RUN uv sync --locked --no-cache
 
-# Run as an unprivileged user. The data directories are pre-created so named
+# Run as an unprivileged user with fixed IDs (10001:10001) so shared volumes
+# (Docker named volumes, EFS access points) can rely on them. The data directories are pre-created so named
 # volumes mounted there inherit this ownership on first use.
-RUN useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin syda \
+RUN groupadd --system --gid 10001 syda \
+    && useradd --system --uid 10001 --gid 10001 --home-dir /app --shell /usr/sbin/nologin syda \
     && mkdir -p data/jobs data/settings \
     && chown -R syda:syda data
 USER syda
