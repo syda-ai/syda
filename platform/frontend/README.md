@@ -55,14 +55,8 @@ docker build -t my-app .
 docker run -p 3000:3000 my-app
 ```
 
-The containerized application can be deployed to any platform that supports Docker, including:
-
-- AWS ECS
-- Google Cloud Run
-- Azure Container Apps
-- Digital Ocean App Platform
-- Fly.io
-- Railway
+To run the full Studio stack (frontend, API, worker, PostgreSQL), use the
+self-hosting setup in [`platform/README.md`](../README.md#self-hosting-with-docker).
 
 ### DIY Deployment
 

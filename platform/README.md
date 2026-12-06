@@ -1,8 +1,5 @@
 # Syda Platform
 
-For automated cloud deployment instructions (Google Cloud Platform), see
-[GCP Deployment Guide](../deploy/gcp/README.md).
-
 An end-to-end web platform and interactive studio built directly into the [Syda](https://github.com/syda-ai/syda) monorepo.
 
 Syda Platform provides an interactive visual studio to define data schemas, configure causal constraints, preview generated synthetic datasets, and run generation workloads with referential integrity.
@@ -94,23 +91,73 @@ From inside `platform/`:
 
 ---
 
-## Running with Docker & PostgreSQL
+## Self-hosting with Docker
 
-For a fully containerized stack including a dedicated PostgreSQL 16 database:
+Docker Compose is the supported way to run Syda Studio on your own machine or
+server. It runs four containers built from this repository:
+
+| Service | Purpose | Exposed to host |
+| :--- | :--- | :--- |
+| `frontend` | Studio UI; proxies `/api/*` to the backend | `127.0.0.1:3000` (configurable) |
+| `backend` | FastAPI API | no (internal network only) |
+| `worker` | Background dataset generation | no |
+| `postgres` | PostgreSQL 16: accounts, scenarios, job queue | no |
+
+### Start
 
 ```bash
 cd platform
-docker compose up -d
+cp .env.example .env
+# Set POSTGRES_PASSWORD in .env, e.g. the output of: openssl rand -base64 32
+docker compose up -d --build
 ```
 
-This starts:
-- **PostgreSQL 16**: `localhost:5432` (database `syda`, user `postgres`)
-- **FastAPI Backend**: `http://localhost:8000` (pre-configured with `DATABASE_URL`)
-- **Frontend Studio**: `http://localhost:3000`
+Open `http://localhost:3000`, create an account, and add an LLM provider key
+under **Settings**. Keys are stored encrypted per user.
 
-To stop the containers:
+### Configuration
+
+`platform/.env` is read by Docker Compose:
+
+| Variable | Default | Notes |
+| :--- | :--- | :--- |
+| `POSTGRES_PASSWORD` | — | **Required.** |
+| `SYDA_BIND` | `127.0.0.1` | Host interface Studio listens on. |
+| `SYDA_PORT` | `3000` | Host port for Studio. |
+| `SYDA_PUBLIC_URL` | `http://localhost:3000` | URL users open Studio at. |
+| `COOKIE_SECURE` | `false` | Set `true` when serving over HTTPS. |
+| `AUTH_SECRET_KEY`, `PROVIDER_ENCRYPTION_KEY` | auto-generated | Stored in the `settings_data` volume when unset. |
+
+Server-wide provider keys and generation tuning (`GENERATION_*`) can be placed
+in `platform/backend/.env`; see `platform/backend/.env.example`.
+
+### Exposing Studio beyond localhost
+
+By default Studio only accepts connections from the host it runs on. Before
+making it reachable from other machines:
+
+- Put it behind a reverse proxy that terminates TLS (Caddy, nginx, Traefik), set
+  `COOKIE_SECURE=true` and `SYDA_PUBLIC_URL=https://your-host`.
+- Restrict who can reach it (VPN, firewall, or proxy authentication). Any
+  visitor can register an account.
+- The **Connections** feature opens database connections from the server to
+  hosts that users enter. Only expose Studio to people you trust with that
+  network access.
+
+### Data and backups
+
+State lives in three named volumes: `postgres_data` (database), `job_data`
+(generated datasets and reports), and `settings_data` (auto-generated session
+and encryption keys). Back up all three together. Losing `settings_data`
+signs everyone out and makes saved provider keys unreadable, unless you set
+`AUTH_SECRET_KEY` and `PROVIDER_ENCRYPTION_KEY` yourself.
+
+### Upgrade and stop
+
 ```bash
-docker compose down
+git pull
+docker compose up -d --build   # upgrade
+docker compose down            # stop (data volumes are kept)
 ```
 
 ## Queued dataset generation
@@ -120,8 +167,9 @@ FastAPI creates a `JobRecord` in `queued` state in the database. The worker clai
 atomically using `FOR UPDATE SKIP LOCKED`, eliminating the need for Redis, Celery, or an
 external dispatcher service. PostgreSQL is the authoritative and exclusive job and queue store.
 
-`docker compose up --build` starts the API, frontend, PostgreSQL, and background worker.
-The worker uses the same backend image and job/settings volumes as the API.
+`docker compose up --build` starts the API, frontend, PostgreSQL, and background worker
+(see [Self-hosting with Docker](#self-hosting-with-docker)). The worker uses the same backend
+image and job/settings volumes as the API.
 
 For development, after `uv sync --project platform/backend`, start the worker in a separate terminal:
 

@@ -18,7 +18,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Install uv from Astral official image
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.11.19 /uv /uvx /bin/
 
 # Copy syda core library (for editable source dependency)
 COPY syda /app/syda
@@ -29,9 +29,18 @@ COPY platform/backend /app/platform/backend
 
 WORKDIR /app/platform/backend
 
-# Sync and install all backend and syda core dependencies
-RUN uv sync
+# Install backend + syda core exactly as pinned in uv.lock
+RUN uv sync --locked --no-cache
+
+# Run as an unprivileged user. The data directories are pre-created so named
+# volumes mounted there inherit this ownership on first use.
+RUN useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin syda \
+    && mkdir -p data/jobs data/settings \
+    && chown -R syda:syda data
+USER syda
+
+ENV PATH="/app/platform/backend/.venv/bin:$PATH"
 
 EXPOSE 8000
 
-CMD ["uv", "run", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]

@@ -1,43 +1,65 @@
+# Syda Studio — self-hosted stack.
+#
+#   cd platform
+#   cp .env.example .env        # then set POSTGRES_PASSWORD
+#   docker compose up -d --build
+#
+# Only the Studio (frontend) is published, on ${SYDA_BIND:-127.0.0.1}:${SYDA_PORT:-3000}.
+# The API and PostgreSQL stay on the internal compose network; the frontend
+# proxies /api/* to the backend. See platform/README.md#self-hosting-with-docker.
+
+x-backend-build: &backend_build
+  context: ..
+  dockerfile: platform/backend/Dockerfile
+
+x-backend-environment: &backend_environment
+  DATABASE_URL: postgresql://${POSTGRES_USER:-syda}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in platform/.env}@postgres:5432/${POSTGRES_DB:-syda}
+  # The browser only talks to the frontend origin, which proxies /api/*.
+  CORS_ORIGINS: ${SYDA_PUBLIC_URL:-http://localhost:3000}
+  # Set to true when Studio is served over HTTPS (e.g. behind a TLS reverse proxy).
+  COOKIE_SECURE: ${COOKIE_SECURE:-false}
+  # Optional. When unset, both secrets are generated on first start and stored
+  # in the shared `settings_data` volume — back that volume up.
+  AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:-}
+  PROVIDER_ENCRYPTION_KEY: ${PROVIDER_ENCRYPTION_KEY:-}
+
+x-backend-volumes: &backend_volumes
+  - job_data:/app/platform/backend/data/jobs
+  - settings_data:/app/platform/backend/data/settings
+
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: syda-postgres
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-syda}
-      POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
-    ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      POSTGRES_USER: ${POSTGRES_USER:-syda}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in platform/.env}
+    # Intentionally no `ports:` — the database is reachable only from the
+    # backend and worker on the internal network.
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-syda}"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
 
   backend:
-    build: &backend_build
-      context: ..
-      dockerfile: platform/backend/Dockerfile
-    container_name: syda-backend
+    build: *backend_build
+    image: syda-studio-backend:local
     restart: unless-stopped
-    ports:
-      - "127.0.0.1:8000:8000"
-    environment: &backend_environment
-      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-syda}
-      CORS_ORIGINS: "http://localhost:5173,http://localhost:3000"
-    env_file: &backend_env_file
+    environment: *backend_environment
+    env_file:
       - path: ./backend/.env
         required: false
-    volumes: &backend_volumes
-      - job_data:/app/platform/backend/data/jobs
-      - settings_data:/app/platform/backend/data/settings
+    volumes: *backend_volumes
+    # Not published to the host; the frontend reaches it at http://backend:8000.
+    expose:
+      - "8000"
     depends_on:
       postgres:
         condition: service_healthy
-
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 5s
@@ -46,10 +68,13 @@ services:
 
   worker:
     build: *backend_build
+    image: syda-studio-backend:local
     restart: unless-stopped
-    command: ["uv", "run", "python", "-m", "app.worker"]
+    command: ["python", "-m", "app.worker"]
     environment: *backend_environment
-    env_file: *backend_env_file
+    env_file:
+      - path: ./backend/.env
+        required: false
     volumes: *backend_volumes
     stop_grace_period: 65s
     depends_on:
@@ -60,15 +85,16 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
-    container_name: syda-frontend
+    image: syda-studio-frontend:local
     restart: unless-stopped
     ports:
-      - "127.0.0.1:3000:3000"
+      - "${SYDA_BIND:-127.0.0.1}:${SYDA_PORT:-3000}:3000"
     environment:
       PORT: 3000
       BACKEND_URL: http://backend:8000
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
 
 volumes:
   postgres_data:

@@ -1,6 +1,5 @@
 COMPETITORS.md
 CLAUDE.md
-CAPSTONE_SPECIFICATION.md
 
 # Python
 __pycache__/
@@ -83,9 +82,18 @@ platform/**/.env.*.local
 platform/backend/data/
 platform/backend/*.db
 platform/frontend/.agents/
-.rama-frontend/
-uv.lock
 
 # Frontend source types are not Python build output.
 !platform/frontend/app/lib/
 !platform/frontend/app/lib/**/*.ts
+
+# Cloud deployment / infrastructure configs are maintained privately and must
+# never be committed to this public repository. Self-hosting uses
+# platform/docker-compose.yml only.
+/deploy/
+/.agents/
+/infra/
+*.tfstate
+*.tfstate.*
+*.tfvars
+cdk.out/
