@@ -56,6 +56,16 @@ class ModelConfig(BaseModel):
             "'codegen': LLM writes Python generators, local code fills rows."
         ),
     )
+    codegen_sandbox: bool = Field(
+        False,
+        description=(
+            "Run model-written code-gen functions in an isolated child process "
+            "(empty environment, no network or file access, CPU and memory limits) "
+            "instead of in-process. Turn this on whenever the people supplying "
+            "prompts or model endpoints are not the people running syda, e.g. a "
+            "shared service. SYDA_CODEGEN_SANDBOX=1 also turns it on."
+        ),
+    )
     max_workers: int = Field(
         1,
         ge=1,

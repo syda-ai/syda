@@ -753,7 +753,8 @@ def run_generation(
 
     # The provider is fixed when the run is submitted, even if settings change.
     if provider["id"] != "offline":
-        model_cfg = ModelConfig(provider=provider["id"], model_name=provider["model"], batch_size=10, extra_kwargs={"api_key": provider["key"], **({"base_url": provider["base_url"]} if provider.get("base_url") else {})})
+        # Prompts and model endpoints come from users, so model-written code runs isolated.
+        model_cfg = ModelConfig(provider=provider["id"], model_name=provider["model"], batch_size=10, codegen_sandbox=True, extra_kwargs={"api_key": provider["key"], **({"base_url": provider["base_url"]} if provider.get("base_url") else {})})
         generator = SyntheticDataGenerator(model_config=model_cfg)
     else:
         generator = _LocalTableGenerator()

@@ -38,9 +38,24 @@ from .llm import create_llm_client, LLMClient
 from .output import save_dataframe, save_dataframes, append_dataframe, load_dataframe
 from datetime import datetime, timezone
 from .codegen_cache import CodegenCache, compute_schema_hash
+from .codegen_sandbox import (
+    SandboxedColumnGenerator,
+    UnsafeGeneratorError,
+    run_generators as run_sandboxed_generators,
+    sandbox_enabled,
+)
 from .run_report import RunReport, TableReport, ColumnReport
 
 _STREAM_THRESHOLD = 10_000  # rows; above this, chunks are written directly to disk when output_dir is set
+
+
+def _mark_codegen(fn):
+    """Tag a model-written generator so later passes don't apply it a second time."""
+    try:
+        fn._syda_codegen = True
+    except AttributeError:
+        pass
+    return fn
 
 
 def _stream_fmt(path: str) -> str:
@@ -1222,7 +1237,8 @@ Every column must appear in exactly one list."""
 
         # ── Cache lookup ─────────────────────────────────────────────────────
         schema_hash = table_report.schema_hash if table_report else ""
-        cached = cache.load(schema_hash) if (cache and schema_hash) else None
+        sandboxed = sandbox_enabled(getattr(self.model_config, "codegen_sandbox", False))
+        cached = cache.load(schema_hash, execute=not sandboxed) if (cache and schema_hash) else None
 
         in_tok = out_tok = 0
 
@@ -1237,6 +1253,15 @@ Every column must appear in exactly one list."""
                 k: v for k, v in cached.get("simple_source", {}).items()
                 if k not in forced_semantic and k not in pre_registered
             }
+            if sandboxed:
+                # The cache file may hold helpers and imports the functions rely
+                # on, so the sandbox gets the whole file and picks the function.
+                simple_fns = {}
+                for col in simple_source:
+                    try:
+                        simple_fns[col] = SandboxedColumnGenerator(col, cached["module_source"], f"generate_{col}")
+                    except UnsafeGeneratorError as e:
+                        print(f"[syda] Warning: cached generator for '{col}' rejected by the sandbox ({e})")
             semantic_cols: List[str] = [
                 col for col in table_schema
                 if col not in pre_registered and col not in simple_fns
@@ -1272,6 +1297,13 @@ Every column must appear in exactly one list."""
             # Exec source strings to get callables
             simple_fns = {}
             for col_name, code in simple_source.items():
+                if sandboxed:
+                    try:
+                        simple_fns[col_name] = SandboxedColumnGenerator(col_name, code)
+                    except UnsafeGeneratorError as e:
+                        print(f"[syda] Warning: generator for '{col_name}' rejected by the sandbox ({e}), falling back to LLM")
+                        semantic_cols.append(col_name)
+                    continue
                 ns: Dict[str, Any] = {}
                 try:
                     exec(code, ns)  # noqa: S102
@@ -1279,7 +1311,7 @@ Every column must appear in exactly one list."""
                         (v for v in ns.values() if callable(v)), None
                     )
                     if fn:
-                        simple_fns[col_name] = fn
+                        simple_fns[col_name] = _mark_codegen(fn)
                 except Exception as e:
                     print(f"[syda] Warning: generator for '{col_name}' failed at runtime ({e}), falling back to LLM")
                     semantic_cols.append(col_name)
@@ -1411,13 +1443,32 @@ Every column must appear in exactly one list."""
         for col_name in table_schema:
             df[col_name] = None
 
-        for col_name in list(table_schema.keys()):
-            if col_name in self.generator_manager.column_generators:
+        generators = self.generator_manager.column_generators
+        columns = list(table_schema.keys())
+        i = 0
+        while i < len(columns):
+            col_name = columns[i]
+            gen = generators.get(col_name)
+            if isinstance(gen, SandboxedColumnGenerator):
+                # Run consecutive sandboxed columns in one child process; each
+                # still sees the columns filled before it, as in-process.
+                batch = []
+                while i < len(columns) and isinstance(generators.get(columns[i]), SandboxedColumnGenerator):
+                    batch.append(generators[columns[i]])
+                    i += 1
+                result = run_sandboxed_generators(df, batch)
+                for g in batch:
+                    if g.column in result.values:
+                        df[g.column] = result.values[g.column]
+                    else:
+                        print(f"[syda] Warning: generator for '{g.column}' failed in the sandbox: {result.errors.get(g.column)}")
+                continue
+            if gen is not None:
                 try:
-                    gen = self.generator_manager.column_generators[col_name]
                     df[col_name] = df.apply(lambda row, g=gen, c=col_name: g(row, c), axis=1)
                 except Exception as e:
                     print(f"[syda] Warning: generator for '{col_name}' failed: {e}")
+            i += 1
         return df
 
     def _enforce_uniqueness(
