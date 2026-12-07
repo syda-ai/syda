@@ -23,6 +23,13 @@ x-backend-environment: &backend_environment
   AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:-}
   PROVIDER_ENCRYPTION_KEY: ${PROVIDER_ENCRYPTION_KEY:-}
 
+# Model-written code-gen functions run in the codegen-runner container, which
+# has no network and no secrets; the worker reaches it over a Unix socket.
+# SYDA_CODEGEN_POLICY: strict (default) or isolated; see platform/README.md.
+x-codegen-environment: &codegen_environment
+  SYDA_CODEGEN_POLICY: ${SYDA_CODEGEN_POLICY:-strict}
+  SYDA_CODEGEN_ALLOWED_IMPORTS: ${SYDA_CODEGEN_ALLOWED_IMPORTS:-}
+
 x-backend-volumes: &backend_volumes
   - job_data:/app/platform/backend/data/jobs
   - settings_data:/app/platform/backend/data/settings
@@ -71,15 +78,40 @@ services:
     image: syda-studio-backend:local
     restart: unless-stopped
     command: ["python", "-m", "app.worker"]
-    environment: *backend_environment
+    environment:
+      <<: [*backend_environment, *codegen_environment]
+      SYDA_CODEGEN_RUNNER_URL: ${SYDA_CODEGEN_RUNNER_URL:-unix:///run/syda-codegen/runner.sock}
     env_file:
       - path: ./backend/.env
         required: false
-    volumes: *backend_volumes
+    volumes:
+      - job_data:/app/platform/backend/data/jobs
+      - settings_data:/app/platform/backend/data/settings
+      - codegen_socket:/run/syda-codegen
     stop_grace_period: 65s
     depends_on:
       backend:
         condition: service_healthy
+      codegen-runner:
+        condition: service_started
+
+  codegen-runner:
+    build: *backend_build
+    image: syda-studio-backend:local
+    restart: unless-stopped
+    command: ["python", "-m", "syda.codegen_runner_server", "--socket", "/run/syda-codegen/runner.sock"]
+    # Only what generated code needs: no database URL, no keys, no network.
+    environment: *codegen_environment
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - codegen_socket:/run/syda-codegen
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 2g
 
   frontend:
     build:
@@ -100,3 +132,4 @@ volumes:
   postgres_data:
   job_data:
   settings_data:
+  codegen_socket:

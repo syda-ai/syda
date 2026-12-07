@@ -129,7 +129,9 @@ def test_child_gets_an_empty_environment(monkeypatch):
     with patch("syda.codegen_sandbox.subprocess.run", side_effect=fake_run):
         run_generators(frame(1, ("id",)), [gen])
     assert "DATABASE_URL" not in seen["env"]
-    assert set(seen["env"]) <= {"OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "LC_ALL", "HOME"}
+    assert set(seen["env"]) <= {"OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "LC_ALL", "HOME",
+                                "TMPDIR", "SYDA_CODEGEN_POLICY"}
+    assert seen["env"]["SYDA_CODEGEN_POLICY"] == "strict"
     assert seen["cmd"][1] == "-I"
 
 
@@ -247,3 +249,138 @@ def test_cache_load_without_execute_never_runs_the_file(tmp_path):
     loaded = cache.load("abc", execute=False)
     assert loaded["simple"] == {} and "generate_id" in loaded["module_source"]
     assert not marker.exists()
+
+
+# ── Policies, allowlist and a separate runner ─────────────────────────────────
+
+import os
+import socket
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from syda import codegen_runner_server
+from syda.codegen_sandbox import CodegenRunnerUnavailable, codegen_policy
+
+
+def test_allowlist_can_be_extended(monkeypatch):
+    source = "import fractions\ndef generate_x(row, col_name):\n    return str(fractions.Fraction(1, 3))\n"
+    with pytest.raises(UnsafeGeneratorError):
+        validate_generator_source(source)
+    monkeypatch.setenv("SYDA_CODEGEN_ALLOWED_IMPORTS", "fractions, not_installed_module")
+    assert validate_generator_source(source)
+    result = run_generators(frame(2, ("x",)), [SandboxedColumnGenerator("x", source)])
+    assert result.values["x"] == ["1/3", "1/3"]
+
+
+def test_numpy_is_allowed_when_installed():
+    source = "import numpy as np\ndef generate_x(row, col_name):\n    return float(np.round(np.random.normal(50, 5), 2))\n"
+    result = run_generators(frame(20, ("x",)), [SandboxedColumnGenerator("x", source)])
+    assert result.errors == {} and all(isinstance(v, float) for v in result.values["x"])
+
+
+def test_isolated_policy_requires_a_runner(monkeypatch):
+    monkeypatch.setenv("SYDA_CODEGEN_POLICY", "isolated")
+    monkeypatch.delenv("SYDA_CODEGEN_RUNNER_URL", raising=False)
+    assert codegen_policy() == "strict"
+    monkeypatch.setenv("SYDA_CODEGEN_RUNNER_URL", "unix:///nowhere.sock")
+    assert codegen_policy() == "isolated"
+    # isolated accepts any code client-side (the runner is the boundary)
+    assert SandboxedColumnGenerator("x", "import os\ndef generate_x(row, col_name):\n    return 1\n")
+
+
+@pytest.fixture
+def runner_service(tmp_path, monkeypatch):
+    """A real codegen_runner_server on a Unix socket, in a thread."""
+    def start(policy="strict", token=""):
+        import tempfile
+        path = os.path.join(tempfile.mkdtemp(prefix="sc"), "r.sock")  # AF_UNIX paths are short on macOS
+        monkeypatch.setenv("SYDA_CODEGEN_POLICY", policy)
+        monkeypatch.setenv("SYDA_CODEGEN_RUNNER_TOKEN", token)
+        codegen_runner_server._Handler.policy = policy
+        codegen_runner_server._Handler.token = token
+        server = codegen_runner_server._UnixHTTPServer(path, codegen_runner_server._Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        monkeypatch.setenv("SYDA_CODEGEN_RUNNER_URL", f"unix://{path}")
+        started.append(server)
+        return path
+    started = []
+    yield start
+    for server in started:
+        server.shutdown()
+        server.server_close()
+    codegen_runner_server._Handler.policy = "strict"
+    codegen_runner_server._Handler.token = ""
+
+
+def test_generators_run_through_a_runner_service(runner_service, monkeypatch):
+    runner_service()
+    monkeypatch.setenv("SYDA_CODEGEN_RUNNER_CHUNK_ROWS", "7")  # several chunks, in order
+    gens = [
+        SandboxedColumnGenerator("id", "def generate_id(row, col_name):\n    return row.name + 1\n"),
+        SandboxedColumnGenerator("email", "def generate_email(row, col_name):\n    return f\"u{row['id']}@x.io\"\n"),
+    ]
+    result = run_generators(frame(30), gens)
+    assert result.errors == {}
+    assert result.values["id"] == list(range(1, 31))
+    assert result.values["email"][29] == "u30@x.io"
+
+
+def test_isolated_runner_allows_any_import(runner_service, monkeypatch):
+    runner_service(policy="isolated")
+    gen = SandboxedColumnGenerator("x", "import fractions\ndef generate_x(row, col_name):\n    return str(fractions.Fraction(row.name, 7))\n")
+    assert run_generators(frame(3, ("x",)), [gen]).values["x"] == ["0", "1/7", "2/7"]
+
+
+def test_strict_runner_still_rejects_unsafe_code_sent_by_a_misconfigured_client(runner_service, monkeypatch):
+    runner_service(policy="strict")
+    monkeypatch.setenv("SYDA_CODEGEN_POLICY", "isolated")  # client thinks it may send anything
+    gen = SandboxedColumnGenerator("x", "import os\ndef generate_x(row, col_name):\n    return os.getcwd()\n")
+    result = run_generators(frame(2, ("x",)), [gen])
+    assert "import of 'os'" in result.errors["x"]
+
+
+def test_runner_token_is_enforced(runner_service, monkeypatch):
+    runner_service(token="s3cret")
+    gen = SandboxedColumnGenerator("id", "def generate_id(row, col_name):\n    return 1\n")
+    assert run_generators(frame(2, ("id",)), [gen]).values["id"] == [1, 1]
+    monkeypatch.setenv("SYDA_CODEGEN_RUNNER_TOKEN", "wrong")
+    with pytest.raises(CodegenRunnerUnavailable, match="401"):
+        run_generators(frame(2, ("id",)), [gen])
+
+
+def test_unreachable_runner_fails_loudly(monkeypatch, tmp_path):
+    monkeypatch.setenv("SYDA_CODEGEN_RUNNER_URL", f"unix://{tmp_path}/missing.sock")
+    gen = SandboxedColumnGenerator("id", "def generate_id(row, col_name):\n    return 1\n")
+    with pytest.raises(CodegenRunnerUnavailable, match="unreachable"):
+        run_generators(frame(2, ("id",)), [gen])
+
+
+def test_oversized_chunks_are_split_and_retried(monkeypatch):
+    """A runner with a small body limit (like a serverless payload cap) answers 413."""
+    seen_sizes = []
+
+    class Small(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            rows = len(request["index"])
+            seen_sizes.append(rows)
+            if rows > 5:
+                self.send_response(413); self.send_header("Content-Length", "0"); self.end_headers()
+                return
+            body = json.dumps({"values": {"id": [i + 1 for i in request["index"]]}, "errors": {}}).encode()
+            self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Small)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("SYDA_CODEGEN_RUNNER_URL", f"http://127.0.0.1:{server.server_address[1]}")
+        gen = SandboxedColumnGenerator("id", "def generate_id(row, col_name):\n    return row.name + 1\n")
+        result = run_generators(frame(23, ("id",)), [gen])
+    finally:
+        server.shutdown(); server.server_close()
+    assert result.values["id"] == list(range(1, 24))
+    assert max(s for s in seen_sizes if s <= 5) <= 5 and 23 in seen_sizes

@@ -94,13 +94,14 @@ From inside `platform/`:
 ## Self-hosting with Docker
 
 Docker Compose is the supported way to run Syda Studio on your own machine or
-server. It runs four containers built from this repository:
+server. It runs five containers built from this repository:
 
 | Service | Purpose | Exposed to host |
 | :--- | :--- | :--- |
 | `frontend` | Studio UI; proxies `/api/*` to the backend | `127.0.0.1:3000` (configurable) |
 | `backend` | FastAPI API | no (internal network only) |
 | `worker` | Background dataset generation | no |
+| `codegen-runner` | Runs model-written code-gen functions; no network, no secrets, read-only | no |
 | `postgres` | PostgreSQL 16: accounts, scenarios, job queue | no |
 
 ### Start
@@ -130,6 +131,27 @@ under **Settings**. Keys are stored encrypted per user.
 
 Server-wide provider keys and generation tuning (`GENERATION_*`) can be placed
 in `platform/backend/.env`; see `platform/backend/.env.example`.
+
+### Isolating model-written code
+
+For large tables the model writes small Python functions that fill columns
+(code-gen mode). Users control the prompt and can bring their own model
+endpoint, so that code is untrusted. Studio never runs it in the worker: it
+goes to the `codegen-runner` service over a Unix socket. That container has no
+network, no database URL or keys, a read-only filesystem, dropped capabilities
+and process and memory limits. Every request runs in a fresh child process.
+
+| Variable | Default | Notes |
+| :--- | :--- | :--- |
+| `SYDA_CODEGEN_POLICY` | `strict` | `strict`: generated code must pass a static check (function definitions and allowlisted imports only), and the child process denies file, network, import and subprocess operations. `isolated`: any code and any installed package. Use `isolated` only when the runner sits in a stronger boundary, e.g. a gVisor or Kata runtime, a microVM, or a serverless function with no network. |
+| `SYDA_CODEGEN_ALLOWED_IMPORTS` | — | Extra modules strict mode allows (comma-separated), if installed in the image. `faker` and `numpy` are allowed when installed. |
+| `SYDA_CODEGEN_RUNNER_URL` | the bundled runner's socket | Point the worker at a different runner: `unix:///path.sock` or `http(s)://host:port`. Any service implementing `POST /v1/run` from `syda/codegen_runner_server.py` works. |
+| `SYDA_CODEGEN_RUNNER_TOKEN` | — | Bearer token for an HTTP runner (set it on both sides). |
+
+Stronger isolation options, from least to most effort:
+- **gVisor:** install it and add `runtime: runsc` to `codegen-runner` in a Compose override file.
+- **Kubernetes:** run the runner as its own Deployment with a gVisor or Kata `RuntimeClass`, a NetworkPolicy that denies all egress, and resource limits. Expose it to the worker only, over HTTP with `SYDA_CODEGEN_RUNNER_TOKEN`.
+- **Serverless:** wrap `syda/_codegen_runner.py` in a function on a platform that runs each instance in a microVM, with no network access. The worker sends rows in chunks (`SYDA_CODEGEN_RUNNER_CHUNK_ROWS`, `SYDA_CODEGEN_RUNNER_MAX_REQUEST_BYTES`) and splits a chunk the runner answers with HTTP 413, so payload limits are handled.
 
 ### Exposing Studio beyond localhost
 
