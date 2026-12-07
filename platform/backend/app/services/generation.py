@@ -14,6 +14,7 @@ from syda.generate import SyntheticDataGenerator
 from syda.output import save_dataframes
 from syda.templates import TemplateProcessor
 from syda.scenarios import ScenarioEngine, ScenarioValidationError
+from ..provider_settings import model_max_tokens
 from ..scenario_definition import scenario_definition as _scenario_definition
 from ..evaluation.statistical_similarity import evaluate_statistical_similarity
 from ..models.scenario import (
@@ -754,7 +755,7 @@ def run_generation(
     # The provider is fixed when the run is submitted, even if settings change.
     if provider["id"] != "offline":
         # Prompts and model endpoints come from users, so model-written code runs isolated.
-        model_cfg = ModelConfig(provider=provider["id"], model_name=provider["model"], batch_size=10, codegen_sandbox=True, extra_kwargs={"api_key": provider["key"], **({"base_url": provider["base_url"]} if provider.get("base_url") else {})})
+        model_cfg = ModelConfig(provider=provider["id"], model_name=provider["model"], batch_size=10, max_tokens=model_max_tokens(), codegen_sandbox=True, extra_kwargs={"api_key": provider["key"], **({"base_url": provider["base_url"]} if provider.get("base_url") else {})})
         generator = SyntheticDataGenerator(model_config=model_cfg)
     else:
         generator = _LocalTableGenerator()

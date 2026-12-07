@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Studio Docker Compose** runs code-gen in a new `codegen-runner` container with no network, no secrets, a read-only filesystem, dropped capabilities and process/memory limits; the worker reaches it over a Unix socket.
 
 ### Fixed
+- **Studio generation failed with model providers** — Studio built its model settings without an output token limit, so some SDKs fell back to 4096 tokens and cut 50-row scenario batches short; the model returned empty results and every run failed after retries. Studio now sets a limit (`GENERATION_MAX_TOKENS`, default 16384) for generation and the scenario agent.
 - **Code-gen columns were generated twice** — after `_run_local_generation` filled them, `apply_type_generators` ran the same generators again, overwriting the uniqueness and min/max fixes applied in between. Code-gen generators are now applied once.
 
 ### Added
