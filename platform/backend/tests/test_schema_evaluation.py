@@ -178,3 +178,31 @@ def test_generation_withholds_files_when_reference_code_check_fails(monkeypatch,
         assert final["download_url"] is None
         assert final["stats"]["violations"][0]["rule"] == "schema.code.enum"
         assert final["stats"]["evaluationResult"] == "fail"
+
+
+def test_model_generation_sets_an_output_token_limit(monkeypatch, tmp_path):
+    # Without max_tokens some SDKs default to 4096 and truncate 50-row chunks
+    # into empty tool calls, so every model-backed run failed.
+    seen = {}
+
+    class StopAfterConfig(Exception):
+        pass
+
+    class RecordingGenerator:
+        def __init__(self, model_config):
+            seen["max_tokens"] = model_config.max_tokens
+            raise StopAfterConfig
+
+    monkeypatch.setattr(generation, "SyntheticDataGenerator", RecordingGenerator)
+    monkeypatch.setenv("GENERATION_MAX_TOKENS", "20000")
+    scenario = ScenarioConfiguration.model_validate({
+        "title": "Tokens", "description": "Token limit", "recordCount": 1,
+        "secondaryMetric": {"label": "Tables", "value": "1"}, "workflow": ["T"], "rules": [],
+        "schemas": {"T": {"id": {"type": "integer", "constraints": {"primary_key": True}}}},
+    })
+    with pytest.raises(StopAfterConfig):
+        generation.run_generation(
+            "test-job", scenario, {"id": "anthropic", "model": "m", "key": "k"},
+            output_dir=tmp_path, update_job=lambda *_: None,
+        )
+    assert seen["max_tokens"] == 20000

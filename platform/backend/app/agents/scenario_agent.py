@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, Json, field_validator
 
 from syda.schemas import validate_schema
 from ..models.scenario import ScenarioConfiguration, ScenarioPathConfiguration, ScenarioCheck, SecondaryMetric, ChatResponse
-from ..provider_settings import resolve_provider
+from ..provider_settings import model_max_tokens, resolve_provider
 from ..scenario_definition import scenario_definition, scenario_validation_message
 
 load_dotenv(override=True)
@@ -805,6 +805,7 @@ async def compile_scenario_agent(
             agent = LLMClient(ModelConfig(
                 provider=provider["id"],
                 model_name=provider["model"],
+                max_tokens=model_max_tokens(),
                 extra_kwargs={"api_key": provider["key"], **({"base_url": provider["base_url"]} if provider.get("base_url") else {})},
             )).create_agent(ScenarioAgentReply, system_prompt=SYSTEM_PROMPT, retries=1)
 

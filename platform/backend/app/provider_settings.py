@@ -53,6 +53,18 @@ def _fernet() -> Fernet:
     return Fernet(key)
 
 
+def model_max_tokens() -> int:
+    """Output token limit for model calls.
+
+    Without one, some provider SDKs fall back to a small default (4096) and cut
+    structured output short, which surfaces as empty tool calls and failed runs.
+    """
+    try:
+        return max(1024, int(os.getenv("GENERATION_MAX_TOKENS", "16384")))
+    except ValueError:
+        return 16384
+
+
 def provider_key(provider: str, user_id: UUID | None = None, db: Session | None = None) -> str | None:
     if user_id is None or db is None:
         return None
