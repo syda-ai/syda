@@ -11,6 +11,14 @@ Protocol: one JSON request on stdin, one JSON response on stdout.
   request  {"generators": [{"column", "source", "function"}], "index": [...],
             "columns": {name: [encoded values]}, "cpu_seconds": int, "memory_mb": int}
   response {"values": {column: [encoded values]}, "errors": {column: message}}
+
+The policy comes from the environment the parent gives this process, never
+from the request:
+  SYDA_CODEGEN_POLICY=strict    (default) static check + audit-hook lock-down
+  SYDA_CODEGEN_POLICY=isolated  neither; only for runners whose surroundings
+                                already provide isolation (no network, no
+                                secrets, a separate kernel or VM)
+  SYDA_CODEGEN_ALLOWED_IMPORTS  extra comma-separated modules for strict mode
 """
 from __future__ import annotations
 
@@ -23,12 +31,49 @@ import os
 import sys
 import uuid as _uuid
 
-# Modules generated code may import. Each is imported before lock-down, so the
-# import inside a generator is a cache lookup and needs no file access.
+# Modules generated code may import in strict mode. Each is imported before
+# lock-down, so the import inside a generator is a cache lookup and needs no
+# file access. Optional ones count only when installed.
 ALLOWED_IMPORTS = frozenset({
     "calendar", "collections", "datetime", "decimal", "hashlib", "itertools",
     "json", "math", "random", "re", "statistics", "string", "time", "uuid",
 })
+OPTIONAL_IMPORTS = ("faker", "numpy")
+POLICIES = ("strict", "isolated")
+
+
+def _installed(module: str) -> bool:
+    import importlib.util
+    try:
+        return importlib.util.find_spec(module) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def allowed_imports() -> frozenset:
+    """The strict-mode allowlist: built-ins, installed optional modules, and
+    anything listed in ``SYDA_CODEGEN_ALLOWED_IMPORTS``."""
+    extra = {m.strip() for m in os.getenv("SYDA_CODEGEN_ALLOWED_IMPORTS", "").split(",") if m.strip()}
+    return ALLOWED_IMPORTS | {m for m in (*OPTIONAL_IMPORTS, *extra) if _installed(m)}
+
+
+def policy_from_env() -> str:
+    policy = os.getenv("SYDA_CODEGEN_POLICY", "strict").strip().lower() or "strict"
+    if policy not in POLICIES:
+        raise ValueError(f"SYDA_CODEGEN_POLICY must be one of {', '.join(POLICIES)}, not {policy!r}")
+    return policy
+
+
+def function_names(source: str) -> list[str]:
+    """Names of the module-level functions in ``source`` (syntax check only)."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as error:
+        raise UnsafeGeneratorError(f"syntax error: {error.msg}") from None
+    names = [node.name for node in tree.body if isinstance(node, ast.FunctionDef)]
+    if not names:
+        raise UnsafeGeneratorError("no function defined")
+    return names
 
 # Builtins that give reflective access (attribute lookup by string, frames,
 # scopes) or reach outside the process.
@@ -50,7 +95,7 @@ class UnsafeGeneratorError(ValueError):
     """Generated source does something a column generator has no reason to do."""
 
 
-def validate_generator_source(source: str) -> list[str]:
+def validate_generator_source(source: str, allowed: frozenset | None = None) -> list[str]:
     """Check model-written generator source; return the names of the functions it defines.
 
     Allowed at module level: function definitions (no decorators, constant
@@ -58,6 +103,7 @@ def validate_generator_source(source: str) -> list[str]:
     private or dunder attributes, no reflective builtins, no classes,
     ``global``/``nonlocal`` or async code.
     """
+    allowed = allowed_imports() if allowed is None else allowed
     try:
         tree = ast.parse(source)
     except SyntaxError as error:
@@ -87,10 +133,10 @@ def validate_generator_source(source: str) -> list[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name.split(".")[0] not in ALLOWED_IMPORTS:
+                if alias.name.split(".")[0] not in allowed:
                     raise UnsafeGeneratorError(f"import of '{alias.name}' is not allowed")
         elif isinstance(node, ast.ImportFrom):
-            if node.level or not node.module or node.module.split(".")[0] not in ALLOWED_IMPORTS:
+            if node.level or not node.module or node.module.split(".")[0] not in allowed:
                 raise UnsafeGeneratorError(f"import from '{node.module or '.'}' is not allowed")
             if any(alias.name == "*" or alias.name.startswith("_") for alias in node.names):
                 raise UnsafeGeneratorError("star or private imports are not allowed")
@@ -202,9 +248,29 @@ def _apply_limits(cpu_seconds: int, memory_mb: int) -> None:
         pass
 
 
+def _preload(modules) -> None:
+    """Import allowed modules (and warm up Faker's default locale) before lock-down."""
+    import importlib
+    for name in sorted(modules):
+        try:
+            module = importlib.import_module(name)
+        except Exception:  # noqa: BLE001 - an unusable optional module just stays unavailable
+            continue
+        if name == "faker":
+            try:
+                module.Faker().name()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def _main() -> None:
-    import calendar, collections, hashlib, itertools, random, re, statistics, string, time  # noqa: F401,E401
     import pandas as pd
+
+    policy = policy_from_env()
+    strict = policy == "strict"
+    allowed = allowed_imports()
+    if strict:
+        _preload(allowed)
 
     request = json.loads(sys.stdin.buffer.read())
     _apply_limits(int(request.get("cpu_seconds", 60)), int(request.get("memory_mb", 1024)))
@@ -221,7 +287,7 @@ def _main() -> None:
     for spec in request["generators"]:
         column = spec["column"]
         try:
-            names = validate_generator_source(spec["source"])
+            names = validate_generator_source(spec["source"], allowed) if strict else function_names(spec["source"])
             namespace: dict = {}
             exec(compile(spec["source"], f"<generator {column}>", "exec"), namespace)  # noqa: S102
             name = spec.get("function") if spec.get("function") in names else (f"generate_{column}" if f"generate_{column}" in names else names[0])
@@ -229,7 +295,8 @@ def _main() -> None:
         except Exception as error:  # noqa: BLE001
             errors[column] = f"{type(error).__name__}: {error}"
 
-    lock_down()
+    if strict:
+        lock_down()
 
     values = {}
     for spec in request["generators"]:
