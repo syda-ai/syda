@@ -1,5 +1,6 @@
+import { useEffect, useState } from "react";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Add01Icon, Delete02Icon, Key01Icon } from "@hugeicons/core-free-icons";
+import { Add01Icon, Delete02Icon, FileAddIcon, Key01Icon } from "@hugeicons/core-free-icons";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
@@ -17,6 +18,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "~
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/components/ui/tabs";
 import { Textarea } from "~/components/ui/textarea";
 import type { ScenarioConfiguration, SchemaTable } from "~/lib/studio-types";
+import { DocumentBuilderDialog, FORMAT_LABELS, documentSettings, useDocumentTypes, type DocumentSettings } from "~/components/studio/document-builder";
 
 const fieldTypes = ["text", "integer", "float", "boolean", "date", "datetime", "email", "foreign_key"];
 
@@ -41,51 +43,74 @@ function fieldConstraints(field: unknown): Record<string, string | number | bool
   return {};
 }
 
-const PLACEHOLDER = /\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g;
-
 function starterTemplate(tableName: string, fieldNames: string[]): string {
   const rows = fieldNames.map((name) => `    <tr><th>${name}</th><td>{{ ${name} }}</td></tr>`).join("\n");
   return `<h1>${tableName}</h1>\n<table>\n${rows}\n</table>`;
 }
 
-function DocumentTemplatePanel({ tableName, table, onChange }: { tableName: string; table: SchemaTable; onChange: (table: SchemaTable) => void }) {
+/** The template rendered by the backend with sample values, in syda's sandboxed Jinja. */
+function useTemplatePreview(tableName: string, table: SchemaTable) {
+  const [preview, setPreview] = useState<{ html?: string; problem?: string }>({});
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await fetch("/api/document-templates/preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ table: tableName, schema: table }),
+          signal: controller.signal,
+        });
+        const body = await response.json().catch(() => undefined) as { html?: string; detail?: unknown } | undefined;
+        if (response.ok && body?.html !== undefined) setPreview({ html: body.html });
+        else setPreview((current) => ({ html: current.html, problem: typeof body?.detail === "string" ? body.detail : `Preview unavailable (${response.status}).` }));
+      } catch {
+        if (!controller.signal.aborted) setPreview((current) => ({ html: current.html, problem: "Preview unavailable." }));
+      }
+    }, 400);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [tableName, table]);
+  return preview;
+}
+
+function DocumentTemplatePanel({ tableName, table, onChange, onEdit }: { tableName: string; table: SchemaTable; onChange: (table: SchemaTable) => void; onEdit?: () => void }) {
   const source = typeof table.__template_source__ === "string" ? table.__template_source__ : "";
-  const fieldNames = Object.keys(table).filter((name) => !name.startsWith("__"));
-  const missing = [...new Set([...source.matchAll(PLACEHOLDER)].map((match) => match[1]))].filter((name) => !fieldNames.includes(name));
-  // ponytail: preview shows field names in place of values; Jinja loops/filters and PDF pagination only appear in a real run.
-  const preview = source.replace(PLACEHOLDER, (_, name: string) => `<mark>${name}</mark>`);
+  const preview = useTemplatePreview(tableName, table);
+  const types = useDocumentTypes();
+  const typeLabel = types.data?.find((item) => item.key === table.__document_type__)?.label;
   const removeTemplate = () => {
     const next = { ...table };
     delete next.__template__;
     delete next.__template_source__;
     delete next.__output_file_type__;
+    delete next.__document_type__;
     onChange(next);
   };
   return (
     <section aria-label={`Document template for ${tableName}`} className="flex flex-col gap-3 rounded-2xl border p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-medium">Document template</h3>
-        <div className="flex items-center gap-2">
-          <Select value={table.__output_file_type__ === "html" ? "html" : "pdf"} onValueChange={(value) => onChange({ ...table, __output_file_type__: value ?? "pdf" })}>
+        <h3 className="flex items-center gap-2 text-sm font-medium">Document template{typeLabel && <Badge variant="secondary">{typeLabel}</Badge>}</h3>
+        <div className="flex flex-wrap items-center gap-2">
+          {onEdit && <Button onClick={onEdit} size="sm" type="button" variant="outline">Edit document</Button>}
+          <Select items={FORMAT_LABELS} value={table.__output_file_type__ === "html" ? "html" : "pdf"} onValueChange={(value) => onChange({ ...table, __output_file_type__: value ?? "pdf" })}>
             <SelectTrigger className="w-24" aria-label="Document format"><SelectValue /></SelectTrigger>
             <SelectContent><SelectGroup><SelectItem value="pdf">PDF</SelectItem><SelectItem value="html">HTML</SelectItem></SelectGroup></SelectContent>
           </Select>
           <Button onClick={removeTemplate} size="sm" type="button" variant="ghost">Remove template</Button>
         </div>
       </div>
-      <FieldDescription>Each generated {tableName} row becomes one document. Use {"{{ field }}"} placeholders for this table&apos;s fields; link shared fields to a parent table with a foreign key.</FieldDescription>
-      <div className="grid gap-3 lg:grid-cols-2">
-        <Field>
+      <FieldDescription>Each generated {tableName} row becomes one document. {onEdit ? "Edit document changes its type, fields and name and rebuilds the HTML. " : ""}Fields linked through a foreign key show the parent row&apos;s values.</FieldDescription>
+      {preview.problem && <p className="rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive" role="alert">{preview.problem}</p>}
+      <iframe className="h-[28rem] w-full rounded-2xl border bg-white lg:h-[36rem]" sandbox="" srcDoc={preview.html ?? ""} title={`${tableName} template preview`} />
+      <details className="group rounded-xl border px-3 py-2" open={!table.__document_type__}>
+        <summary className="cursor-pointer text-sm font-medium">Advanced: edit HTML</summary>
+        <Field className="mt-3">
           <FieldLabel htmlFor={`${tableName}-template`}>Template HTML</FieldLabel>
           <Textarea className="min-h-64 font-mono text-xs" id={`${tableName}-template`} onChange={(event) => onChange({ ...table, __template_source__: event.target.value })} spellCheck={false} value={source} />
+          <FieldDescription>Jinja in syda&apos;s sandbox: use {"{{ field }}"} for this table&apos;s fields and {"{% if field %}…{% endif %}"} for optional ones. Styles must be inline; external files and URLs are not loaded.</FieldDescription>
         </Field>
-        <Field>
-          <FieldLabel>Preview</FieldLabel>
-          <iframe className="min-h-64 w-full rounded-2xl border bg-white" sandbox="" srcDoc={preview} title={`${tableName} template preview`} />
-        </Field>
-      </div>
+      </details>
       {!/^[A-Za-z0-9_-]+$/.test(tableName) && <p className="text-xs text-destructive" role="alert">Document table names may only use letters, digits, _ and -.</p>}
-      {missing.length > 0 && <p className="text-xs text-destructive" role="alert">No field for: {missing.join(", ")}. These placeholders will render empty.</p>}
     </section>
   );
 }
@@ -99,6 +124,11 @@ export function SchemaEditor({
 }) {
   const schemas = scenario.schemas ?? {};
   const tableNames = Object.keys(schemas);
+  const [activeTable, setActiveTable] = useState<string>();
+  const [builderOpen, setBuilderOpen] = useState(false);
+  const [editingDocument, setEditingDocument] = useState<DocumentSettings>();
+  const openBuilder = (settings?: DocumentSettings) => { setEditingDocument(settings); setBuilderOpen(true); };
+  const currentTable = activeTable && activeTable in schemas ? activeTable : tableNames[0];
 
   const updateTable = (tableName: string, table: SchemaTable) => {
     onChange({ ...scenario, schemas: { ...schemas, [tableName]: table } });
@@ -161,7 +191,22 @@ export function SchemaEditor({
   }
 
   return (
-    <Tabs defaultValue={tableNames[0]}>
+    <div className="flex flex-col gap-3">
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-dashed p-3">
+      <p className="text-xs text-muted-foreground">Turn rows into documents: an invoice per order, a letter per application, a note per visit.</p>
+      <Button onClick={() => openBuilder()} size="sm" type="button" variant="outline">
+        <HugeiconsIcon data-icon="inline-start" icon={FileAddIcon} strokeWidth={2} />
+        Add document
+      </Button>
+    </div>
+    <DocumentBuilderDialog
+      editing={editingDocument}
+      onOpenChange={setBuilderOpen}
+      onSave={(next, table) => { onChange(next); setActiveTable(table); }}
+      open={builderOpen}
+      scenario={scenario}
+    />
+    <Tabs value={currentTable} onValueChange={(value) => setActiveTable(String(value))}>
       <TabsList variant="line" className="max-w-full overflow-x-auto">
         {tableNames.map((tableName) => (
           <TabsTrigger key={tableName} value={tableName}>
@@ -249,10 +294,18 @@ export function SchemaEditor({
                 </Button>
               </div>
             </div>
-            {Boolean(table.__template__) && <DocumentTemplatePanel onChange={(next) => updateTable(tableName, next)} table={table} tableName={tableName} />}
+            {Boolean(table.__template__) && (
+              <DocumentTemplatePanel
+                onChange={(next) => updateTable(tableName, next)}
+                onEdit={documentSettings(tableName, table) && (() => openBuilder(documentSettings(tableName, table)))}
+                table={table}
+                tableName={tableName}
+              />
+            )}
           </TabsContent>
         );
       })}
     </Tabs>
+    </div>
   );
 }

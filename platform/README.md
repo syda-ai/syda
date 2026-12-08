@@ -42,6 +42,7 @@ syda/
 4. Generate while following backend-reported progress.
 5. Preview each table and download CSV or JSON output.
 6. Review measured quality gates and export the evaluation report as JSON or HTML.
+7. Optionally render a styled PDF or HTML document per row, such as an invoice per order (see [Linked documents](#linked-documents)).
 
 ---
 
@@ -301,6 +302,36 @@ uv run --project platform/backend pytest platform/backend/tests/test_chat_stream
 cd platform/frontend
 npm run test:chat
 ```
+
+## Linked documents
+
+A document table turns each row of another table into a PDF or HTML document:
+an invoice per order, a letter per application, a clinical note per visit. In
+the scenario editor's Schema tab, **Add document** walks through it:
+
+1. Pick a type — invoice, receipt, account statement, letter, clinical note,
+   contract summary — or **Custom HTML**.
+2. Pick the table it attaches to; one document is generated per row.
+3. Tick the fields to show from that table and the tables it links to. Fields
+   that fit the type (a customer's name, the order total, dates) start ticked.
+4. Name it and choose PDF or HTML, then check the live preview.
+
+The editor saves an ordinary document table: `"__template__": true`, the
+template in `"__template_source__"`, a foreign key to the attached table, each
+shown field bound in `"__foreign_keys__"` to its `Table.field` source, and the
+type's own generated fields (invoice number, issue and due dates, notes...).
+Copied values are looked up through those links after generation, so each
+document shows its own row's values. **Advanced: edit HTML** edits the template
+directly. In chat, asking for "a PDF invoice for each order" builds the same
+table. Catalog templates are A4, print-ready and self-contained.
+
+Templates run in syda's sandboxed Jinja and cannot load external files or
+URLs. A placeholder without a matching field is refused when the run starts,
+and a document that fails to render fails the run with the reason. Results
+show the documents one at a time; the dataset zip includes all of them. HTML
+documents are served with a `Content-Security-Policy: sandbox` header and shown
+in a sandboxed frame. PDFs are shown in an unsandboxed frame, because browsers'
+PDF viewers do not run in sandboxed frames.
 
 ## Direct database export integrity
 

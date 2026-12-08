@@ -115,3 +115,35 @@ export type ReferenceAttachment = {
   fileName: string;
   schemaSummary: string;
 };
+
+/** A document type from GET /api/document-templates. */
+export interface DocumentTypeInfo {
+  key: string;
+  label: string;
+  description: string;
+  defaultName: string;
+  ownFields: { name: string; type: string; label: string }[];
+}
+
+/** A field a document can show: from the attached table or a table it links to. */
+export interface DocumentCandidate {
+  source: string;
+  table: string;
+  field: string;
+  type: string;
+  depth: number;
+  primaryKey: boolean;
+  role: string | null;
+  checked: boolean;
+}
+
+/** POST /api/document-templates/build */
+export interface DocumentBuild {
+  table: string;
+  parent: string;
+  schema: SchemaTable;
+  workflow: string[];
+  paths: NonNullable<ScenarioConfiguration["paths"]>;
+  candidates: DocumentCandidate[];
+  previewHtml: string;
+}

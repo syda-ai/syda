@@ -745,6 +745,7 @@ h2 { margin: 0 0 6pt; color: ACCENT; font-size: 8pt; font-weight: 700; letter-sp
   .head td, .cols > tbody > tr > td, .cols > tbody > tr > td + td { display: block; width: 100%; padding: 0; }
   .head .meta-cell { margin-top: 10px; }
   .meta-cell .kv th, .meta-cell .kv td { text-align: left; }
+  .kv th { width: 1%; white-space: nowrap; }
   .totals { width: 100%; }
 }
 """
