@@ -18,6 +18,7 @@ from ..models.scenario import ChatRequest, ChatResponse, ScenarioConfiguration
 from ..models.user import User
 from ..agents.scenario_agent import compile_scenario_agent
 from ..provider_settings import resolve_provider
+from .settings import vetted_endpoint
 
 router = APIRouter(prefix="/agent", tags=["Agent"])
 logger = logging.getLogger(__name__)
@@ -185,6 +186,8 @@ async def chat_with_agent(
         if _message_text(message)
     ]
     provider_selection = resolve_provider(db, user.id)
+    if provider_selection.get("base_url"):
+        await vetted_endpoint(provider_selection["base_url"])
     conversation = None
     if req.conversationId:
         conversation = (
@@ -356,12 +359,15 @@ async def complete_chat(
     user: User = Depends(require_authenticated),
 ):
     """Non-streaming compatibility endpoint for direct API consumers."""
+    provider_selection = resolve_provider(db, user.id)
+    if provider_selection.get("base_url"):
+        await vetted_endpoint(provider_selection["base_url"])
     try:
         response = await compile_scenario_agent(
             prompt=req.prompt,
             current_scenario=req.current_scenario,
             history=req.history,
-            provider_selection=resolve_provider(db, user.id),
+            provider_selection=provider_selection,
         )
         return response
     except Exception as e:
