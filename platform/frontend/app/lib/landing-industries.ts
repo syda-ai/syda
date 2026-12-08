@@ -26,8 +26,6 @@ export type Industry = {
   story: string;
   brief: string;
   constraints: [string, string][];
-  /** A linked document rendered from one generated record. */
-  document: { title: string; per: string; lines: [string, string][] };
   records: SampleRecord[];
 };
 
@@ -52,7 +50,6 @@ export const industries: Industry[] = [
     story: "A customer places orders. An order is paid. A paid order ships. The meaning lives in how they connect.",
     brief: "Create e-commerce data with customers, orders, payments, and shipments. Include repeat buyers and refunded orders.",
     constraints: [["Every order belongs to a customer", "Relationship"], ["Orders ship only after payment clears", "Sequence"], ["Refunded orders never ship", "Order path"]],
-    document: { title: "Invoice", per: "order", lines: [["Customer", "CU-00421"], ["Order", "OR-01934"], ["Date", "Oct 12, 2026"], ["Total", "$84.20"]] },
     records: [
       root("CU-00421", "CU-00421", "Gold tier", "Repeat buyer", [field("Tier", "Gold")]),
       root("CU-00422", "CU-00422", "Silver tier", "Refund requested", [field("Tier", "Silver")]),
@@ -80,7 +77,6 @@ export const industries: Industry[] = [
     story: "An applicant applies for a loan. Each application gets a decision. Only approvals are paid out. The meaning lives in how they connect.",
     brief: "Create lending data with applicants, loan applications, credit decisions, and disbursements. Include manual reviews and declines.",
     constraints: [["Every application belongs to an applicant", "Relationship"], ["Funds are disbursed only after approval", "Sequence"], ["Declined applications have no disbursement", "Decision path"]],
-    document: { title: "Loan offer letter", per: "approved application", lines: [["Applicant", "AP-00421"], ["Application", "LN-01934"], ["Decision", "DC-00831 · Approved"], ["Amount", "$12,000"]] },
     records: [
       root("AP-00421", "AP-00421", "Income 84,000", "Approved", [field("Income", "84,000")]),
       root("AP-00422", "AP-00422", "Income 52,000", "Manual review", [field("Income", "52,000")]),
@@ -107,7 +103,6 @@ export const industries: Industry[] = [
     story: "A patient has visits. A visit has a diagnosis. A diagnosis has a treatment. The meaning lives in how they connect.",
     brief: "Create patient care data with visits, diagnoses, and treatments. Include routine follow-ups and escalated care.",
     constraints: [["Every visit belongs to a patient", "Relationship"], ["Follow-ups happen after the first visit", "Sequence"], ["Escalated care includes a specialist visit", "Care path"]],
-    document: { title: "Clinical note", per: "visit", lines: [["Patient", "PT-00421"], ["Visit", "VS-01934 · Oct 12, 2026"], ["Diagnosis", "Seasonal allergy"], ["Plan", "Allergy management"]] },
     records: [
       root("PT-00421", "PT-00421", "Age 34", "Routine follow-up", [field("Age", "34")]),
       root("PT-00422", "PT-00422", "Age 67", "Escalated care", [field("Age", "67")]),
@@ -135,7 +130,6 @@ export const industries: Industry[] = [
     story: "An account has users. An admin owns the subscription. A subscription bills invoices. The meaning lives in how they connect.",
     brief: "Create SaaS data with accounts, users, subscriptions, and invoices. Include seat expansion and failed renewals.",
     constraints: [["Every user belongs to an account", "Relationship"], ["Invoices start after the subscription begins", "Sequence"], ["Past-due invoices lead to cancellation", "Billing path"]],
-    document: { title: "Invoice", per: "billing period", lines: [["Account", "AC-00421"], ["Subscription", "SB-00831 · Team"], ["Invoice", "IN-00611"], ["Amount", "$240.00"]] },
     records: [
       root("AC-00421", "AC-00421", "Team plan", "Expanding", [field("Plan", "Team")]),
       root("AC-00422", "AC-00422", "Starter plan", "Churn risk", [field("Plan", "Starter")]),

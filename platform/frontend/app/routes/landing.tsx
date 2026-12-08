@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
-import { ArrowRight, Check, Database, FileText, GitBranch, KeyRound, Menu, Plus, X } from "lucide-react";
+import { ArrowRight, Check, Database, GitBranch, KeyRound, Menu, Plus, X } from "lucide-react";
 
 import type { Route } from "./+types/landing";
 import { defaultIndustry, industries, linkedRecords, relationshipChecks, type Industry, type SampleRecord } from "~/lib/landing-industries";
@@ -10,7 +10,7 @@ import { ThemeToggle } from "~/components/ui/theme-toggle";
 export function meta({}: Route.MetaArgs) {
   return [
     { title: "Syda — Synthetic data. Real-world logic." },
-    { name: "description", content: "Generate linked synthetic test datasets from your business rules, for retail, lending, healthcare, SaaS, and any other domain. Use your own AI model, start from your database schema, generate linked PDF or HTML documents, and export without using customer records." },
+    { name: "description", content: "Generate linked synthetic test datasets from your business rules, for retail, lending, healthcare, SaaS, and any other domain. Use your own AI model, start from your database schema, and export without using customer records." },
   ];
 }
 
@@ -126,8 +126,7 @@ const questions = [
   ["How do I check the output?", "Preview the generated tables, inspect quality checks, and review the evaluation report before using your data. Your rules stay visible throughout the workflow."],
   ["Which AI models can I use?", "OpenAI, Anthropic, Google Gemini, xAI, or any OpenAI-compatible API. Add your own API key in settings; it is stored encrypted for your account."],
   ["Can I start from my own database?", "Yes. Connect PostgreSQL, MySQL, Oracle, or SQL Server to import table structure, or paste DDL. Syda reads the structure only, never your records, and does not save the password. Generated tables can be written back to a database."],
-  ["Can it generate documents too?", "Yes. Add a document template and Syda renders one PDF or HTML document per generated record, such as an invoice per order or a clinical note per visit, filled with the same values as the tables."],
-  ["What can I export?", "Download generated tables as CSV or JSON, write them into a connected database, and download linked documents. You can also export the evaluation report as JSON or HTML for review."],
+  ["What can I export?", "Download generated tables as CSV or JSON, or write them into a connected database. You can also export the evaluation report as JSON or HTML for review."],
   ["Is this demo live generation?", "This page uses small, curated synthetic samples from retail, lending, healthcare, and SaaS to demonstrate linked records. Create a workspace to design your own scenario and run generation."],
 ];
 
@@ -293,7 +292,7 @@ export default function Landing() {
     </section>
 
     <section className="landing-stack landing-frame" id="stack" aria-labelledby="stack-title">
-      <div className="section-intro" data-reveal><h2 id="stack-title">Fits the stack<br />you have.</h2><p>Bring your own model, start from your real schema, and generate the documents that go with your records.</p></div>
+      <div className="section-intro" data-reveal><h2 id="stack-title">Fits the stack<br />you have.</h2><p>Bring your own AI model and start from the schema you already run, then write the results straight back.</p></div>
       <div className="stack-grid">
         <article className="stack-card" data-reveal>
           <div className="stack-card-heading"><KeyRound aria-hidden="true" /><h3>Your AI model</h3></div>
@@ -305,14 +304,6 @@ export default function Landing() {
           <p>Import table structure from a live connection or pasted DDL. Syda reads the structure only, never records, and never saves the password.</p>
           <div className="stack-chips" data-ui>{["PostgreSQL", "MySQL", "Oracle", "SQL Server"].map((name) => <span key={name}>{name}</span>)}</div>
           <ol className="stack-flow" data-ui aria-label="Database round trip"><li>Read schema</li><li>Generate</li><li>Write back</li></ol>
-        </article>
-        <article className="stack-card" data-reveal>
-          <div className="stack-card-heading"><FileText aria-hidden="true" /><h3>Linked documents</h3></div>
-          <p>Render a PDF or HTML document for every {industry.document.per}, filled from the same records as your tables.</p>
-          <div className="stack-document" data-ui aria-label={`Sample ${industry.document.title.toLowerCase()} generated from linked records`}>
-            <div className="stack-document-title"><strong>{industry.document.title}</strong><span>PDF</span></div>
-            <dl>{industry.document.lines.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-          </div>
         </article>
       </div>
     </section>
