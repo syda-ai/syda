@@ -57,11 +57,15 @@ def scenario_definition(
                 counts["repeatWith"] = parent
                 repeating.add(table)
         non_event_dates = {"birth_date", "date_of_birth", "dob"}
+        # A date copied from a parent (e.g. an invoice's order_date) is the
+        # parent's event time, not this step's, so it can't order the step.
+        copied_fields = set(_foreign_keys(schemas[table]))
         timestamp_field = next(
             (
                 field
                 for field, definition in schemas[table].items()
                 if not field.startswith("__")
+                and field not in copied_fields
                 and field.lower() not in non_event_dates
                 and (
                     definition.lower()

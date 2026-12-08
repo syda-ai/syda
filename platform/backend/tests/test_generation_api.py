@@ -931,6 +931,40 @@ def test_linked_documents_are_generated_previewed_and_downloaded(monkeypatch, tm
         assert client.get(f"/api/preview/{job_id}").status_code == 404
 
 
+def test_documents_can_copy_dates_and_grandparent_fields(monkeypatch, tmp_path):
+    """An invoice per order that copies the order's date and the customer's name.
+
+    The copied order_date used to be taken as the invoice step's own timestamp,
+    which equals the order's, so integrity validation failed every run.
+    """
+    scenario = {
+        "title": "Store invoices", "description": "Customers, orders and an invoice per order",
+        "recordCount": 4, "secondaryMetric": {"label": "Tables", "value": "3"},
+        "workflow": ["Customer", "Order", "Invoice"], "rules": [],
+        "schemas": {
+            "Customer": {"customer_id": {"type": "integer", "constraints": {"primary_key": True}}, "name": "text", "created_at": "date"},
+            "Order": {"order_id": {"type": "integer", "constraints": {"primary_key": True}}, "customer_id": "foreign_key",
+                      "order_date": "date", "total_amount": {"type": "float", "constraints": {"min": 0}},
+                      "__foreign_keys__": {"customer_id": "Customer.customer_id"}},
+            "Invoice": {"__template__": True, "__output_file_type__": "html",
+                        "__template_source__": "<p>{{ customer_name }}|{{ order_date }}|{{ total_amount }}</p>",
+                        "order_id": "foreign_key", "customer_name": "text", "order_date": "date",
+                        "total_amount": {"type": "float", "constraints": {"min": 0}},
+                        "__foreign_keys__": {"order_id": "Order.order_id", "customer_name": "Customer.name",
+                                             "order_date": "Order.order_date", "total_amount": "Order.total_amount"}},
+        },
+    }
+    with _client(monkeypatch, tmp_path) as client:
+        job_id = client.post("/api/generate", json={"scenario": scenario}).json()["jobId"]
+        assert client.get(f"/api/status/{job_id}").json()["status"] == "complete"
+        preview = client.get(f"/api/preview/{job_id}").json()
+        assert len(preview["documents"]) == 4
+        orders = {str(row["order_date"])[:10] for row in preview["tables"]["order"]["rows"]}
+        customers = {row["name"] for row in preview["tables"]["customer"]["rows"]}
+        name, date, _ = client.get(preview["documents"][0]["url"]).text.removeprefix("<p>").split("</p>")[0].split("|")
+        assert name in customers and date[:10] in orders
+
+
 def test_linked_pdf_documents_render_with_weasyprint(monkeypatch, tmp_path):
     try:
         import weasyprint  # noqa: F401
