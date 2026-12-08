@@ -1423,6 +1423,18 @@ def test_repeat_with_gives_one_row_per_parent_row():
     assert (pd.to_datetime(by_instance) < pd.to_datetime(first_payment)).all()
 
 
+def test_date_only_steps_may_share_a_day():
+    """A payment an hour after its order lands on the same date; that is not out of order."""
+    definition = _order_definition(recordsPerInstance=1, maxRecordsPerInstance=3)
+    for table, field in (("Order", "order_date"), ("Payment", "paid_at")):
+        definition.schemas[table][field] = "date"
+
+    result = ScenarioEngine(FakeTableGenerator()).generate(definition, instance_count=60)
+
+    joined = result.tables["Payment"].merge(result.tables["Order"], on="order_id", suffixes=("", "_order"))
+    assert (pd.to_datetime(joined["paid_at"]) >= pd.to_datetime(joined["order_date"])).all()
+
+
 def test_instances_start_on_irregular_days():
     definition = _order_definition()
 

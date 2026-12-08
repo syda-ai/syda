@@ -2085,9 +2085,15 @@ class ScenarioEngine:
         for instance_id in plan.instance_ids:
             previous_max: Optional[pd.Timestamp] = None
             previous_step: Optional[str] = None
+            previous_is_date = False
             for step in definition.steps:
                 if not step.timestamp_field:
                     continue
+                # A date-only timestamp cannot order two steps on the same day,
+                # e.g. an order and its invoice an hour later.
+                is_date = _field_type(
+                    definition.schemas[step.table].get(step.timestamp_field)
+                ) == "date"
                 rows = tables[step.table]
                 rows = rows[rows[instance_field] == instance_id]
                 if rows.empty:
@@ -2101,13 +2107,19 @@ class ScenarioEngine:
                     continue
                 current_min = ts_series.min()
                 current_max = ts_series.max()
-                if previous_max is not None and current_min <= previous_max:
+                same_day_allowed = is_date or previous_is_date
+                if previous_max is not None and (
+                    current_min < previous_max
+                    if same_day_allowed
+                    else current_min <= previous_max
+                ):
                     errors.append(
                         f"scenario '{instance_id}' step '{step.name}' does not occur "
                         f"after '{previous_step}'"
                     )
                 previous_max = current_max
                 previous_step = step.name
+                previous_is_date = is_date
 
         if errors:
             details = "; ".join(errors[:10])
