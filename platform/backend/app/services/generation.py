@@ -487,14 +487,14 @@ def _evaluation_metrics(
     )
     check_violations = sum(item["violations"] for item in executable_checks)
     checked_rules = len(executable_checks)
-    planned_counts = ScenarioEngine.summarize(definition, scenario.record_count).path_counts
+    plan_summary = ScenarioEngine.summarize(definition, scenario.record_count)
+    planned_counts = plan_summary.path_counts
     path_coverage: list[PathCoverage] = []
     tracked = all(
         frame.empty or {definition.instance_id_field, definition.path_field}.issubset(frame.columns)
         for frame in dfs.values()
     )
     if tracked:
-        steps = {step.name: step for step in definition.steps}
         for path in definition.resolved_paths():
             expected = planned_counts[path.name]
             path_rows = {
@@ -511,10 +511,7 @@ def _evaluation_metrics(
                 issues.append("No instances were allocated to this path. Increase the instance count or adjust path weights.")
             if len(instance_ids) != expected:
                 issues.append(f"expected {expected} instances, found {len(instance_ids)}")
-            expected_rows = {
-                steps[name].table: expected * steps[name].records_per_instance
-                for name in path.steps
-            }
+            expected_rows = plan_summary.path_table_row_counts.get(path.name, {})
             for table in set(expected_rows) | set(path_rows):
                 rows = path_rows.get(table)
                 actual_rows = len(rows) if rows is not None else 0
@@ -696,6 +693,10 @@ def _render_documents(dfs: Dict[str, pd.DataFrame], schemas: Dict[str, Any], job
         TemplateProcessor(url_fetcher=_no_external_resources).process_template_dataframes(jobs, str(job_dir))
 
 
+GENERATION_START_PROGRESS = 10
+GENERATION_END_PROGRESS = 90
+
+
 def run_generation(
     job_id: str,
     scenario: ScenarioConfiguration,
@@ -716,7 +717,7 @@ def run_generation(
     # Stage 1: Inspect & validate schema dependencies
     update_job(job_id, {
         "status": "generating",
-        "progress": 20,
+        "progress": 5,
         "current_stage": "Analyzing relational schemas and foreign-key dependencies with Syda",
     })
 
@@ -725,14 +726,14 @@ def run_generation(
     # Stage 2: Execute generation
     update_job(job_id, {
         "status": "generating",
-        "progress": 55,
+        "progress": GENERATION_START_PROGRESS,
         "current_stage": "Generating synthetic records across schema tables",
     })
 
     dfs: Dict[str, pd.DataFrame] = {}
     path_counts: Dict[str, int] = {}
     definition = _scenario_definition(scenario, schemas)
-    last_reported_progress = [55]
+    last_reported_progress = [GENERATION_START_PROGRESS]
 
     def report_generation_progress(
         completed_rows: int,
@@ -741,7 +742,10 @@ def run_generation(
     ) -> None:
         if total_rows < 1:
             return
-        progress = 55 + min(29, int(29 * completed_rows / total_rows))
+        # Row generation is nearly all of a run's time, so it fills most of the
+        # bar and the percentage tracks the "n/total rows" label.
+        span = GENERATION_END_PROGRESS - GENERATION_START_PROGRESS
+        progress = GENERATION_START_PROGRESS + min(span, int(span * completed_rows / total_rows))
         if progress > last_reported_progress[0]:
             last_reported_progress[0] = progress
             update_job(job_id, {
@@ -773,7 +777,7 @@ def run_generation(
     # Stage 3: Evaluate before publishing any dataset files
     update_job(job_id, {
         "status": "evaluating",
-        "progress": 85,
+        "progress": GENERATION_END_PROGRESS + 1,
         "current_stage": "Evaluating causal rules and relational constraints",
     })
 

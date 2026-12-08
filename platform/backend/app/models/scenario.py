@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, model_validator
 from typing import Optional, List, Dict, Any, Literal
 from syda.scenarios import ScenarioCheck
 
@@ -15,6 +15,17 @@ class ScenarioPathConfiguration(BaseModel):
         default_factory=dict,
         description="Per-step field values enforced for this path",
     )
+
+
+class RowRange(BaseModel):
+    min: int = Field(default=1, ge=1, le=1000, description="Fewest rows for one lifecycle instance")
+    max: Optional[int] = Field(default=None, ge=1, le=1000, description="Most rows for one lifecycle instance; omit for exactly min")
+
+    @model_validator(mode="after")
+    def max_not_below_min(self) -> "RowRange":
+        if self.max is not None and self.max < self.min:
+            raise ValueError("rowsPerInstance max must be at least min.")
+        return self
 
 
 class ScenarioConfiguration(BaseModel):
@@ -37,6 +48,15 @@ class ScenarioConfiguration(BaseModel):
     checks: List[ScenarioCheck] = Field(
         default_factory=list,
         description="Machine-checkable rules Syda can enforce and evaluate",
+    )
+    rows_per_instance: Dict[str, RowRange] = Field(
+        default_factory=dict,
+        alias="rowsPerInstance",
+        description=(
+            "Rows per lifecycle instance for tables that repeat, e.g. {'Order': {'min': 1, 'max': 4}} "
+            "for one to four orders per customer. Unlisted tables get one row, or one row per parent "
+            "row when the table they reference repeats."
+        ),
     )
     schemas: Optional[Dict[str, Dict[str, Any]]] = Field(
         default=None,

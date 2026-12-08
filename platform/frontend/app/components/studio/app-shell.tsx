@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Link, useLocation, useNavigate } from "react-router";
+import { Link, useLocation, useNavigate, useRouteLoaderData } from "react-router";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Add01Icon, AiMagicIcon, Analytics01Icon, Logout01Icon, Settings02Icon } from "@hugeicons/core-free-icons";
 import { Database, MessageSquareText, Moon, Sun, Trash2 } from "lucide-react";
@@ -28,6 +28,7 @@ import {
   SidebarTrigger,
 } from "~/components/ui/sidebar";
 import type { SavedConversationSummary } from "~/lib/studio-types";
+import type { StudioAccount } from "~/routes/studio-layout";
 
 function RecentChat({ conversation, active, onDeleted }: {
   conversation: SavedConversationSummary;
@@ -95,25 +96,9 @@ export function AppShell({
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const [recentConversations, setRecentConversations] = useState<SavedConversationSummary[]>([]);
-  const [authenticated, setAuthenticated] = useState(false);
-  const [displayName, setDisplayName] = useState("Account");
+  // The studio layout's loader has already checked the session on the server.
+  const displayName = useRouteLoaderData<StudioAccount>("routes/studio-layout")?.displayName ?? "Account";
   const { resolvedTheme, toggleTheme } = useTheme();
-
-  useEffect(() => {
-    let active = true;
-    fetch("/api/auth/me").then(async (response) => {
-      if (response.ok) {
-        const account = await response.json();
-        if (active) {
-          setAuthenticated(true);
-          setDisplayName(account.display_name || account.email || "Account");
-        }
-      } else {
-        navigate(`/login?next=${encodeURIComponent(pathname)}`, { replace: true });
-      }
-    }).catch(() => { if (active) navigate(`/login?next=${encodeURIComponent(pathname)}`, { replace: true }); });
-    return () => { active = false; };
-  }, [navigate, pathname]);
 
   useEffect(() => {
     let active = true;
@@ -197,7 +182,7 @@ export function AppShell({
           </div>
           {headerActions && <div className="flex items-center gap-2">{headerActions}</div>}
         </header>
-        {authenticated ? children : <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">Checking your session…</div>}
+        {children}
       </SidebarInset>
     </SidebarProvider>
   );
