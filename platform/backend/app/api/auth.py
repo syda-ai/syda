@@ -6,7 +6,7 @@ import secrets
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi_users import BaseUserManager, FastAPIUsers, UUIDIDMixin, InvalidPasswordException, schemas
 from fastapi_users.authentication import AuthenticationBackend, CookieTransport, JWTStrategy
 from fastapi_users_db_sqlalchemy import SQLAlchemyUserDatabase
@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..database import SessionLocal, get_async_db
 from ..models.entities import JobRecord, ScenarioRecord
 from ..models.user import User
+from ..registration import consume_invite, registration_mode
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +56,26 @@ class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
     async def validate_password(self, password: str, user) -> None:
         if len(password) < 10 or len(password) > 1024:
             raise InvalidPasswordException(reason="Use a password between 10 and 1024 characters.")
+
+    async def create(self, user_create, safe: bool = False, request: Request | None = None) -> User:
+        mode = registration_mode()
+        if mode == "closed":
+            raise HTTPException(status_code=403, detail="REGISTER_CLOSED")
+        if mode == "open":
+            return await super().create(user_create, safe, request)
+        code = (getattr(user_create, "invite_code", None) or "").strip()
+        if not code:
+            raise HTTPException(status_code=400, detail="REGISTER_INVITE_REQUIRED")
+        session = self.user_db.session
+        # The use is committed together with the new account, or not at all.
+        if not await consume_invite(session, code):
+            await session.rollback()
+            raise HTTPException(status_code=400, detail="REGISTER_INVITE_INVALID")
+        try:
+            return await super().create(user_create, safe, request)
+        except BaseException:
+            await session.rollback()
+            raise
 
     async def on_after_register(self, user: User, request: Request | None = None) -> None:
         # If an account is added to an installation that still has pre-auth data,
@@ -100,9 +121,17 @@ class UserRead(schemas.BaseUser[uuid.UUID]):
 
 class UserCreate(schemas.BaseUserCreate):
     display_name: str = Field(min_length=1, max_length=120)
+    # Checked and consumed in invite mode; never stored on the user.
+    invite_code: str | None = Field(default=None, max_length=200, exclude=True)
 
 
 router.include_router(fastapi_users.get_register_router(UserRead, UserCreate), prefix="/auth")
+
+
+@router.get("/auth/registration")
+def registration_policy():
+    """Public: lets the sign-up page show an invite code field or a closed notice."""
+    return {"mode": registration_mode()}
 
 
 @router.get("/auth/me", response_model=UserRead)

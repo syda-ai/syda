@@ -16,8 +16,12 @@ async function responseError(response: Response, fallback: string, action: "logi
   return authErrorMessage(response.status, result.detail, fallback, action);
 }
 
-export function AuthPage({ mode }: { mode: "login" | "register" }) {
+export type RegistrationMode = "open" | "invite" | "closed";
+
+export function AuthPage({ mode, registrationMode = "open" }: { mode: "login" | "register"; registrationMode?: RegistrationMode }) {
   const isRegister = mode === "register";
+  const needsInvite = isRegister && registrationMode === "invite";
+  const signUpClosed = isRegister && registrationMode === "closed";
   const location = useLocation();
   const navigate = useNavigate();
   const [error, setError] = useState<string>();
@@ -28,7 +32,8 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
   const [hydrated, setHydrated] = useState(false);
   useEffect(() => setHydrated(true), []);
 
-  const nextPath = new URLSearchParams(location.search).get("next");
+  const search = new URLSearchParams(location.search);
+  const nextPath = search.get("next");
   const destination = nextPath?.startsWith("/") && !nextPath.startsWith("//") ? nextPath : "/app";
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -37,6 +42,7 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
     const name = String(form.get("name") ?? "");
     const email = String(form.get("email") ?? "");
     const password = String(form.get("password") ?? "");
+    const inviteCode = String(form.get("invite_code") ?? "").trim();
     setSubmitting(true);
     setError(undefined);
     try {
@@ -44,7 +50,7 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
         const registerResponse = await fetch("/api/auth/register", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email, password, display_name: name }),
+          body: JSON.stringify({ email, password, display_name: name, ...(needsInvite ? { invite_code: inviteCode } : {}) }),
         });
         if (!registerResponse.ok) throw new Error(await responseError(registerResponse, "Could not create your account.", "register"));
       }
@@ -91,14 +97,18 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
       <div className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center py-12">
         <div className="mb-7 flex flex-col gap-2">
           <p className="text-xs font-medium uppercase tracking-[0.16em] text-primary">{isRegister ? "Get started" : "Welcome back"}</p>
-          <h2 className="text-3xl font-semibold tracking-[-0.04em]">{isRegister ? "Create your account" : "Log in to Syda"}</h2>
-          <p className="text-sm leading-6 text-muted-foreground">{isRegister ? "Set up your workspace and start shaping a scenario." : "Continue to your scenarios, runs, and data settings."}</p>
+          <h2 className="text-3xl font-semibold tracking-[-0.04em]">{signUpClosed ? "Sign-up is closed" : isRegister ? "Create your account" : "Log in to Syda"}</h2>
+          <p className="text-sm leading-6 text-muted-foreground">{signUpClosed ? "This server isn't accepting new accounts. Ask its administrator for one." : needsInvite ? "Sign-up is by invitation. Enter the invite code you were given." : isRegister ? "Set up your workspace and start shaping a scenario." : "Continue to your scenarios, runs, and data settings."}</p>
         </div>
 
         {error && <Alert className="mb-5" variant="destructive"><AlertTitle>Could not continue</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
 
-        <form className="flex flex-col gap-5" method="post" onSubmit={submit}>
+        {signUpClosed ? <Link className={buttonVariants({ size: "lg", className: "w-full" })} to="/login">Log in</Link> : <form className="flex flex-col gap-5" method="post" onSubmit={submit}>
           <FieldGroup>
+            {needsInvite && <Field>
+              <FieldLabel htmlFor="invite-code">Invite code</FieldLabel>
+              <Input autoCapitalize="off" autoComplete="off" defaultValue={search.get("invite") ?? undefined} id="invite-code" maxLength={200} name="invite_code" placeholder="Paste your invite code" required spellCheck={false} />
+            </Field>}
             {isRegister && <Field>
               <FieldLabel htmlFor="display-name">Name</FieldLabel>
               <Input autoComplete="name" id="display-name" maxLength={120} name="name" placeholder="Your name" required />
@@ -116,9 +126,9 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
           <Button className="w-full" disabled={submitting || !hydrated} size="lg" type="submit">
             {submitting ? <><Spinner data-icon="inline-start" /> {isRegister ? "Creating account…" : "Logging in…"}</> : isRegister ? "Create account" : "Log in"}
           </Button>
-        </form>
+        </form>}
 
-        <p className="mt-6 text-center text-sm text-muted-foreground">{isRegister ? "Already have an account?" : "New to Syda?"} <Link className="font-medium text-primary underline-offset-4 hover:underline" to={isRegister ? "/login" : "/register"}>{isRegister ? "Log in" : "Create an account"}</Link></p>
+        {!signUpClosed && <p className="mt-6 text-center text-sm text-muted-foreground">{isRegister ? "Already have an account?" : "New to Syda?"} <Link className="font-medium text-primary underline-offset-4 hover:underline" to={isRegister ? "/login" : "/register"}>{isRegister ? "Log in" : "Create an account"}</Link></p>}
       </div>
 
       <p className="text-center text-xs text-muted-foreground">By continuing, you agree to use generated data responsibly.</p>

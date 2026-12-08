@@ -278,8 +278,9 @@ def test_ddl_without_tables_is_actionable():
 
 def test_sql_server_engine_uses_pymssql_with_timeouts():
  req = c.ConnectionRequest(dialect='SQL Server', host='db', port=1433, database='shop', username='u', password='p')
- with patch.object(c, 'create_engine') as create:
+ with patch.object(c, 'create_engine') as create, patch.object(c, 'vet_host', return_value=['10.0.0.9']):
   c.connection_engine(req)
  url = create.call_args.args[0]
  assert url.drivername == 'mssql+pymssql' and url.database == 'shop'
+ assert url.host == '10.0.0.9'  # connects to the vetted address, not a fresh DNS answer
  assert create.call_args.kwargs['connect_args'] == {'login_timeout': 10, 'timeout': 15}

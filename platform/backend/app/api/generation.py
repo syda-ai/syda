@@ -19,10 +19,12 @@ from syda.schemas import validate_schema
 from syda.scenarios import ScenarioEngine
 
 from .auth import require_authenticated
+from .settings import vetted_endpoint
 from ..database import get_db
 from ..models.entities import JobRecord, ScenarioRecord
 from ..provider_settings import resolve_provider
 from ..job_queue import DATA_DIR, publish_job, output_directory, cancel_job
+from ..limits import admission_lock, admit_job, check_rows_per_job, limit
 from ..services.generation import (
     _synthesize_relational_tables, _LocalTableGenerator, _scenario_schemas,
     _referential_integrity, _constraint_compliance, _temporal_consistency,
@@ -64,11 +66,16 @@ async def start_generation(
 
     try:
         schemas = _scenario_schemas(req.scenario)
-        _scenario_definition(req.scenario, schemas)
+        definition = _scenario_definition(req.scenario, schemas)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=scenario_validation_message(error)) from error
+    if limit("SYDA_MAX_ROWS_PER_JOB"):
+        summary = ScenarioEngine.summarize(definition, req.scenario.record_count)
+        check_rows_per_job(sum(summary.table_row_counts.values()))
     try:
         selected = resolve_provider(db, user.id)
+        if selected.get("base_url"):
+            await vetted_endpoint(selected["base_url"])
         snapshot = {key: selected.get(key) for key in ("id", "model", "base_url")}
         snapshot["reference_data"] = req.reference_data
         new_job = JobRecord(
@@ -81,8 +88,10 @@ async def start_generation(
             scenario_id=req.scenario_id,
             provider_snapshot=snapshot,
         )
-        db.add(new_job)
-        db.commit()
+        with admission_lock:
+            admit_job(db, user)
+            db.add(new_job)
+            db.commit()
     except SQLAlchemyError as error:
         db.rollback()
         logger.exception("Could not persist generation job %s", job_id)

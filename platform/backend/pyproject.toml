@@ -19,6 +19,7 @@ dependencies = [
     "oracledb>=2.0",
     "pymssql>=2.3",
     "sqlglot>=25",
+    "alembic>=1.13",
 ]
 
 [project.optional-dependencies]

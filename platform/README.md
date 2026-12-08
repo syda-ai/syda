@@ -132,6 +132,41 @@ under **Settings**. Keys are stored encrypted per user.
 Server-wide provider keys and generation tuning (`GENERATION_*`) can be placed
 in `platform/backend/.env`; see `platform/backend/.env.example`.
 
+### Accounts, network access and limits
+
+Each account is its own workspace: scenarios, chats, runs, downloads,
+connection profiles and provider keys are only visible to the account that
+created them. These settings go in `platform/.env`:
+
+| Variable | Default | Notes |
+| :--- | :--- | :--- |
+| `SYDA_REGISTRATION_MODE` | `open` | `open`: anyone who can reach Studio can sign up. `invite`: sign-up needs an invite code (see below). `closed`: no new accounts. Any other value is treated as `closed`. |
+| `SYDA_ALLOW_PRIVATE_NETWORKS` | `true` | Whether database connections and OpenAI-compatible model endpoints that users enter may reach loopback and private addresses (RFC 1918, IPv6 ULA, `100.64.0.0/10`). Keep `true` to reach databases and models on your own network; set `false` when people you don't fully trust share the server. Link-local, cloud metadata, multicast and reserved addresses are always refused, whatever this is set to. |
+| `SYDA_MAX_ACTIVE_JOBS_PER_USER` | `2` | Queued or running generation jobs per account. |
+| `SYDA_MAX_JOBS_PER_DAY` | `100` | Generation jobs per account in any 24 hours. |
+| `SYDA_MAX_ROWS_PER_JOB` | `1000000` | Rows one run may plan across all its tables. |
+| `SYDA_CHAT_REQUESTS_PER_MINUTE` | `30` | Scenario chat requests per account per minute (counted per API process). |
+
+Set a limit to `0` to turn it off. A request over a limit gets HTTP 429 and
+Studio shows the reason. A host refused by the address check gets HTTP 400:
+"This address isn't allowed on this server." Hosts are checked when saved and
+again on every use; database connections go to the exact address that was
+checked.
+
+**Invite codes.** With `SYDA_REGISTRATION_MODE=invite`, the sign-up page asks
+for a code. Manage codes from the backend container:
+
+```bash
+docker compose exec backend python -m app.admin invites create --uses 5 --expires-days 14 --note "pilot team"
+docker compose exec backend python -m app.admin invites list
+docker compose exec backend python -m app.admin invites revoke 3
+```
+
+`create` prints the code once; only its SHA-256 hash is stored, so `list` never
+shows it. `--uses` defaults to 1 and codes never expire unless you pass
+`--expires-days`. Share a code directly or as a link:
+`https://your-host/register?invite=CODE`.
+
 ### Isolating model-written code
 
 For large tables the model writes small Python functions that fill columns
@@ -160,11 +195,12 @@ making it reachable from other machines:
 
 - Put it behind a reverse proxy that terminates TLS (Caddy, nginx, Traefik), set
   `COOKIE_SECURE=true` and `SYDA_PUBLIC_URL=https://your-host`.
-- Restrict who can reach it (VPN, firewall, or proxy authentication). Any
-  visitor can register an account.
-- The **Connections** feature opens database connections from the server to
-  hosts that users enter. Only expose Studio to people you trust with that
-  network access.
+- Restrict who can reach it (VPN, firewall, or proxy authentication), or set
+  `SYDA_REGISTRATION_MODE=invite` so only people you invite can register.
+- The **Connections** feature and custom model endpoints open connections
+  from the server to hosts that users enter. Set
+  `SYDA_ALLOW_PRIVATE_NETWORKS=false` unless you trust every account with
+  access to the server's network.
 
 ### Data and backups
 
@@ -180,6 +216,18 @@ signs everyone out and makes saved provider keys unreadable, unless you set
 git pull
 docker compose up -d --build   # upgrade
 docker compose down            # stop (data volumes are kept)
+```
+
+The backend applies database migrations (Alembic, in
+`platform/backend/app/migrations`) when it starts. A database from a version
+without migrations is brought up to date and stamped automatically on the
+first start; back up `postgres_data` before upgrading.
+
+To change the schema during development, edit the models, then draft a
+revision from `platform/backend` and review it before committing:
+
+```bash
+uv run alembic revision --autogenerate -m "describe the change"
 ```
 
 ## Queued dataset generation

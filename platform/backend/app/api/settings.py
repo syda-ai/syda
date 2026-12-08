@@ -10,6 +10,7 @@ from .auth import require_authenticated
 from ..database import get_db
 from ..models.entities import UserPreference
 from ..models.user import User
+from ..net_guard import AddressNotAllowed, HostUnresolvable, vet_url_async
 from ..provider_settings import (
     PROVIDERS,
     credential_source,
@@ -73,6 +74,14 @@ def _validated_base_url(base_url: str | None) -> str:
     return base_url.strip().rstrip("/")
 
 
+async def vetted_endpoint(url: str) -> None:
+    """Refuse model endpoints on addresses this server must not reach."""
+    try:
+        await vet_url_async(url)
+    except (AddressNotAllowed, HostUnresolvable) as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+
+
 async def _available_models(provider: str, key: str, base_url: str | None = None) -> list[str]:
     if provider not in PROVIDERS:
         raise HTTPException(status_code=422, detail="Choose a supported provider.")
@@ -83,6 +92,8 @@ async def _available_models(provider: str, key: str, base_url: str | None = None
         "grok": "https://api.x.ai/v1/models",
         "openai_compatible": f"{_validated_base_url(base_url)}/models" if provider == "openai_compatible" else "",
     }
+    if provider == "openai_compatible":
+        await vetted_endpoint(endpoints[provider])
     headers = (
         {"x-api-key": key, "anthropic-version": "2023-06-01"} if provider == "anthropic" else
         {"x-goog-api-key": key} if provider == "gemini" else

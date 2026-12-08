@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from .auth import require_authenticated
+from ..limits import check_chat_rate
 from ..database import SessionLocal, get_db
 from ..job_queue import DATA_DIR, output_directory
 from ..models.entities import ChatConversation, JobRecord
@@ -18,6 +19,7 @@ from ..models.scenario import ChatRequest, ChatResponse, ScenarioConfiguration
 from ..models.user import User
 from ..agents.scenario_agent import compile_scenario_agent
 from ..provider_settings import resolve_provider
+from .settings import vetted_endpoint
 
 router = APIRouter(prefix="/agent", tags=["Agent"])
 logger = logging.getLogger(__name__)
@@ -31,6 +33,11 @@ def _compilation_finished(task: asyncio.Task) -> None:
     _compilation_tasks.discard(task)
     if not task.cancelled() and task.exception() is not None:
         logger.error("Background scenario compilation failed", exc_info=task.exception())
+
+def chat_rate_limit(user: User = Depends(require_authenticated)) -> None:
+    """Per-user rate limit for model-backed chat requests."""
+    check_chat_rate(user.id)
+
 
 class ChatStreamRequest(BaseModel):
     """The AI SDK UIMessage request shape sent by useChat or standard chat clients."""
@@ -149,7 +156,7 @@ def _sse(chunk: dict[str, Any]) -> str:
     return f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
 
 
-@router.post("/chat")
+@router.post("/chat", dependencies=[Depends(chat_rate_limit)])
 async def chat_with_agent(
     req: ChatStreamRequest,
     request: Request,
@@ -185,6 +192,8 @@ async def chat_with_agent(
         if _message_text(message)
     ]
     provider_selection = resolve_provider(db, user.id)
+    if provider_selection.get("base_url"):
+        await vetted_endpoint(provider_selection["base_url"])
     conversation = None
     if req.conversationId:
         conversation = (
@@ -349,19 +358,22 @@ async def chat_with_agent(
     )
 
 
-@router.post("/chat/complete", response_model=ChatResponse)
+@router.post("/chat/complete", response_model=ChatResponse, dependencies=[Depends(chat_rate_limit)])
 async def complete_chat(
     req: ChatRequest,
     db: Session = Depends(get_db),
     user: User = Depends(require_authenticated),
 ):
     """Non-streaming compatibility endpoint for direct API consumers."""
+    provider_selection = resolve_provider(db, user.id)
+    if provider_selection.get("base_url"):
+        await vetted_endpoint(provider_selection["base_url"])
     try:
         response = await compile_scenario_agent(
             prompt=req.prompt,
             current_scenario=req.current_scenario,
             history=req.history,
-            provider_selection=resolve_provider(db, user.id),
+            provider_selection=provider_selection,
         )
         return response
     except Exception as e:

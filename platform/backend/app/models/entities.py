@@ -1,7 +1,7 @@
 import uuid
 from typing import Any
 from datetime import datetime, timezone
-from sqlalchemy import String, Integer, Text, JSON, DateTime, ForeignKey, Uuid
+from sqlalchemy import Boolean, String, Integer, Text, JSON, DateTime, ForeignKey, Uuid, false
 from sqlalchemy.orm import Mapped, mapped_column
 from ..database import Base
 
@@ -172,3 +172,18 @@ class ConnectionProfile(Base):
             "port": self.port, "database": self.database, "username": self.username,
             "updatedAt": self.updated_at.isoformat() if self.updated_at else None,
         }
+
+
+class InviteCode(Base):
+    """A sign-up invitation. Only the SHA-256 of the code is stored."""
+
+    __tablename__ = "invite_codes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    max_uses: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    uses: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    note: Mapped[str] = mapped_column(String(200), nullable=False, default="", server_default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    revoked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())

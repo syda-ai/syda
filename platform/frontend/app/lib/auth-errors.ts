@@ -6,6 +6,9 @@ const MESSAGES: Record<string, string> = {
   LOGIN_USER_NOT_VERIFIED: "This account isn't verified yet.",
   REGISTER_USER_ALREADY_EXISTS: "An account with this email already exists. Log in instead.",
   REGISTER_INVALID_PASSWORD: "Use a password between 10 and 1024 characters.",
+  REGISTER_INVITE_REQUIRED: "Sign-up is by invitation. Enter the invite code you were given.",
+  REGISTER_INVITE_INVALID: "That invite code isn't valid. It may be mistyped, expired, revoked, or already used.",
+  REGISTER_CLOSED: "Sign-up is closed on this server. Ask its administrator for an account.",
 };
 
 export function authErrorMessage(status: number, detail: unknown, fallback: string, action: "login" | "register" = "login"): string {

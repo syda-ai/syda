@@ -19,3 +19,12 @@ test("explains closed sign-up and rate limits", () => {
   assert.equal(authErrorMessage(403, undefined, "Could not sign you in."), "Could not sign you in.");
   assert.match(authErrorMessage(429, undefined, "x"), /Too many attempts/);
 });
+
+test("explains invite-only and closed sign-up from the backend's codes", () => {
+  assert.match(authErrorMessage(400, "REGISTER_INVITE_REQUIRED", "x", "register"), /by invitation/);
+  assert.match(authErrorMessage(400, "REGISTER_INVITE_INVALID", "x", "register"), /invite code isn't valid/);
+  assert.match(authErrorMessage(403, "REGISTER_CLOSED", "x", "register"), /Sign-up is closed/);
+  for (const code of ["REGISTER_INVITE_REQUIRED", "REGISTER_INVITE_INVALID", "REGISTER_CLOSED"]) {
+    assert.doesNotMatch(authErrorMessage(400, code, "x", "register"), /^[A-Z_]+$/);
+  }
+});

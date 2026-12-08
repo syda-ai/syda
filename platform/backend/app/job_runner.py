@@ -4,6 +4,7 @@ from threading import Event, Thread
 from . import database
 from .job_queue import DATA_DIR, LEASE_SECONDS, LostLease, claim_job, update_attempt, fail_attempt
 from .models.scenario import ScenarioConfiguration
+from .net_guard import HostUnresolvable, vet_url
 from .provider_settings import provider_key
 from .services.generation import run_generation
 
@@ -45,6 +46,12 @@ def execute_job(job_id, claimed=None):
             if not key:
                 raise ValueError("Saved provider credential is unavailable")
             provider["key"] = key
+        if provider.get("base_url"):
+            # Checked when saved and when queued; check again now, as DNS may have changed.
+            try:
+                vet_url(provider["base_url"])
+            except HostUnresolvable:
+                pass  # The model client reports this as a retryable connection error.
         run_generation(
             job_id, ScenarioConfiguration.model_validate(scenario), provider,
             output_dir=DATA_DIR / job_id / "attempts" / token,

@@ -1,6 +1,6 @@
 import os
 import logging
-from datetime import datetime, timezone
+from pathlib import Path
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -58,55 +58,96 @@ def get_db():
         db.close()
 
 
+MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
+BASELINE_REVISION = "0001"
+# Tables that existed before migrations. A database holding any of them but no
+# alembic_version table was created by the old startup code.
+LEGACY_TABLES = (
+    "user", "scenarios", "generation_jobs", "workspace_preferences", "user_preferences",
+    "user_provider_credentials", "chat_conversations", "connection_profiles",
+)
+# Serializes migrations when the API and workers start together on PostgreSQL.
+_MIGRATION_LOCK_ID = 0x5D7A_0001
+
+
+def _alembic_config(connection):
+    from alembic.config import Config
+
+    config = Config()
+    config.set_main_option("script_location", str(MIGRATIONS_DIR))
+    config.attributes["connection"] = connection
+    return config
+
+
+def _bridge_legacy_schema(connection) -> None:
+    """Bring a pre-migration database to the baseline revision's shape.
+
+    This is the old startup schema code, kept only for databases that were
+    never stamped. Every later change belongs in a migration.
+    """
+    baseline_tables = [table for table in Base.metadata.sorted_tables if table.name in LEGACY_TABLES]
+    Base.metadata.create_all(bind=connection, tables=baseline_tables)
+
+    def columns(table_name: str) -> set[str]:
+        return {column["name"] for column in inspect(connection).get_columns(table_name)}
+
+    timestamp = "TIMESTAMP WITH TIME ZONE" if connection.dialect.name == "postgresql" else "DATETIME"
+    # Existing local installations created the scenarios table before it stored
+    # the complete schema and workflow paths.
+    if "configuration" not in columns("scenarios"):
+        connection.execute(text("ALTER TABLE scenarios ADD COLUMN configuration JSON"))
+    added = {
+        "generation_jobs": {
+            "scenario_id": "VARCHAR(36)",
+            "provider_snapshot": "JSON", "attempt_token": "VARCHAR(36)",
+            "output_attempt": "VARCHAR(36)", "attempt_count": "INTEGER NOT NULL DEFAULT 0",
+            "heartbeat_at": timestamp, "next_dispatch_at": timestamp, "retry_at": timestamp,
+        },
+        "chat_conversations": {
+            "scenario_draft": "JSON", "draft_version": "INTEGER NOT NULL DEFAULT 0",
+        },
+    }
+    for table_name, definitions in added.items():
+        present = columns(table_name)
+        for name, definition in definitions.items():
+            if name not in present:
+                connection.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {name} {definition}"))
+    owner_type = "UUID" if connection.dialect.name == "postgresql" else "CHAR(32)"
+    for table_name in ("scenarios", "generation_jobs"):
+        if "user_id" not in columns(table_name):
+            connection.execute(text(
+                f'ALTER TABLE {table_name} ADD COLUMN user_id {owner_type} '
+                'REFERENCES "user"(id) ON DELETE CASCADE'
+            ))
+        connection.execute(text(f"CREATE INDEX IF NOT EXISTS ix_{table_name}_user_id ON {table_name}(user_id)"))
+
+
+def migrate() -> None:
+    """Create or upgrade the schema with Alembic, bridging pre-migration databases once."""
+    from alembic import command
+
+    with engine.begin() as connection:
+        if connection.dialect.name == "postgresql":
+            # Released when this transaction ends; PostgreSQL DDL is transactional,
+            # so a failed upgrade leaves the database as it was.
+            connection.execute(text("SELECT pg_advisory_xact_lock(:id)"), {"id": _MIGRATION_LOCK_ID})
+        config = _alembic_config(connection)
+        tables = set(inspect(connection).get_table_names())
+        if "alembic_version" not in tables and tables & set(LEGACY_TABLES):
+            logger.info("Bringing a pre-migration database to the baseline schema.")
+            _bridge_legacy_schema(connection)
+            command.stamp(config, BASELINE_REVISION)
+        command.upgrade(config, "head")
+
+
 def init_db():
-    """Creates tables if they do not already exist."""
+    """Migrate the schema, then hand legacy shared data to its owner."""
     try:
-        # Ensure every table is registered before create_all, including FastAPI Users.
+        # Ensure every table is registered on Base.metadata, including FastAPI Users.
         from .models.user import User
         from .models.entities import JobRecord, ScenarioRecord
 
-        Base.metadata.create_all(bind=engine)
-        # Existing local installations created the scenarios table before it stored
-        # the complete schema and workflow paths. Add the JSON column in place.
-        columns = {column["name"] for column in inspect(engine).get_columns("scenarios")}
-        if "configuration" not in columns:
-            with engine.begin() as connection:
-                connection.execute(text("ALTER TABLE scenarios ADD COLUMN configuration JSON"))
-        job_columns = {column["name"] for column in inspect(engine).get_columns("generation_jobs")}
-        if "scenario_id" not in job_columns:
-            with engine.begin() as connection:
-                connection.execute(text("ALTER TABLE generation_jobs ADD COLUMN scenario_id VARCHAR(36)"))
-        # Additive migration for existing installations. Only API startup migrates;
-        # workers and dispatcher start after its health check succeeds.
-        queue_columns = {
-            "provider_snapshot": "JSON", "attempt_token": "VARCHAR(36)",
-            "output_attempt": "VARCHAR(36)", "attempt_count": "INTEGER NOT NULL DEFAULT 0",
-            "heartbeat_at": "TIMESTAMP WITH TIME ZONE" if engine.dialect.name == "postgresql" else "DATETIME",
-            "next_dispatch_at": "TIMESTAMP WITH TIME ZONE" if engine.dialect.name == "postgresql" else "DATETIME",
-            "retry_at": "TIMESTAMP WITH TIME ZONE" if engine.dialect.name == "postgresql" else "DATETIME",
-        }
-        columns = {column["name"] for column in inspect(engine).get_columns("generation_jobs")}
-        with engine.begin() as connection:
-            for name, definition in queue_columns.items():
-                if name not in columns:
-                    connection.execute(text(f"ALTER TABLE generation_jobs ADD COLUMN {name} {definition}"))
-        conversation_columns = {column["name"] for column in inspect(engine).get_columns("chat_conversations")}
-        with engine.begin() as connection:
-            if "scenario_draft" not in conversation_columns:
-                connection.execute(text("ALTER TABLE chat_conversations ADD COLUMN scenario_draft JSON"))
-            if "draft_version" not in conversation_columns:
-                connection.execute(text("ALTER TABLE chat_conversations ADD COLUMN draft_version INTEGER NOT NULL DEFAULT 0"))
-        owner_type = "UUID" if engine.dialect.name == "postgresql" else "CHAR(32)"
-        for table_name in ("scenarios", "generation_jobs"):
-            columns = {column["name"] for column in inspect(engine).get_columns(table_name)}
-            if "user_id" not in columns:
-                with engine.begin() as connection:
-                    connection.execute(text(
-                        f'ALTER TABLE {table_name} ADD COLUMN user_id {owner_type} '
-                        'REFERENCES "user"(id) ON DELETE CASCADE'
-                    ))
-            with engine.begin() as connection:
-                connection.execute(text(f"CREATE INDEX IF NOT EXISTS ix_{table_name}_user_id ON {table_name}(user_id)"))
+        migrate()
         # The old app had a single shared workspace. If it has exactly one account,
         # preserve its existing scenarios, runs, settings, and API keys under that user.
         from .provider_settings import adopt_legacy_shared_data

@@ -16,6 +16,7 @@ from ..database import get_db
 from ..models.entities import ConnectionProfile, JobRecord
 from ..models.user import User
 from ..job_queue import DATA_DIR, output_directory
+from ..net_guard import AddressNotAllowed, HostUnresolvable, vet_host
 from ..services.ddl_schema import schemas_from_ddl
 
 router = APIRouter(prefix="/connections", tags=["Connections"], dependencies=[Depends(require_authenticated)])
@@ -53,6 +54,12 @@ def save_profile(profile_id: uuid.UUID, request: ConnectionProfileRequest, db: S
     row = db.get(ConnectionProfile, str(profile_id))
     if row and row.user_id != user.id:
         raise HTTPException(404, "Connection not found")
+    try:
+        vet_host(request.host, request.port)
+    except AddressNotAllowed as error:
+        raise HTTPException(400, str(error)) from None
+    except HostUnresolvable:
+        pass  # A profile may name a host this server can't resolve yet; it is vetted again on use.
     if not row:
         row = ConnectionProfile(id=str(profile_id), user_id=user.id)
         db.add(row)
@@ -68,7 +75,15 @@ def delete_profile(profile_id: uuid.UUID, db: Session = Depends(get_db), user: U
     if not deleted:
         raise HTTPException(404, "Connection not found")
 
+def _pinned_address(request: ConnectionRequest) -> str:
+    """Vet the host and return the address to connect to, so DNS can't change it afterwards."""
+    try:
+        return vet_host(request.host, request.port)[0]
+    except (AddressNotAllowed, HostUnresolvable) as error:
+        raise HTTPException(400, str(error)) from None
+
 def connection_engine(request: ConnectionRequest, read_only: bool = True):
+    address = _pinned_address(request)
     driver = {"PostgreSQL": "postgresql+psycopg2", "MySQL": "mysql+pymysql", "Oracle": "oracle+oracledb", "SQL Server": "mssql+pymssql"}[request.dialect]
     options = {"Oracle": {"tcp_connect_timeout": 10}, "SQL Server": {"login_timeout": 10, "timeout": 15 if read_only else 60}}.get(request.dialect, {"connect_timeout": 10})
     if request.dialect == "PostgreSQL":
@@ -77,7 +92,11 @@ def connection_engine(request: ConnectionRequest, read_only: bool = True):
     if request.dialect == "MySQL":
         timeout = 15 if read_only else 60
         options.update(read_timeout=timeout, write_timeout=timeout)
-    url = URL.create(driver, username=request.username, password=request.password.get_secret_value(), host=request.host, port=request.port, database=request.database if request.dialect != "Oracle" else None, query={"service_name": request.database} if request.dialect == "Oracle" else {})
+    host = address
+    if request.dialect == "PostgreSQL":
+        # libpq connects to hostaddr and keeps host for TLS verification and auth.
+        options["hostaddr"], host = address, request.host
+    url = URL.create(driver, username=request.username, password=request.password.get_secret_value(), host=host, port=request.port, database=request.database if request.dialect != "Oracle" else None, query={"service_name": request.database} if request.dialect == "Oracle" else {})
     return create_engine(url, connect_args=options, poolclass=NullPool)
 
 @router.post("/inspect")
