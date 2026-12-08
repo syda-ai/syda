@@ -292,6 +292,28 @@ html:not(.dark) {
 .export-fragment li { background: none; padding: 3px 0; }
 .export-fragment li > span:last-child { display: flex; gap: 6px; align-items: center; color: var(--landing-signal); }
 .export-fragment li svg { width: 14px; height: 14px; }
+.landing-stack { padding-top: 24px; padding-bottom: 96px; }
+.stack-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
+.stack-card { display: flex; flex-direction: column; gap: 18px; min-width: 0; padding: 28px; border: 1px solid var(--landing-line); border-radius: 16px; background: var(--landing-sheet); }
+.stack-card-heading { display: flex; align-items: center; gap: 12px; }
+.stack-card-heading svg { width: 22px; height: 22px; color: var(--landing-signal); flex-shrink: 0; }
+.stack-card h3 { font-size: 22px; font-weight: 550; letter-spacing: -.02em; }
+.stack-card > p { font-size: 16px; line-height: 1.55; color: var(--landing-muted); }
+.stack-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; }
+.stack-chips span { padding: 8px 12px; border-radius: 999px; background: var(--landing-soft); font-size: 14px; }
+.stack-flow { display: flex; gap: 6px; padding: 0; margin: 0; list-style: none; counter-reset: stack-flow; }
+.stack-flow li { flex: 1; min-width: 0; padding: 10px 12px; border-radius: 6px; background: var(--landing-soft); font-size: 13px; counter-increment: stack-flow; }
+.stack-flow li::before { content: counter(stack-flow) " "; color: var(--landing-signal); font-weight: 600; }
+.stack-document { margin-top: auto; padding: 18px 20px; border: 1px solid var(--landing-line); border-radius: 6px; background: var(--landing-soft); }
+.stack-document-title { display: flex; justify-content: space-between; align-items: baseline; padding-bottom: 12px; margin-bottom: 10px; border-bottom: 1px solid var(--landing-line); }
+.stack-document-title strong { font-size: 16px; font-weight: 600; }
+.stack-document-title span { font-size: 12px; letter-spacing: .08em; color: var(--landing-signal); font-weight: 600; }
+.stack-document dl { display: grid; gap: 8px; margin: 0; }
+.stack-document dl > div { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
+.stack-document dt { color: var(--landing-muted); }
+.stack-document dd { margin: 0; text-align: right; }
+@media (max-width: 1100px) { .stack-grid { grid-template-columns: 1fr 1fr; } .stack-card:last-child { grid-column: 1 / -1; } }
+@media (max-width: 760px) { .landing-stack { padding-bottom: 64px; } .stack-grid { grid-template-columns: 1fr; } .stack-card { padding: 22px 20px; } }
 .landing-faq { display: grid; grid-template-columns: 1fr 1.4fr; gap: 64px; padding-top: 36px; padding-bottom: 140px; }
 .landing-faq h2 { position: sticky; top: 48px; align-self: start; }
 .faq-list { display: flex; flex-direction: column; gap: 8px; }

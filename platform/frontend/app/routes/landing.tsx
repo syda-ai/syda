@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
-import { ArrowRight, Check, Database, GitBranch, Menu, Plus, X } from "lucide-react";
+import { ArrowRight, Check, Database, FileText, GitBranch, KeyRound, Menu, Plus, X } from "lucide-react";
 
 import type { Route } from "./+types/landing";
 import { defaultIndustry, industries, linkedRecords, relationshipChecks, type Industry, type SampleRecord } from "~/lib/landing-industries";
@@ -10,7 +10,7 @@ import { ThemeToggle } from "~/components/ui/theme-toggle";
 export function meta({}: Route.MetaArgs) {
   return [
     { title: "Syda — Synthetic data. Real-world logic." },
-    { name: "description", content: "Generate linked synthetic test datasets from your business rules, for retail, lending, healthcare, SaaS, and any other domain. Design scenarios, inspect relationships, and export CSV or JSON without using customer records." },
+    { name: "description", content: "Generate linked synthetic test datasets from your business rules, for retail, lending, healthcare, SaaS, and any other domain. Use your own AI model, start from your database schema, generate linked PDF or HTML documents, and export without using customer records." },
   ];
 }
 
@@ -124,7 +124,10 @@ const questions = [
   ["Can I edit the scenario?", "Yes. Review and refine the tables, fields, relationships, workflow paths, and constraints before you generate the dataset."],
   ["What makes the data connected?", "Records are generated with relationships across tables. An order references a customer, a loan decision references its application, and an invoice references its subscription, keeping the scenario's context intact."],
   ["How do I check the output?", "Preview the generated tables, inspect quality checks, and review the evaluation report before using your data. Your rules stay visible throughout the workflow."],
-  ["What can I export?", "Download generated tables as CSV or JSON. You can also export the evaluation report as JSON or HTML for review."],
+  ["Which AI models can I use?", "OpenAI, Anthropic, Google Gemini, xAI, or any OpenAI-compatible API. Add your own API key in settings; it is stored encrypted for your account."],
+  ["Can I start from my own database?", "Yes. Connect PostgreSQL, MySQL, Oracle, or SQL Server to import table structure, or paste DDL. Syda reads the structure only, never your records, and does not save the password. Generated tables can be written back to a database."],
+  ["Can it generate documents too?", "Yes. Add a document template and Syda renders one PDF or HTML document per generated record, such as an invoice per order or a clinical note per visit, filled with the same values as the tables."],
+  ["What can I export?", "Download generated tables as CSV or JSON, write them into a connected database, and download linked documents. You can also export the evaluation report as JSON or HTML for review."],
   ["Is this demo live generation?", "This page uses small, curated synthetic samples from retail, lending, healthcare, and SaaS to demonstrate linked records. Create a workspace to design your own scenario and run generation."],
 ];
 
@@ -155,7 +158,7 @@ function MobileNavigation() {
     <nav aria-label="Mobile navigation" onClick={() => menuRef.current?.removeAttribute("open")}>
       <a href="#dataset">Explore the data</a>
       <a href="#workflow">How it works</a>
-      <a href="#built-for">Built for complex data</a>
+      <a href="#stack">Models &amp; data</a>
       <Link to="/login">Log in</Link>
       <Link className={buttonVariants()} to="/register">Create workspace <ArrowRight data-icon="inline-end" /></Link>
     </nav>
@@ -184,7 +187,7 @@ function CreativeFooter() {
     <div className="footer-layout">
       <Link className="footer-brand" to="/" aria-label="Syda home"><span className="footer-brand-symbol"><span className="syda-mark" aria-hidden="true"><i /><i /><i /></span></span><span className="footer-brand-name">syda</span></Link>
       <nav className="footer-navigation" aria-label="Footer navigation">
-        <div><span>Explore Syda</span><a href="#dataset">See the data</a><a href="#workflow">How it works</a><a href="#built-for">Built for complex data</a></div>
+        <div><span>Explore Syda</span><a href="#dataset">See the data</a><a href="#workflow">How it works</a><a href="#stack">Models &amp; data</a></div>
         <div><span>Keep building</span><a href="https://python.syda.ai" target="_blank" rel="noreferrer">Documentation <ArrowRight aria-hidden="true" /></a><a href="https://github.com/syda-ai/syda" target="_blank" rel="noreferrer">GitHub <ArrowRight aria-hidden="true" /></a><Link to="/login">Log in</Link></div>
         <p>Synthetic data.<br />Real-world logic.</p>
         <Link className="footer-start" to="/register">Build your first dataset <span><ArrowRight aria-hidden="true" /></span></Link>
@@ -247,7 +250,7 @@ export default function Landing() {
     <a className="landing-skip" href="#main-content">Skip to content</a>
     <header className="landing-header">
       <Link className="landing-wordmark" to="/" aria-label="Syda home"><span className="syda-mark" aria-hidden="true"><i /><i /><i /></span>syda</Link>
-      <nav aria-label="Main navigation"><a href="#dataset">Explore the data</a><a href="#workflow">How it works</a><a href="#built-for">Built for complex data</a></nav>
+      <nav aria-label="Main navigation"><a href="#dataset">Explore the data</a><a href="#workflow">How it works</a><a href="#stack">Models &amp; data</a></nav>
       <div className="landing-account"><ThemeToggle /><Link to="/login">Log in</Link><Link className={buttonVariants()} to="/register">Create workspace <ArrowRight data-icon="inline-end" /></Link><MobileNavigation /></div>
     </header>
 
@@ -285,6 +288,31 @@ export default function Landing() {
         <article className="workflow-exchange">
           <div className="exchange-copy" data-reveal><h3>Inspect. Then export.</h3><p>Preview your tables and review quality checks. Export CSV or JSON when the data is ready for your tests.</p></div>
           <div className="export-fragment" data-ui data-reveal><div className="fragment-heading"><span>Sample relationship checks</span><span>{checks.filter((check) => check.pass).length} / {checks.length} passed</span></div><ul>{checks.map((check) => <li key={check.label}><span>{check.label}</span><span><Check aria-hidden="true" />{check.pass ? "Passed" : "Failed"}</span></li>)}</ul></div>
+        </article>
+      </div>
+    </section>
+
+    <section className="landing-stack landing-frame" id="stack" aria-labelledby="stack-title">
+      <div className="section-intro" data-reveal><h2 id="stack-title">Fits the stack<br />you have.</h2><p>Bring your own model, start from your real schema, and generate the documents that go with your records.</p></div>
+      <div className="stack-grid">
+        <article className="stack-card" data-reveal>
+          <div className="stack-card-heading"><KeyRound aria-hidden="true" /><h3>Your AI model</h3></div>
+          <p>Pick a provider in settings and use your own API key. Keys are stored encrypted for your account.</p>
+          <div className="stack-chips" data-ui>{["OpenAI", "Anthropic", "Google Gemini", "xAI", "Any OpenAI-compatible API"].map((name) => <span key={name}>{name}</span>)}</div>
+        </article>
+        <article className="stack-card" data-reveal>
+          <div className="stack-card-heading"><Database aria-hidden="true" /><h3>Your database</h3></div>
+          <p>Import table structure from a live connection or pasted DDL. Syda reads the structure only, never records, and never saves the password.</p>
+          <div className="stack-chips" data-ui>{["PostgreSQL", "MySQL", "Oracle", "SQL Server"].map((name) => <span key={name}>{name}</span>)}</div>
+          <ol className="stack-flow" data-ui aria-label="Database round trip"><li>Read schema</li><li>Generate</li><li>Write back</li></ol>
+        </article>
+        <article className="stack-card" data-reveal>
+          <div className="stack-card-heading"><FileText aria-hidden="true" /><h3>Linked documents</h3></div>
+          <p>Render a PDF or HTML document for every {industry.document.per}, filled from the same records as your tables.</p>
+          <div className="stack-document" data-ui aria-label={`Sample ${industry.document.title.toLowerCase()} generated from linked records`}>
+            <div className="stack-document-title"><strong>{industry.document.title}</strong><span>PDF</span></div>
+            <dl>{industry.document.lines.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+          </div>
         </article>
       </div>
     </section>
