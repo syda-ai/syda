@@ -15,7 +15,8 @@ from syda.output import save_dataframes
 from syda.templates import TemplateProcessor
 from syda.scenarios import ScenarioEngine, ScenarioValidationError
 from ..provider_settings import model_max_tokens
-from ..scenario_definition import scenario_definition as _scenario_definition
+from ..document_templates import schema_fields
+from ..scenario_definition import document_links, scenario_definition as _scenario_definition
 from ..evaluation.statistical_similarity import evaluate_statistical_similarity
 from ..models.scenario import (
     ScenarioConfiguration,
@@ -662,6 +663,16 @@ def _evaluation_metrics(
 
 # ponytail: rendering is sequential, one PDF per row; cap keeps big runs bounded. Parallelize if needed.
 MAX_DOCUMENTS_PER_TEMPLATE = 1000
+_PUBLIC_MESSAGE_LIMIT = 250
+
+
+class DocumentRenderError(ValueError):
+    """A linked document could not be rendered. The message is shown to the user."""
+
+    @property
+    def public_message(self) -> str:
+        message = str(self)
+        return message if len(message) <= _PUBLIC_MESSAGE_LIMIT else message[: _PUBLIC_MESSAGE_LIMIT - 1] + "…"
 
 
 def _no_external_resources(url, *args, **kwargs):
@@ -670,27 +681,77 @@ def _no_external_resources(url, *args, **kwargs):
     raise ValueError("Linked documents cannot load external resources")
 
 
+def _fill_document_copies(dfs: Dict[str, pd.DataFrame], schemas: Dict[str, Any]) -> None:
+    """Fill the values documents copy from their row's tables, e.g. an invoice's customer name.
+
+    Each copy follows foreign keys from the document's own row, so the
+    invoice for order 7 shows order 7's customer, not any customer.
+    """
+    def lookup(table: str, key: str, column: str) -> Dict[Any, Any]:
+        frame = dfs.get(table)
+        if frame is None or key not in frame or column not in frame:
+            return {}
+        return dict(zip(frame[key], frame[column]))
+
+    for table, link in document_links(schemas).items():
+        frame = dfs.get(table)
+        if frame is None or not link["copies"]:
+            continue
+        frame = frame.copy()
+        anchor_table, anchor_field = link["anchor_target"]
+        for field, (hops, parent, parent_field) in link["copies"].items():
+            values = frame[link["anchor"]] if link["anchor"] in frame else pd.Series(None, index=frame.index, dtype=object)
+            current, key = anchor_table, anchor_field
+            for fk_field, next_table, next_field in hops:
+                values = values.map(lookup(current, key, fk_field))
+                current, key = next_table, next_field
+            frame[field] = values.map(lookup(current, key, parent_field)).astype(object)
+        declared = list(schema_fields(schemas[table]))
+        dfs[table] = frame[[*(c for c in declared if c in frame), *(c for c in frame if c not in declared)]]
+
+
 def _render_documents(dfs: Dict[str, pd.DataFrame], schemas: Dict[str, Any], job_dir: Path) -> None:
-    """Render template tables to <job_dir>/<table>/document_N.<pdf|html> with Syda's template pipeline."""
+    """Render template tables to <job_dir>/<table>/document_N.<pdf|html> in Syda's sandboxed Jinja.
+
+    A row that cannot be rendered stops the run with a DocumentRenderError
+    that says which document failed and why.
+    """
     templates = {
         name: schema for name, schema in schemas.items()
         if schema.get("__template__") and name in dfs and not dfs[name].empty
     }
     if not templates:
         return
+    processor = TemplateProcessor(url_fetcher=_no_external_resources)
     with tempfile.TemporaryDirectory() as source_dir:
-        jobs = {}
         for index, (name, schema) in enumerate(templates.items()):
             # The platform stores the template inline; the SDK reads it from a file.
             source = Path(source_dir) / f"template_{index}.html"
             source.write_text(schema["__template_source__"], encoding="utf-8")
-            jobs[name] = (dfs[name].head(MAX_DOCUMENTS_PER_TEMPLATE), {
-                **schema,
-                "__template_source__": str(source),
-                "__input_file_type__": "html",
-                "__output_file_type__": schema.get("__output_file_type__", "pdf"),
-            })
-        TemplateProcessor(url_fetcher=_no_external_resources).process_template_dataframes(jobs, str(job_dir))
+            output_type = schema.get("__output_file_type__", "pdf")
+            output_dir = job_dir / name
+            output_dir.mkdir(parents=True, exist_ok=True)
+            rows = dfs[name].head(MAX_DOCUMENTS_PER_TEMPLATE)
+            for number, row in enumerate(rows.to_dict(orient="records"), start=1):
+                data = {key: None if _is_missing(value) else value for key, value in row.items()}
+                try:
+                    content = processor.render_jinja2_template(str(source), data)
+                except ValueError as error:
+                    cause = error.__context__ or error
+                    raise DocumentRenderError(f"The {name} template could not fill document {number}: {cause}") from None
+                try:
+                    processor._process_html_template(content, str(output_dir / f"document_{number}.{output_type}"), output_type)
+                except Exception as error:
+                    raise DocumentRenderError(
+                        f"{name} document {number} could not be saved as {output_type.upper()}: {error}"
+                    ) from None
+
+
+def _is_missing(value: Any) -> bool:
+    try:
+        return value is None or bool(pd.isna(value))
+    except (TypeError, ValueError):
+        return False
 
 
 GENERATION_START_PROGRESS = 10
@@ -772,6 +833,7 @@ def run_generation(
     except ScenarioValidationError as error:
         result = error.result
     dfs = result.tables
+    _fill_document_copies(dfs, schemas)
     path_counts = result.path_counts
 
     # Stage 3: Evaluate before publishing any dataset files

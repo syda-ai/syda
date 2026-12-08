@@ -61,6 +61,9 @@ ROUTES = {
     ("POST", "/api/settings/credentials"), ("DELETE", "/api/settings/credentials/{provider}"),
     ("GET", "/api/settings/models/{provider}"), ("PUT", "/api/settings/models/{provider}"),
     ("GET", "/api/auth/me"), ("POST", "/api/auth/cookie/logout"),
+    # Stateless: the catalog and the builder read nothing a user owns.
+    ("GET", "/api/document-templates"), ("POST", "/api/document-templates/build"),
+    ("POST", "/api/document-templates/preview"),
 }
 PUBLIC = {
     ("GET", "/api/health"), ("POST", "/api/auth/register"), ("POST", "/api/auth/cookie/login"),

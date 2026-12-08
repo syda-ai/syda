@@ -2,12 +2,13 @@ import re
 import asyncio
 import logging
 import json
-from typing import Optional, List, Dict, Any, Callable, cast
+from typing import Optional, List, Dict, Any, Callable, Literal, cast
 from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, Json, field_validator
 
 from syda.schemas import validate_schema
 from ..models.scenario import RowRange, ScenarioConfiguration, ScenarioPathConfiguration, ScenarioCheck, SecondaryMetric, ChatResponse
+from ..document_templates import DOCUMENT_TYPES, ancestry, build_document_table, default_table_name, foreign_keys, primary_key
 from ..provider_settings import model_max_tokens, resolve_provider
 from ..scenario_definition import scenario_definition, scenario_validation_message
 
@@ -52,7 +53,8 @@ A scenario consists of:
 5. workflow: Sequential entity names preserving causal order (e.g., ["Applicant", "Application", "Underwriting", "Disbursement", "Repayment"]).
 6. paths: Weighted branches with name, included workflow steps, and per-step field overrides. Whenever an absence_by_value rule or conditional outcome (e.g., rejection/denial/cancellation) is present, define the corresponding paths (e.g. an approved/standard path with all steps, and a rejected/cancelled path that omits the absent tables with the matching percentage weight like 0.8 and 0.2).
 7. rules: List of temporal, referential, and business constraints in clear English (e.g., "Applications precede underwriting decisions", "Rejected loans cannot be disbursed").
-8. schemas: Native relational table definitions mapping table name to column schemas with types, primary keys, and __foreign_keys__. When the user wants linked documents (e.g. clinical notes, EOBs, letters), add a document table with "__template__": true, "__template_source__": an inline HTML string using {{ field }} placeholders, "__output_file_type__": "pdf" or "html", one field per placeholder, and __foreign_keys__ linking shared fields to their parent table (e.g. {"patient_name": "Patient.name"}); each generated row becomes one document. Document table names use only letters, digits, _ and -.
+8. schemas: Native relational table definitions mapping table name to column schemas with types, primary keys, and __foreign_keys__.
+   Linked documents: when the user wants documents for their records (e.g. "a PDF invoice for each order", "a discharge letter per visit", "a monthly statement per account"), do NOT write HTML. Pass documents to the draft tool, e.g. documents=[{"type": "invoice", "attach_to": "Order", "format": "pdf"}]. attach_to is the table with one row per document. The tool adds a styled document table that shows fields copied from that table and the tables it links to (customer name, amounts, dates) plus the document's own fields (number, issue date, notes). Types: invoice, receipt, statement (account statements), letter (welcome, approval, denial or discharge letters), clinical_note (visit notes, discharge summaries), contract_summary (policies, loans, agreements). Keep the attach_to table and its parents in the draft. Only for a document that fits none of these types, add a document table to schemas yourself with "__template__": true, "__template_source__": inline HTML using {{ field }} placeholders, "__output_file_type__": "pdf" or "html", one field per placeholder, and __foreign_keys__ linking its key to the parent (e.g. {"visit_id": "Visit.visit_id"}) and each copied field to its source (e.g. {"patient_name": "Patient.name"}); each generated row becomes one document. Document table names use only letters, digits, _ and -.
 9. rows_per_instance: Optional per-table row ranges for repeating child records, keyed by table name.
 10. checks: Machine-checkable rules. Use kind='allowed_values' with table, field, and values; kind='temporal_order' with before and after Table.field references or chain; kind='absence_by_value' with source='Table.field', value, and absent_table; kind='state_machine' with transitions mapping; or kind='semantic_invariant' with condition and assertion. Translate the user's natural descriptions of entities, constraints, and edge cases into these machine-checkable rules. Keep checks consistent with workflow paths and schemas.
 Response formatting requirements:
@@ -66,12 +68,30 @@ Response formatting requirements:
 - Make the summary concise, elegant, and effortless for the viewer to read at a glance."""
 
 
+class DocumentRequest(BaseModel):
+    """Documents to render for each row of a table, built from the document catalog."""
+
+    type: Literal["invoice", "receipt", "statement", "letter", "clinical_note", "contract_summary"] = Field(
+        description="Document type from the catalog.",
+    )
+    attach_to: str = Field(description="Table with one row per document, e.g. Order for an invoice per order.")
+    name: Optional[str] = Field(default=None, description="Document table name; letters, digits, _ and - only. Defaults to the type, e.g. Invoice.")
+    format: Literal["pdf", "html"] = "pdf"
+
+
 class _SchemaPatch(BaseModel):
     # Present an unambiguous string input to provider function schemas while
     # retaining the native Syda dictionary after Pydantic validates the JSON.
     schemas: Optional[Json[Dict[str, Dict[str, Any]]]] = Field(
         default=None,
         description="JSON-encoded table-to-field map. Field definitions and constraints must be nested JSON objects, not dotted keys or flattened strings.",
+    )
+    documents: Optional[List[DocumentRequest]] = Field(
+        default=None,
+        description=(
+            "Linked documents to add or replace, e.g. [{\"type\": \"invoice\", \"attach_to\": \"Order\", \"format\": \"pdf\"}]. "
+            "The tool builds the template and copies fields from the attached table and its parents; do not write HTML for these types."
+        ),
     )
 
     @field_validator("schemas", mode="before")
@@ -650,6 +670,109 @@ def _auto_reconcile_scenario_candidate(candidate_data: dict[str, Any]) -> dict[s
     return candidate_data
 
 
+_DOCUMENT_NAMES = {
+    re.sub(r"[^a-z]", "", name): key
+    for key, doc in DOCUMENT_TYPES.items()
+    for name in (key, doc.label, doc.label.split()[-1])
+}
+
+
+def _catalog_requests_for_model_templates(changes: dict[str, Any], current: dict[str, Any]) -> None:
+    """Turn model-written document tables named like a catalog type into catalog requests.
+
+    The catalog's templates are styled and wired in code; a model-written
+    "Invoice" with ad-hoc HTML is replaced by the catalog invoice attached to
+    the same parent. Tables the user already has are left alone.
+    """
+    schemas = changes.get("schemas")
+    if not isinstance(schemas, dict):
+        return
+    requests = changes.setdefault("documents", [])
+    requested = {request.get("name") for request in requests}
+    for table, schema in list(schemas.items()):
+        if not isinstance(schema, dict) or not schema.get("__template__") or schema.get("__document_type__"):
+            continue
+        if table in current or table in requested:
+            continue
+        doc_type = _DOCUMENT_NAMES.get(re.sub(r"[^a-z]", "", table.lower()))
+        parents = [
+            parent for parent, _ in foreign_keys(schema).values()
+            if parent in schemas and not schemas[parent].get("__template__")
+            or parent in current and not current[parent].get("__template__")
+        ]
+        if not doc_type or not parents:
+            continue
+        everything = {**current, **schemas}
+        # The parent reached by the key link, e.g. Order for {"order_id": "Order.order_id"}.
+        keyed = [
+            parent for field, (parent, parent_field) in foreign_keys(schema).items()
+            if parent in parents and parent_field == primary_key(parent, everything[parent])
+        ]
+        schemas.pop(table)
+        requests.append({
+            "type": doc_type, "attach_to": (keyed or parents)[0], "name": table,
+            "format": schema.get("__output_file_type__", "pdf") if schema.get("__output_file_type__") in ("pdf", "html") else "pdf",
+        })
+    if not requests:
+        changes.pop("documents")
+
+
+def _without_document_steps(changes: dict[str, Any], requests: list[dict[str, Any]], current: dict[str, Any]) -> None:
+    """Drop new documents from the model's workflow and paths; the builder places them after their parent.
+
+    Left in, a workflow step without a schema would be scaffolded as an empty data table.
+    """
+    names = {
+        request.get("name") or default_table_name(request["type"]) for request in requests
+    } - {table for table, schema in current.items() if not schema.get("__template__")}
+    if "workflow" in changes and isinstance(changes["workflow"], list):
+        changes["workflow"] = [step for step in changes["workflow"] if step not in names]
+    for path in changes.get("paths") or []:
+        if isinstance(path, dict):
+            path["steps"] = [step for step in path.get("steps") or [] if step not in names]
+
+
+def _apply_document_requests(candidate_data: dict[str, Any], requests: list[dict[str, Any]]) -> list[str]:
+    """Add catalog document tables to a draft; returns validation errors for the model."""
+    errors: list[str] = []
+    for request in requests:
+        schemas = candidate_data.setdefault("schemas", {})
+        wanted = str(request.get("attach_to") or "")
+        parent = next(
+            (table for table in schemas if table.lower() in (wanted.lower(), wanted.lower().rstrip("s"))
+             and not schemas[table].get("__template__")),
+            None,
+        )
+        if parent is None:
+            data_tables = [table for table in schemas if not schemas[table].get("__template__")]
+            errors.append(
+                f"documents: attach_to '{wanted}' is not a table in the draft. Use one of: {', '.join(data_tables)}."
+            )
+            continue
+        name = request.get("name") or next(
+            # Without a name, a request for a type the table already has replaces it, e.g. "make the invoice HTML".
+            (table for table, schema in schemas.items()
+             if schema.get("__document_type__") == request["type"]
+             and parent in {target[0] for target in foreign_keys(schema).values()}),
+            None,
+        )
+        replace = name if name in schemas and schemas[name].get("__template__") else None
+        try:
+            built = build_document_table(
+                schemas, doc_type=request["type"], parent=parent, name=name,
+                output=request.get("format") or "pdf",
+                workflow=candidate_data.get("workflow") or [], paths=candidate_data.get("paths") or [],
+                replace=replace,
+            )
+        except ValueError as error:
+            errors.append(f"documents: {error}")
+            continue
+        schemas[built["table"]] = built["schema"]
+        candidate_data["workflow"] = built["workflow"]
+        candidate_data["paths"] = built["paths"]
+    return errors
+
+
 def _check_tables(checks: list[dict[str, Any]]) -> set[str]:
     tables: set[str] = set()
     for check in checks or []:
@@ -1007,8 +1130,19 @@ async def compile_scenario_agent(
                 status("Drafting the scenario…")
                 candidate_data = _starter_scenario_for_context(conversation_context).model_dump(by_alias=True)
                 changes = patch.model_dump(by_alias=True, exclude_unset=True)
+                _catalog_requests_for_model_templates(changes, {})
+                documents = changes.pop("documents", None) or []
+                _without_document_steps(changes, documents, {})
                 keep_tables = _tables_to_keep(candidate_data, changes, conversation_context)
                 starter_tables = list(candidate_data.get("schemas") or {})
+                if keep_tables and documents:
+                    # A document needs the table it is attached to and that table's parents.
+                    for request in documents:
+                        wanted = str(request.get("attach_to") or "").lower()
+                        for table in starter_tables:
+                            if table.lower() in (wanted, wanted.rstrip("s")):
+                                keep_tables += [name for name, _, _ in ancestry(candidate_data["schemas"], table)]
+                    keep_tables = list(dict.fromkeys(keep_tables))
                 if keep_tables:
                     candidate_data = _keep_starter_tables(candidate_data, keep_tables)
                     kept = set(candidate_data["schemas"])
@@ -1027,6 +1161,10 @@ async def compile_scenario_agent(
                         ]
                 candidate_data.update(changes)
                 candidate_data = _auto_reconcile_scenario_candidate(candidate_data)
+                document_errors = _apply_document_requests(candidate_data, documents)
+                if document_errors:
+                    status("Fixing validation issues…")
+                    return {"valid": False, "errors": document_errors}
                 try:
                     candidate = ScenarioConfiguration.model_validate(candidate_data)
                 except Exception as error:
@@ -1055,12 +1193,19 @@ async def compile_scenario_agent(
                 if not changes:
                     return {"valid": False, "errors": ["The update patch is empty."]}
                 merged = current_scenario.model_dump(by_alias=True)
+                _catalog_requests_for_model_templates(changes, merged.get("schemas") or {})
+                documents = changes.pop("documents", None) or []
+                _without_document_steps(changes, documents, merged.get("schemas") or {})
                 if "schemas" in changes and isinstance(changes["schemas"], dict):
                     merged_schemas = dict(merged.get("schemas", {}))
                     merged_schemas.update(changes["schemas"])
                     changes["schemas"] = merged_schemas
                 merged.update(changes)
                 merged = _auto_reconcile_scenario_candidate(merged)
+                document_errors = _apply_document_requests(merged, documents)
+                if document_errors:
+                    status("Fixing validation issues…")
+                    return {"valid": False, "errors": document_errors}
                 try:
                     candidate = ScenarioConfiguration.model_validate(merged)
                 except Exception as error:
@@ -1072,7 +1217,7 @@ async def compile_scenario_agent(
                 staged_candidate["scenario"] = validated
                 return {
                     "valid": True,
-                    "changed_fields": sorted(changes.keys()),
+                    "changed_fields": sorted([*changes.keys(), *(["documents"] if documents else [])]),
                     "title": validated.title,
                     "table_count": len(validated.schemas or {}),
                     "record_count": validated.record_count,

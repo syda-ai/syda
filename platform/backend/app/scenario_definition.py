@@ -7,8 +7,70 @@ from pydantic import ValidationError
 from syda.scenarios import ScenarioDefinition, ScenarioPath, ScenarioStep
 from syda.scenarios._utils import _foreign_keys
 
+from .document_templates import ancestry, field_type, primary_key, schema_fields, template_problems
 from .models.scenario import ScenarioConfiguration
 from .services.schema_evaluation import normalize_schema_constraints
+
+
+def document_links(schemas: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """How each document table reaches the values it shows from other tables.
+
+    A document is attached to one row of a data table (its "anchor" foreign
+    key, e.g. Invoice.order_id -> Order.order_id). Other __foreign_keys__
+    entries copy a value from that row or from a table it links to, e.g.
+    Invoice.customer_name -> Customer.name through Order.customer_id. Copies
+    are looked up after generation by following those links; the scenario
+    engine would otherwise treat Customer.name as a key column and replace
+    every name with an identifier.
+
+    Returns {table: {"anchor": field, "copies": {field: (hops, table, field)}}}
+    where hops are the (fk_field, parent_table, parent_field) steps from the
+    anchor's table.
+    """
+    links: Dict[str, Dict[str, Any]] = {}
+    for table, schema in schemas.items():
+        if not schema.get("__template__"):
+            continue
+        declared = _foreign_keys(schema)
+        fields = schema_fields(schema)
+        keys = {
+            field: target for field, target in declared.items()
+            if target[0] in schemas and not schemas[target[0]].get("__template__")
+            and (target[1] == primary_key(target[0], schemas[target[0]]) or field_type(fields.get(field)) == "foreign_key")
+        }
+        if not keys:
+            continue
+        reach = {field: {name: path for name, _, path in ancestry(schemas, target[0])} for field, target in keys.items()}
+        anchor = max(keys, key=lambda field: len(reach[field]))
+        anchor_table, anchor_field = keys[anchor]
+        copies: Dict[str, Any] = {}
+        for field, (parent, parent_field) in declared.items():
+            if field == anchor:
+                continue
+            if parent in reach[anchor]:
+                copies[field] = (reach[anchor][parent], parent, parent_field)
+            elif field not in keys:
+                raise ValueError(
+                    f"Document table '{table}' shows {parent}.{parent_field}, but {parent} is not "
+                    f"{anchor_table} or a table {anchor_table} links to."
+                )
+        links[table] = {"anchor": anchor, "anchor_target": (anchor_table, anchor_field), "copies": copies}
+    return links
+
+
+def engine_schemas(schemas: Dict[str, Any], links: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """Schemas for the scenario engine: copied document fields are filled in afterwards."""
+    result = dict(schemas)
+    for table, link in links.items():
+        copies = link["copies"]
+        if not copies:
+            continue
+        schema = {name: value for name, value in schemas[table].items() if name not in copies}
+        declared = schema.get("__foreign_keys__")
+        if isinstance(declared, dict):
+            schema["__foreign_keys__"] = {field: target for field, target in declared.items() if field not in copies}
+        result[table] = schema
+    return result
 
 
 def scenario_definition(
@@ -23,10 +85,12 @@ def scenario_definition(
         # The table name becomes the document folder in the job output.
         if not re.fullmatch(r"[A-Za-z0-9_-]+", table):
             raise ValueError(f"Document table '{table}' may only use letters, digits, '_' and '-'.")
-        if not isinstance(schema.get("__template_source__"), str):
-            raise ValueError(f"Document table '{table}' needs inline HTML in __template_source__.")
         if schema.get("__output_file_type__", "pdf") not in ("pdf", "html"):
             raise ValueError(f"Document table '{table}' must output 'pdf' or 'html'.")
+        problems = template_problems(table, schema)
+        if problems:
+            raise ValueError(" ".join(problems))
+    schemas = engine_schemas(schemas, document_links(schemas))
     ordered_tables = [table for table in scenario.workflow if table in schemas]
     ordered_tables.extend(table for table in schemas if table not in ordered_tables)
 

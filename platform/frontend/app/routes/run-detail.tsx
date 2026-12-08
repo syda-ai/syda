@@ -5,6 +5,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import type { Route } from "./+types/run-detail";
 import { AppShell } from "~/components/studio/app-shell";
 import { RunSheet } from "~/components/studio/run-sheet";
+import { DocumentViewer, documentTables } from "~/components/studio/document-viewer";
 import { EvaluationReport } from "~/components/studio/evaluation-report";
 import { ExportToDatabase } from "~/components/studio/export-to-database";
 import { Alert, AlertDescription, AlertTitle } from "~/components/ui/alert";
@@ -53,7 +54,12 @@ export default function RunDetail() {
   const filesAvailable = complete && job.filesAvailable;
   const active = job && !["complete", "failed", "cancelled"].includes(job.status);
   const requestedTab = searchParams.get("tab");
-  const activeTab = requestedTab === "data" || requestedTab === "evaluation" ? requestedTab : "overview";
+  const documentCount = documentTables(job?.scenario?.schemas).reduce(
+    // ponytail: mirrors the backend's 1000-documents-per-table cap.
+    (total, table) => total + Math.min(1000, job?.stats?.tableRowCounts?.[table] ?? 0), 0,
+  );
+  const hasDocuments = Boolean(filesAvailable) && documentCount > 0;
+  const activeTab = requestedTab === "data" || requestedTab === "evaluation" || (requestedTab === "documents" && hasDocuments) ? requestedTab : "overview";
 
   const cancelJob = async () => {
     if (!job?.jobId) return;
@@ -97,13 +103,14 @@ export default function RunDetail() {
         {job.status === "cancelled" && <Alert variant="destructive"><AlertTitle>Generation cancelled</AlertTitle><AlertDescription>{job.currentStage || "This run was cancelled."}</AlertDescription></Alert>}
         {complete && !filesAvailable && <Alert><AlertTitle>Dataset files unavailable</AlertTitle><AlertDescription>The run record and evaluation remain available, but its generated files were not retained by the earlier container setup.</AlertDescription></Alert>}
         <Tabs value={activeTab} onValueChange={(value) => setSearchParams(value === "overview" ? {} : { tab: String(value) }, { preventScrollReset: true })}>
-          <TabsList variant="line"><TabsTrigger value="overview">Overview</TabsTrigger><TabsTrigger disabled={!filesAvailable} value="data">Generated data</TabsTrigger><TabsTrigger disabled={!job.stats} value="evaluation">Evaluation</TabsTrigger></TabsList>
-          <TabsContent className="pt-3" value="overview"><div className="grid gap-4 lg:grid-cols-2">
+          <TabsList variant="line"><TabsTrigger value="overview">Overview</TabsTrigger><TabsTrigger disabled={!filesAvailable} value="data">Generated data</TabsTrigger>{hasDocuments && <TabsTrigger value="documents">Documents<Badge variant="outline">{documentCount.toLocaleString()}</Badge></TabsTrigger>}<TabsTrigger disabled={!job.stats} value="evaluation">Evaluation</TabsTrigger></TabsList>
+          <TabsContent className="space-y-4 pt-3" value="overview">{hasDocuments && <DocumentViewer compact jobId={job.jobId} schemas={job.scenario?.schemas} />}<div className="grid gap-4 lg:grid-cols-2">
             <Card><CardHeader><CardTitle>Run summary</CardTitle></CardHeader><CardContent><dl className="grid gap-3 text-xs sm:grid-cols-2"><div><dt className="text-muted-foreground">Requested instances</dt><dd className="mt-1 font-medium tabular-nums">{job.scenario?.recordCount?.toLocaleString() ?? "—"}</dd></div><div><dt className="text-muted-foreground">Records generated</dt><dd className="mt-1 font-medium tabular-nums">{job.stats?.recordsGenerated?.toLocaleString() ?? "—"}</dd></div><div><dt className="text-muted-foreground">Tables</dt><dd className="mt-1 font-medium tabular-nums">{Object.keys(job.scenario?.schemas ?? {}).length}</dd></div><div><dt className="text-muted-foreground">Duration</dt><dd className="mt-1 font-medium tabular-nums">{job.stats ? `${job.stats.durationSeconds}s` : "—"}</dd></div></dl></CardContent></Card>
             <Card><CardHeader><CardTitle>Workflow</CardTitle></CardHeader><CardContent><div className="flex flex-wrap gap-2">{job.scenario?.workflow?.map((step, index) => <Badge key={`${step}-${index}`} variant="outline">{index + 1}. {step}</Badge>)}</div>{job.scenario?.paths?.length ? <p className="mt-4 text-xs text-muted-foreground">{job.scenario.paths.length} scenario paths configured</p> : null}</CardContent></Card>
             <Card className="lg:col-span-2"><CardHeader><CardTitle>Rules</CardTitle></CardHeader><CardContent><ul className="list-disc space-y-1 pl-5 text-xs text-muted-foreground">{job.scenario?.rules?.map((rule, index) => <li key={index}>{rule}</li>)}</ul></CardContent></Card>
           </div></TabsContent>
           <TabsContent className="pt-3" value="data">{filesAvailable && <RunSheet job={job} />}</TabsContent>
+          <TabsContent className="pt-3" value="documents">{hasDocuments && <DocumentViewer jobId={job.jobId} schemas={job.scenario?.schemas} />}</TabsContent>
           <TabsContent className="space-y-4 pt-3" value="evaluation">{job.scenario && <RunQualitySummary presentation="run-detail" stats={job.stats} scenario={job.scenario} />}<EvaluationReport jobId={job.jobId} stats={job.stats} /></TabsContent>
         </Tabs>
       </>}

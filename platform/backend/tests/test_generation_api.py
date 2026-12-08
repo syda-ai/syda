@@ -886,12 +886,12 @@ def test_cancel_generation_job(monkeypatch, tmp_path):
         assert repeat.status_code == 400
 
 
-def _document_scenario(output: str = "html", name: str = "Note") -> dict:
+def _document_scenario(output: str = "html", name: str = "Note", source: str = "<p>{{ name }}</p>") -> dict:
     scenario = _scenario(record_count=3)
     scenario["workflow"].append(name)
     scenario["schemas"][name] = {
         "__template__": True,
-        "__template_source__": "<p>{{ name }}</p><p>{{ name.__class__.__mro__ }}</p>",
+        "__template_source__": source,
         "__output_file_type__": output,
         "__foreign_keys__": {"parent_id": "Parent.parent_id", "name": "Parent.name"},
         "note_id": {"type": "integer", "constraints": {"primary_key": True}},
@@ -915,7 +915,6 @@ def test_linked_documents_are_generated_previewed_and_downloaded(monkeypatch, tm
         assert inline.headers["content-security-policy"] == "sandbox"
         assert inline.headers["content-disposition"].startswith("inline")
         assert any(name in inline.text for name in parent_names)  # linked to its parent row
-        assert "<class" not in inline.text  # sandboxed Jinja
         assert client.get(documents[0]["url"] + "?download=true").headers["content-disposition"].startswith("attachment")
         assert client.get(f"/api/documents/{job_id}/..").status_code == 404
         assert client.get(f"/api/documents/{job_id}/Note/..%2F..%2Fjob.db").status_code == 404
@@ -929,6 +928,26 @@ def test_linked_documents_are_generated_previewed_and_downloaded(monkeypatch, tm
         app.dependency_overrides[require_authenticated] = lambda: other
         assert client.get(documents[0]["url"]).status_code == 404
         assert client.get(f"/api/preview/{job_id}").status_code == 404
+
+
+def test_templates_stay_sandboxed_and_failures_are_explained(monkeypatch, tmp_path):
+    escape = "<p>{{ name }}</p><p>{{ name.__class__.__mro__ }}</p>"
+    with _client(monkeypatch, tmp_path) as client:
+        job_id = client.post("/api/generate", json={"scenario": _document_scenario(source=escape)}).json()["jobId"]
+        status = client.get(f"/api/status/{job_id}").json()
+        assert status["status"] == "failed"
+        assert status["currentStage"] == (
+            "The Note template could not fill document 1: access to attribute '__class__' of 'str' object is unsafe."
+        )
+        assert client.get(f"/api/preview/{job_id}").status_code == 409
+
+        # A placeholder with no field is refused before the run starts, in plain words.
+        missing = client.post("/api/generate", json={"scenario": _document_scenario(source="<p>{{ total }}</p>")})
+        assert missing.status_code == 422
+        assert missing.json()["detail"] == "The Note template uses {{ total }} but the table has no 'total' field."
+        broken = client.post("/api/generate", json={"scenario": _document_scenario(source="<p>{{ name </p>")})
+        assert broken.status_code == 422
+        assert broken.json()["detail"].startswith("The Note template has a template syntax error on line 1")
 
 
 def test_documents_can_copy_dates_and_grandparent_fields(monkeypatch, tmp_path):

@@ -66,6 +66,7 @@ import { Progress, ProgressLabel, ProgressValue } from "~/components/ui/progress
 import { AppShell } from "~/components/studio/app-shell";
 import { CleanMessageText } from "~/components/studio/clean-message-text";
 import { DataPreview } from "~/components/studio/data-preview";
+import { DocumentViewer, documentTables } from "~/components/studio/document-viewer";
 import type { ChatRunReference, CostEstimate, GenerationJob, ReferenceAttachment, ReferenceData, SavedConversation, ScenarioConfiguration } from "~/lib/studio-types";
 
 export function meta({}: Route.MetaArgs) {
@@ -567,6 +568,7 @@ function GenerationRunCard({ run }: { run: ChatRun }) {
         </div>
         {(complete || failed) && job?.stats && <RunQualitySummary stats={job.stats} scenario={run.scenario} />}
         {failed && <Link className={buttonVariants({ size: "sm", variant: "outline" })} to={`/scenarios/${run.scenarioId}`}>Review scenario and retry</Link>}
+        {complete && job?.filesAvailable && documentTables(run.scenario.schemas).length > 0 && <DocumentViewer compact jobId={run.jobId} schemas={run.scenario.schemas} />}
         {complete && job?.filesAvailable && <DataPreview compact complete jobId={run.jobId} showDownloads={false} />}
       </CardContent>
     </Card>
