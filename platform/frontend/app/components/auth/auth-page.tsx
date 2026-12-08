@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { AiMagicIcon, ArrowLeft01Icon } from "@hugeicons/core-free-icons";
@@ -9,30 +9,34 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from "~/components/ui
 import { Input } from "~/components/ui/input";
 import { Spinner } from "~/components/ui/spinner";
 import { ThemeToggle } from "~/components/ui/theme-toggle";
+import { authErrorMessage } from "~/lib/auth-errors";
 
-async function responseError(response: Response, fallback: string) {
+async function responseError(response: Response, fallback: string, action: "login" | "register" = "login") {
   const result = await response.json().catch(() => ({}));
-  const detail = result.detail;
-  if (typeof detail === "string") return detail;
-  if (Array.isArray(detail)) return detail.map((issue) => issue.msg).filter(Boolean).join(" ") || fallback;
-  return fallback;
+  return authErrorMessage(response.status, result.detail, fallback, action);
 }
 
 export function AuthPage({ mode }: { mode: "login" | "register" }) {
   const isRegister = mode === "register";
   const location = useLocation();
   const navigate = useNavigate();
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
   const [error, setError] = useState<string>();
   const [submitting, setSubmitting] = useState(false);
+  // The server renders this form before the page's scripts load. The inputs are
+  // uncontrolled so text typed in that window survives hydration, and submit
+  // stays disabled until the handler below can take over.
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => setHydrated(true), []);
 
   const nextPath = new URLSearchParams(location.search).get("next");
   const destination = nextPath?.startsWith("/") && !nextPath.startsWith("//") ? nextPath : "/app";
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const name = String(form.get("name") ?? "");
+    const email = String(form.get("email") ?? "");
+    const password = String(form.get("password") ?? "");
     setSubmitting(true);
     setError(undefined);
     try {
@@ -42,7 +46,7 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ email, password, display_name: name }),
         });
-        if (!registerResponse.ok) throw new Error(await responseError(registerResponse, "Could not create your account."));
+        if (!registerResponse.ok) throw new Error(await responseError(registerResponse, "Could not create your account.", "register"));
       }
 
       const loginResponse = await fetch("/api/auth/cookie/login", {
@@ -93,23 +97,23 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
 
         {error && <Alert className="mb-5" variant="destructive"><AlertTitle>Could not continue</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
 
-        <form className="flex flex-col gap-5" onSubmit={submit}>
+        <form className="flex flex-col gap-5" method="post" onSubmit={submit}>
           <FieldGroup>
             {isRegister && <Field>
               <FieldLabel htmlFor="display-name">Name</FieldLabel>
-              <Input autoComplete="name" id="display-name" maxLength={120} onChange={(event) => setName(event.target.value)} placeholder="Your name" required value={name} />
+              <Input autoComplete="name" id="display-name" maxLength={120} name="name" placeholder="Your name" required />
             </Field>}
             <Field>
               <FieldLabel htmlFor="email">Email</FieldLabel>
-              <Input autoComplete="email" id="email" onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" required type="email" value={email} />
+              <Input autoComplete="email" id="email" name="email" placeholder="you@example.com" required type="email" />
             </Field>
             <Field>
               <FieldLabel htmlFor="password">Password</FieldLabel>
-              <Input autoComplete={isRegister ? "new-password" : "current-password"} id="password" minLength={10} onChange={(event) => setPassword(event.target.value)} placeholder="At least 10 characters" required type="password" value={password} />
+              <Input autoComplete={isRegister ? "new-password" : "current-password"} id="password" minLength={10} name="password" placeholder="At least 10 characters" required type="password" />
               {isRegister && <FieldDescription>Use 10 or more characters.</FieldDescription>}
             </Field>
           </FieldGroup>
-          <Button className="w-full" disabled={submitting} size="lg" type="submit">
+          <Button className="w-full" disabled={submitting || !hydrated} size="lg" type="submit">
             {submitting ? <><Spinner data-icon="inline-start" /> {isRegister ? "Creating account…" : "Logging in…"}</> : isRegister ? "Create account" : "Log in"}
           </Button>
         </form>

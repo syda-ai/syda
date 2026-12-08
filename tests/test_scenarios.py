@@ -1355,3 +1355,105 @@ def test_rejects_generator_row_count_mismatch():
 
     with pytest.raises(ValueError, match="expected 2"):
         ScenarioEngine(ShortTableGenerator()).generate(definition, instance_count=2)
+
+
+def _order_definition(**order_kwargs):
+    return ScenarioDefinition(
+        name="Bookstore",
+        schemas={
+            "Customer": {
+                "customer_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "created_at": "datetime",
+            },
+            "Order": {
+                "order_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "customer_id": "foreign_key",
+                "order_date": "datetime",
+                "__foreign_keys__": {"customer_id": "Customer.customer_id"},
+            },
+            "Payment": {
+                "payment_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "order_id": "foreign_key",
+                "paid_at": "datetime",
+                "__foreign_keys__": {"order_id": "Order.order_id"},
+            },
+        },
+        steps=[
+            ScenarioStep(name="customer", table="Customer", timestampField="created_at"),
+            ScenarioStep(name="order", table="Order", timestampField="order_date", **order_kwargs),
+            ScenarioStep(name="payment", table="Payment", timestampField="paid_at", repeatWith="order"),
+        ],
+    )
+
+
+def test_ranged_step_gives_each_instance_a_count_within_bounds():
+    definition = _order_definition(recordsPerInstance=1, maxRecordsPerInstance=4)
+    engine = ScenarioEngine(FakeTableGenerator())
+
+    plan = engine.plan(definition, instance_count=200)
+
+    per_customer = plan.tables["Order"].groupby("scenario_instance_id").size()
+    assert len(per_customer) == 200
+    assert per_customer.between(1, 4).all()
+    assert set(per_customer) == {1, 2, 3, 4}
+    # Counts are reproducible, and summarize agrees with the plan.
+    assert engine.plan(definition, instance_count=200).tables["Order"][
+        "order_id"
+    ].tolist() == plan.tables["Order"]["order_id"].tolist()
+    summary = ScenarioEngine.summarize(definition, 200)
+    assert summary.table_row_counts["Order"] == len(plan.tables["Order"])
+    assert summary.path_table_row_counts["default"]["Order"] == len(plan.tables["Order"])
+
+
+def test_repeat_with_gives_one_row_per_parent_row():
+    definition = _order_definition(recordsPerInstance=1, maxRecordsPerInstance=3)
+
+    result = ScenarioEngine(FakeTableGenerator()).generate(definition, instance_count=50)
+
+    orders, payments = result.tables["Order"], result.tables["Payment"]
+    assert len(payments) == len(orders)
+    assert sorted(payments["order_id"]) == sorted(orders["order_id"])
+    _assert_same_instance_fk(result.tables, "Order", "customer_id", "Customer", "customer_id")
+    _assert_same_instance_fk(result.tables, "Payment", "order_id", "Order", "order_id")
+    # Every order precedes every payment in the same instance.
+    joined = payments.merge(orders, on="order_id", suffixes=("", "_order"))
+    assert (pd.to_datetime(joined["paid_at"]) > pd.to_datetime(joined["order_date"])).all()
+    by_instance = orders.groupby("scenario_instance_id")["order_date"].max()
+    first_payment = payments.groupby("scenario_instance_id")["paid_at"].min()
+    assert (pd.to_datetime(by_instance) < pd.to_datetime(first_payment)).all()
+
+
+def test_instances_start_on_irregular_days():
+    definition = _order_definition()
+
+    plan = ScenarioEngine(FakeTableGenerator()).plan(definition, instance_count=100)
+
+    created = pd.to_datetime(plan.tables["Customer"]["created_at"])
+    assert created.is_monotonic_increasing
+    gaps = created.diff().dropna()
+    assert gaps.nunique() > 50
+    assert created.dt.hour.nunique() > 5
+
+
+@pytest.mark.parametrize(
+    ("step_kwargs", "message"),
+    [
+        ({"recordsPerInstance": 3, "maxRecordsPerInstance": 2}, "below recordsPerInstance"),
+        ({"repeatWith": "order", "recordsPerInstance": 2}, "cannot combine repeatWith"),
+    ],
+)
+def test_rejects_contradictory_record_counts(step_kwargs, message):
+    with pytest.raises(ValidationError, match=message):
+        ScenarioStep(name="payment", table="Payment", **step_kwargs)
+
+
+def test_rejects_repeat_with_a_later_step():
+    with pytest.raises(ValidationError, match="must be an earlier step"):
+        ScenarioDefinition(
+            name="Backwards",
+            schemas={"A": {"id": "integer"}, "B": {"id": "integer"}},
+            steps=[
+                ScenarioStep(name="a", table="A", repeatWith="b"),
+                ScenarioStep(name="b", table="B"),
+            ],
+        )

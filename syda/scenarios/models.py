@@ -28,7 +28,15 @@ class ScenarioStep(BaseModel):
     Attributes:
         name: Unique step name used by paths and overrides.
         table: Schema and output-table name produced by the step.
-        records_per_instance: Number of rows produced for each scenario instance.
+        records_per_instance: Number of rows produced for each scenario instance,
+            or the minimum when ``max_records_per_instance`` is set.
+        max_records_per_instance: Optional upper bound. Each instance then gets
+            a count between the two bounds, such as one to four orders per
+            customer. Counts are seeded by the scenario name, so a plan is
+            reproducible.
+        repeat_with: Optional name of an earlier step. This step then gets one
+            row for every row of that step in the same instance, such as one
+            payment per order. It cannot be combined with explicit counts.
         timestamp_field: Optional field owned by the ledger for workflow ordering.
         time_offset_days: Optional day offset from the scenario start date.
         values: Fixed field values applied to every row produced by the step.
@@ -37,11 +45,45 @@ class ScenarioStep(BaseModel):
     name: str = Field(min_length=1)
     table: str = Field(min_length=1)
     records_per_instance: int = Field(default=1, alias="recordsPerInstance", ge=1)
+    max_records_per_instance: Optional[int] = Field(
+        default=None, alias="maxRecordsPerInstance", ge=1
+    )
+    repeat_with: Optional[str] = Field(default=None, alias="repeatWith", min_length=1)
     timestamp_field: Optional[str] = Field(default=None, alias="timestampField")
     time_offset_days: Optional[int] = Field(default=None, alias="timeOffsetDays")
     values: Dict[str, Any] = Field(default_factory=dict)
 
     model_config = _SCENARIO_MODEL_CONFIG
+
+    @model_validator(mode="after")
+    def validate_record_counts(self) -> "ScenarioStep":
+        """Reject contradictory per-instance row counts."""
+        if (
+            self.max_records_per_instance is not None
+            and self.max_records_per_instance < self.records_per_instance
+        ):
+            raise ValueError(
+                f"Scenario step '{self.name}' has maxRecordsPerInstance below "
+                "recordsPerInstance."
+            )
+        if self.repeat_with is not None and (
+            self.records_per_instance != 1
+            or self.max_records_per_instance is not None
+        ):
+            raise ValueError(
+                f"Scenario step '{self.name}' cannot combine repeatWith with "
+                "explicit record counts."
+            )
+        return self
+
+    @property
+    def has_single_record(self) -> bool:
+        """Whether every instance always gets exactly one row of this step."""
+        return (
+            self.repeat_with is None
+            and self.records_per_instance == 1
+            and self.max_records_per_instance in (None, 1)
+        )
 
 
 class ScenarioPath(BaseModel):
@@ -328,6 +370,12 @@ class ScenarioDefinition(BaseModel):
                     f"Scenario step '{step.name}' references unknown table "
                     f"'{step.table}'."
                 )
+        for position, step in enumerate(self.steps):
+            if step.repeat_with is not None and step.repeat_with not in step_names[:position]:
+                raise ValueError(
+                    f"Scenario step '{step.name}' repeats with '{step.repeat_with}', "
+                    "which must be an earlier step."
+                )
             if (
                 step.timestamp_field
                 and step.timestamp_field not in self.schemas[step.table]
@@ -487,7 +535,7 @@ class ScenarioDefinition(BaseModel):
                     "is not a scenario step."
                 )
             source_definition = self.steps[step_position[source_step]]
-            if source_definition.records_per_instance != 1:
+            if not source_definition.has_single_record:
                 raise ValueError(
                     f"Binding '{binding.name}' has an ambiguous multi-row source "
                     f"'{binding.source}'."
@@ -739,12 +787,16 @@ class ScenarioPlanSummary(BaseModel):
         instance_count: Number of scenario instances summarized.
         path_counts: Exact number of instances allocated to each path.
         table_row_counts: Planned row count for each output table.
+        path_table_row_counts: Planned row count for each table, per path.
         enrichment_fields: Provider-owned fields for each output table.
     """
 
     instance_count: int = Field(alias="instanceCount")
     path_counts: Dict[str, int] = Field(alias="pathCounts")
     table_row_counts: Dict[str, int] = Field(alias="tableRowCounts")
+    path_table_row_counts: Dict[str, Dict[str, int]] = Field(
+        default_factory=dict, alias="pathTableRowCounts"
+    )
     enrichment_fields: Dict[str, List[str]] = Field(alias="enrichmentFields")
 
     model_config = _SCENARIO_MODEL_CONFIG

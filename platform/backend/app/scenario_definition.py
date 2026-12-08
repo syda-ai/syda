@@ -5,6 +5,7 @@ from typing import Any, Dict
 
 from pydantic import ValidationError
 from syda.scenarios import ScenarioDefinition, ScenarioPath, ScenarioStep
+from syda.scenarios._utils import _foreign_keys
 
 from .models.scenario import ScenarioConfiguration
 from .services.schema_evaluation import normalize_schema_constraints
@@ -29,8 +30,32 @@ def scenario_definition(
     ordered_tables = [table for table in scenario.workflow if table in schemas]
     ordered_tables.extend(table for table in schemas if table not in ordered_tables)
 
+    unknown = sorted(set(scenario.rows_per_instance) - set(ordered_tables))
+    if unknown:
+        raise ValueError(f"rowsPerInstance names unknown tables: {', '.join(unknown)}.")
+    repeating: set[str] = set()
+
     steps = []
     for index, table in enumerate(ordered_tables):
+        row_range = scenario.rows_per_instance.get(table)
+        counts: Dict[str, Any] = {}
+        if row_range is not None:
+            counts["recordsPerInstance"] = row_range.min
+            if row_range.max is not None and row_range.max != row_range.min:
+                counts["maxRecordsPerInstance"] = row_range.max
+            if max(row_range.min, row_range.max or 0) > 1:
+                repeating.add(table)
+        else:
+            # A child of a repeating table gets one row per parent row, e.g.
+            # one payment per order. The nearest such parent in the workflow wins.
+            parents = {parent for parent, _ in _foreign_keys(schemas[table]).values()}
+            parent = next(
+                (earlier for earlier in reversed(ordered_tables[:index]) if earlier in parents and earlier in repeating),
+                None,
+            )
+            if parent is not None:
+                counts["repeatWith"] = parent
+                repeating.add(table)
         non_event_dates = {"birth_date", "date_of_birth", "dob"}
         timestamp_field = next(
             (
@@ -53,6 +78,7 @@ def scenario_definition(
                 table=table,
                 timestampField=timestamp_field,
                 timeOffsetDays=index,
+                **counts,
             )
         )
 

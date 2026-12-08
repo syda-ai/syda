@@ -18,7 +18,7 @@ import { Skeleton } from "~/components/ui/skeleton";
 import { Spinner } from "~/components/ui/spinner";
 import { Textarea } from "~/components/ui/textarea";
 import { SchemaEditor } from "~/components/studio/schema-editor";
-import type { CostEstimate, ScenarioConfiguration } from "~/lib/studio-types";
+import type { CostEstimate, RowRange, ScenarioConfiguration } from "~/lib/studio-types";
 
 type ValidationResult = {
   valid: boolean;
@@ -31,6 +31,22 @@ type ValidationResult = {
 };
 
 type ScenarioPath = NonNullable<ScenarioConfiguration["paths"]>[number];
+
+/** Min/max rows of one table per lifecycle instance; both empty means the default. */
+function RowRangeInputs({ step, value, onChange }: { step: string; value?: RowRange; onChange: (next: RowRange | undefined) => void }) {
+  const parse = (text: string) => (text.trim() === "" ? undefined : Math.min(1000, Math.max(1, Math.round(Number(text)) || 1)));
+  const update = (min: number | undefined, max: number | undefined) => {
+    if (min === undefined && max === undefined) return onChange(undefined);
+    const low = min ?? 1;
+    onChange({ min: low, max: max === undefined || max === low ? null : Math.max(low, max) });
+  };
+  return <div className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground" title="Rows per instance. Leave empty for one row, or one per parent row.">
+    <Input aria-label={`${step}: fewest rows per instance`} className="w-14" inputMode="numeric" min={1} onChange={(event) => update(parse(event.target.value), value?.max ?? undefined)} placeholder="1" type="number" value={value?.min ?? ""} />
+    <span>to</span>
+    <Input aria-label={`${step}: most rows per instance`} className="w-14" inputMode="numeric" min={1} onChange={(event) => update(value?.min, parse(event.target.value))} placeholder={String(value?.min ?? 1)} type="number" value={value?.max ?? ""} />
+    <span className="hidden sm:inline">rows each</span>
+  </div>;
+}
 
 function PathStepsEditor({ value, index, onChange }: { value: string[]; index: number; onChange: (next: string[]) => void }) {
   const [text, setText] = useState(value.join(", "));
@@ -136,10 +152,23 @@ export function ScenarioConfigurator({
     }
   };
 
+  const updateRowRange = (step: string, range: RowRange | undefined) => {
+    const ranges = { ...scenario.rowsPerInstance };
+    if (range) ranges[step] = range;
+    else delete ranges[step];
+    onChange({ ...scenario, rowsPerInstance: ranges });
+  };
+
   const updateWorkflow = (index: number, value: string) => {
     const workflow = [...scenario.workflow];
+    const previous = workflow[index];
     workflow[index] = value;
-    onChange({ ...scenario, workflow });
+    const ranges = { ...scenario.rowsPerInstance };
+    if (previous in ranges) {
+      ranges[value] = ranges[previous];
+      delete ranges[previous];
+    }
+    onChange({ ...scenario, workflow, rowsPerInstance: ranges });
   };
 
   const updateRule = (index: number, value: string) => {
@@ -212,7 +241,8 @@ export function ScenarioConfigurator({
                 <Field key={index} orientation="horizontal">
                   <Badge variant="outline">{index + 1}</Badge>
                   <Input aria-label={`Workflow step ${index + 1}`} value={step} onChange={(event) => updateWorkflow(index, event.target.value)} />
-                  <Button aria-label={`Remove ${step}`} disabled={scenario.workflow.length <= 2} onClick={() => onChange({ ...scenario, workflow: scenario.workflow.filter((_, itemIndex) => itemIndex !== index) })} size="icon-sm" type="button" variant="ghost">
+                  {index > 0 && <RowRangeInputs onChange={(range) => updateRowRange(step, range)} step={step} value={scenario.rowsPerInstance?.[step]} />}
+                  <Button aria-label={`Remove ${step}`} disabled={scenario.workflow.length <= 2} onClick={() => { const ranges = { ...scenario.rowsPerInstance }; delete ranges[step]; onChange({ ...scenario, workflow: scenario.workflow.filter((_, itemIndex) => itemIndex !== index), rowsPerInstance: ranges }); }} size="icon-sm" type="button" variant="ghost">
                     <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
                   </Button>
                 </Field>

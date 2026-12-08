@@ -23,6 +23,7 @@ from typing import (
 )
 
 import ast
+import random
 import re
 import pandas as pd
 
@@ -370,6 +371,30 @@ class _RestrictedExpressionEvaluator(ast.NodeVisitor):
         raise ValueError(f"Disallowed expression syntax in rule: {type(node).__name__}")
 
 
+def _instance_record_counts(
+    definition: ScenarioDefinition,
+    instance_count: int,
+) -> Dict[str, List[int]]:
+    """Rows each instance gets for each step, keyed by step name.
+
+    Ranged steps draw from a generator seeded by the scenario and step names,
+    so ``plan`` and ``summarize`` agree and a plan is reproducible.
+    """
+    counts: Dict[str, List[int]] = {}
+    for step in definition.steps:
+        if step.repeat_with is not None:
+            counts[step.name] = list(counts[step.repeat_with])
+            continue
+        low = step.records_per_instance
+        high = step.max_records_per_instance or low
+        if high == low:
+            counts[step.name] = [low] * instance_count
+            continue
+        rng = random.Random(f"{definition.name}|{step.name}|records")
+        counts[step.name] = [rng.randint(low, high) for _ in range(instance_count)]
+    return counts
+
+
 class ScenarioEngine:
     """Plan deterministic lifecycles, then enrich them with an existing generator."""
 
@@ -575,10 +600,11 @@ class ScenarioEngine:
         row_plans: Dict[str, List[Tuple[int, ScenarioPath, int]]] = {
             step.table: [] for step in definition.steps
         }
+        record_counts = _instance_record_counts(definition, instance_count)
         for instance_index, path in enumerate(assignments):
             for step_name in path.steps:
                 step = steps_by_name[step_name]
-                for ordinal in range(step.records_per_instance):
+                for ordinal in range(record_counts[step_name][instance_index]):
                     row_plans[step.table].append((instance_index, path, ordinal))
 
         tables: Dict[str, pd.DataFrame] = {}
@@ -651,6 +677,20 @@ class ScenarioEngine:
                 table, field = _split_reference(target)
                 binding_targets.setdefault(table, set()).add(field)
 
+        record_counts = _instance_record_counts(definition, instance_count)
+        assignments = _build_assignments(paths, path_counts)
+        path_table_row_counts: Dict[str, Dict[str, int]] = {
+            path.name: {} for path in paths
+        }
+        for instance_index, path in enumerate(assignments):
+            per_table = path_table_row_counts[path.name]
+            for step in definition.steps:
+                if step.name in path.steps:
+                    per_table[step.table] = (
+                        per_table.get(step.table, 0)
+                        + record_counts[step.name][instance_index]
+                    )
+
         table_row_counts: Dict[str, int] = {}
         enrichment_fields: Dict[str, List[str]] = {}
         for step in definition.steps:
@@ -660,7 +700,7 @@ class ScenarioEngine:
                 if path_counts[path.name] > 0 and step.name in path.steps
             ]
             table_row_counts[step.table] = sum(
-                path_counts[path.name] * step.records_per_instance
+                path_table_row_counts[path.name].get(step.table, 0)
                 for path in active_paths
             )
 
@@ -686,6 +726,7 @@ class ScenarioEngine:
             instanceCount=instance_count,
             pathCounts=path_counts,
             tableRowCounts=table_row_counts,
+            pathTableRowCounts=path_table_row_counts,
             enrichmentFields=enrichment_fields,
         )
 
@@ -1787,20 +1828,45 @@ class ScenarioEngine:
         start_at: Optional[Union[date, datetime]],
         instance_count: int,
     ) -> None:
-        default_offsets = [
-            step.time_offset_days if step.time_offset_days is not None else step_index
+        """Spread instances over the period and space each instance's steps.
+
+        Instances start at irregular, increasing times across the period (the
+        last year by default, or one day per instance after ``start_at``). Each instance moves
+        through its steps at its own pace of one to three times the step
+        offsets. Rows of a repeated step are staggered inside the gap before the
+        next step, so every row of one step precedes every row of the next.
+        """
+        offsets = {
+            step.name: (
+                step.time_offset_days
+                if step.time_offset_days is not None
+                else step_index
+            )
             for step_index, step in enumerate(definition.steps)
             if step.timestamp_field
-        ]
-        recent_span_days = min(max(instance_count - 1, 0), 364)
-        max_workflow_offset = max(default_offsets, default=0)
-        base = start_at or (
-            date.today() - timedelta(days=recent_span_days + max_workflow_offset)
-        )
+        }
+        max_pace = 3.0
+        max_workflow_offset = max(offsets.values(), default=0)
+        # Days after an instance starts by which its last row has happened.
+        latest_step_days = int(max_workflow_offset * max_pace + max_pace) + 1
+        if start_at is None:
+            # Spread instances over about the last year, however many there are.
+            span_days = max(364 - (latest_step_days - max_workflow_offset), 0)
+            base = date.today() - timedelta(days=span_days + latest_step_days)
+        else:
+            span_days = max(instance_count - 1, 0)
+            base = start_at
         if isinstance(base, date) and not isinstance(base, datetime):
             base_datetime = datetime.combine(base, time.min)
         else:
             base_datetime = base
+
+        rng = random.Random(f"{definition.name}|{instance_count}|timeline")
+        span_minutes = span_days * 24 * 60
+        starts = sorted(rng.uniform(0, span_minutes) for _ in range(instance_count))
+        if start_at is not None and starts:
+            starts[0] = 0.0
+        paces = [rng.uniform(1.0, max_pace) for _ in range(instance_count)]
 
         for step_index, step in enumerate(definition.steps):
             if not step.timestamp_field:
@@ -1808,24 +1874,27 @@ class ScenarioEngine:
             field_type = _field_type(
                 definition.schemas[step.table][step.timestamp_field]
             )
-            offset_days = (
-                step.time_offset_days
-                if step.time_offset_days is not None
-                else step_index
-            )
-            values: List[str] = []
-            for instance_index, _, ordinal in row_plans[step.table]:
-                instance_offset_days = (
-                    instance_index if start_at is not None else instance_index % 365
+            offset_days = offsets[step.name]
+            plans = row_plans[step.table]
+            rows_per_instance: Dict[int, int] = {}
+            for instance_index, _, _ in plans:
+                rows_per_instance[instance_index] = (
+                    rows_per_instance.get(instance_index, 0) + 1
                 )
+            values: List[str] = []
+            for instance_index, _, ordinal in plans:
+                pace = paces[instance_index]
+                # Repeated rows share 90% of the one-day gap (scaled by pace)
+                # before the next step's offset.
+                stagger_days = 0.9 * pace * ordinal / rows_per_instance[instance_index]
                 value = base_datetime + timedelta(
-                    days=instance_offset_days + offset_days,
-                    minutes=ordinal,
+                    minutes=starts[instance_index],
+                    days=offset_days * pace + stagger_days,
                 )
                 values.append(
                     value.date().isoformat()
                     if field_type == "date"
-                    else value.isoformat()
+                    else value.replace(microsecond=0).isoformat()
                 )
             tables[step.table][step.timestamp_field] = values
 

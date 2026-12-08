@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useState,
   type ReactNode,
@@ -47,14 +48,17 @@ export function ThemeProvider({
   children: ReactNode;
   defaultTheme?: Theme;
 }) {
-  const [theme, setThemeState] = useState<Theme>(() => {
-    if (typeof window !== "undefined") {
-      return getStoredTheme();
-    }
-    return defaultTheme;
-  });
+  // Start from what the server rendered (it cannot see the visitor's theme), or
+  // hydration fails, React re-renders the page from scratch and discards
+  // anything typed meanwhile. The inline script in root.tsx has already
+  // coloured the page; the stored/system theme is read right after hydration.
+  const [theme, setThemeState] = useState<Theme>(defaultTheme);
+  const [systemTheme, setSystemTheme] = useState<ResolvedTheme>("light");
 
-  const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(getSystemTheme);
+  useLayoutEffect(() => {
+    setThemeState(getStoredTheme());
+    setSystemTheme(getSystemTheme());
+  }, []);
 
   const resolvedTheme: ResolvedTheme = useMemo(() => {
     return theme === "system" ? systemTheme : theme;

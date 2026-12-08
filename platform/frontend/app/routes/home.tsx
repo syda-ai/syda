@@ -7,6 +7,7 @@ import {
   lazy,
   Suspense,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -258,6 +259,14 @@ function PromptComposer({
   isLoading?: boolean;
 }) {
   const [attachmentError, setAttachmentError] = useState("");
+  // The server renders this box before the page's scripts load. Keep anything
+  // typed in that window instead of resetting it to the empty initial state.
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const typed = textareaRef.current?.value;
+    if (typed && typed !== value) onChange(typed);
+    // Only the first commit after hydration can hold pre-hydration input.
+  }, []);
   const handleAttachment = async (file: File) => {
     setAttachmentError("");
     if (file.size > 100000 || !/\.(csv|json|txt)$/i.test(file.name)) {
@@ -307,6 +316,7 @@ function PromptComposer({
           disabled={disabled || isLoading}
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={handleKeyDown}
+          ref={textareaRef}
           placeholder={isLoading ? "Syda Agent is analyzing and compiling your scenario…" : "Describe the data you want to generate…"}
           value={value}
         />

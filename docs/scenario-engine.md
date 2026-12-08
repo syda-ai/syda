@@ -111,6 +111,10 @@ Use `ScenarioBinding` to copy a scenario-level value into other tables. For exam
 
 Set `recordsPerInstance` on a step when one lifecycle needs multiple rows of that table, such as two payments or several claim lines. Foreign keys are repaired after field generation so every child points to a parent in the same scenario instance.
 
+Add `maxRecordsPerInstance` to vary the count between instances: a step with `recordsPerInstance=1, maxRecordsPerInstance=4` gives each customer one to four orders. Counts are seeded by the scenario and step names, so the same definition always plans the same rows.
+
+Set `repeatWith` to an earlier step's name when a step needs one row per row of that step, such as one payment per order. The engine pairs each row with the parent row at the same position in the instance, and every row of a step is dated before every row of the next step.
+
 Invalid definitions fail before generation when a path references an unknown step, violates workflow order, or includes a child without its required parent.
 
 ## Enrichment safety

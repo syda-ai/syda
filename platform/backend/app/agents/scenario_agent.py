@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, Json, field_validator
 
 from syda.schemas import validate_schema
-from ..models.scenario import ScenarioConfiguration, ScenarioPathConfiguration, ScenarioCheck, SecondaryMetric, ChatResponse
+from ..models.scenario import RowRange, ScenarioConfiguration, ScenarioPathConfiguration, ScenarioCheck, SecondaryMetric, ChatResponse
 from ..provider_settings import model_max_tokens, resolve_provider
 from ..scenario_definition import scenario_definition, scenario_validation_message
 
@@ -25,7 +25,7 @@ Conversation behavior:
 - Treat the conversation history and the existing scenario as context. For a follow-up, preserve existing requirements unless the user asks to change them, and explain what changed.
 - Treat the existing scenario supplied in context as canonical; do not fetch it again.
 - The domain starter is a template, not a created or saved scenario. Even when it already matches the request, call create_scenario_draft (an empty patch is allowed) before claiming the new scenario is configured.
-- For a new scenario, call create_scenario_draft with only the fields that need to differ from its domain starter. Omit schemas to preserve the starter. If the user requests a different set of tables, supply a COMPLETE replacement schemas map, workflow, paths, and checks with consistent foreign keys. Removed starter tables must not remain as required parents. For an existing scenario, call update_scenario_draft with only the fields that should change; that tool merges table updates into the saved draft.
+- For a new scenario, call create_scenario_draft with only the fields that need to differ from its domain starter. Omit schemas to preserve the starter's table definitions. If the user wants only some of the starter's tables, set tables to the ones to keep instead of rewriting schemas. If the user requests tables the starter does not have, supply a COMPLETE replacement schemas map, workflow, paths, and checks with consistent foreign keys. Removed starter tables must not remain as required parents. For an existing scenario, call update_scenario_draft with only the fields that should change; that tool merges table updates into the saved draft.
 - The schemas tool argument is a JSON-encoded STRING. Its decoded value is a table-to-field map, for example {"Patient": {"patient_id": {"type": "integer", "constraints": {"primary_key": true}}, "name": "text"}, "Claim": {"claim_id": {"type": "integer", "constraints": {"primary_key": true}}, "patient_id": "foreign_key", "amount": {"type": "float", "constraints": {"min": 0}}, "__foreign_keys__": {"patient_id": "Patient.patient_id"}}}. Constraints belong INSIDE their field definition. Never use dotted keys such as "patient_id.constraints.primary_key" and never add a "fields" wrapper around a table.
 - If a draft tool returns validation errors, correct the listed fields and call the tool again. Do not treat draft validation errors as a provider failure.
 - Never infer a specific value from vague language such as “smaller” or “faster.” Ask a concise question when the requested change is ambiguous. Only confirm a change after the draft tool succeeds, and use its returned title, table count, and instance count.
@@ -40,7 +40,9 @@ Natural business language translation:
   2. Decision Steps & Status Fields: Locate or define the decision-making step (e.g., Underwriting, Assessment, Claim, Order) and ensure it contains a status column with allowed values (e.g. approved, rejected, pending).
   3. Conditional Absence Rules: When the user indicates that a negative outcome prevents downstream actions (e.g. "rejected loans shouldn't get disbursed", "denied claims don't get paid", "cancelled orders shouldn't ship"), automatically configure the machine check kind='absence_by_value' with source='<DecisionTable>.status', value='rejected' (or 'denied'/'cancelled'), and absent_table='<DownstreamTable>'.
   4. Metrics & Paths: When the user mentions rates (e.g., "20% rejection rate", "10% cancellation"), set secondary_metric (e.g., {"label": "Rejection rate", "value": "20%"}) and establish corresponding branching paths (e.g. approved path with 80% weight, rejected path with 20% weight omitting the absent table).
-  5. Conversational Style: Communicate using the user's domain terminology in plain English. Summarize the business logic clearly without quoting raw technical syntax like "Underwriting.status".
+  5. Table Scope: Include only the tables the user names plus any table their request strictly needs (for example a parent that a requested table references). Do not keep starter tables, such as Payment, Product, or Refund, that the user did not ask for: when creating a draft, set tables to the starter tables to keep (for example ["Customer", "Order"]) and the tool removes the rest. Mention any table you add and why.
+  6. Repeating Records: When the user gives a count of child records per parent (e.g. "1 to 4 orders per customer", "each patient has 2 to 5 visits", "three line items per invoice"), set rows_per_instance for that table, e.g. {"Order": {"min": 1, "max": 4}}. Tables that reference a repeating table get one row per parent row automatically, so do not set them unless the user gives their own count.
+  7. Conversational Style: Communicate using the user's domain terminology in plain English. Summarize the business logic clearly without quoting raw technical syntax like "Underwriting.status".
 
 A scenario consists of:
 1. title: A concise, professional title.
@@ -51,7 +53,8 @@ A scenario consists of:
 6. paths: Weighted branches with name, included workflow steps, and per-step field overrides. Whenever an absence_by_value rule or conditional outcome (e.g., rejection/denial/cancellation) is present, define the corresponding paths (e.g. an approved/standard path with all steps, and a rejected/cancelled path that omits the absent tables with the matching percentage weight like 0.8 and 0.2).
 7. rules: List of temporal, referential, and business constraints in clear English (e.g., "Applications precede underwriting decisions", "Rejected loans cannot be disbursed").
 8. schemas: Native relational table definitions mapping table name to column schemas with types, primary keys, and __foreign_keys__. When the user wants linked documents (e.g. clinical notes, EOBs, letters), add a document table with "__template__": true, "__template_source__": an inline HTML string using {{ field }} placeholders, "__output_file_type__": "pdf" or "html", one field per placeholder, and __foreign_keys__ linking shared fields to their parent table (e.g. {"patient_name": "Patient.name"}); each generated row becomes one document. Document table names use only letters, digits, _ and -.
-9. checks: Machine-checkable rules. Use kind='allowed_values' with table, field, and values; kind='temporal_order' with before and after Table.field references or chain; kind='absence_by_value' with source='Table.field', value, and absent_table; kind='state_machine' with transitions mapping; or kind='semantic_invariant' with condition and assertion. Translate the user's natural descriptions of entities, constraints, and edge cases into these machine-checkable rules. Keep checks consistent with workflow paths and schemas.
+9. rows_per_instance: Optional per-table row ranges for repeating child records, keyed by table name.
+10. checks: Machine-checkable rules. Use kind='allowed_values' with table, field, and values; kind='temporal_order' with before and after Table.field references or chain; kind='absence_by_value' with source='Table.field', value, and absent_table; kind='state_machine' with transitions mapping; or kind='semantic_invariant' with condition and assertion. Translate the user's natural descriptions of entities, constraints, and edge cases into these machine-checkable rules. Keep checks consistent with workflow paths and schemas.
 Response formatting requirements:
 - NEVER use markdown formatting syntax in your reply message.
 - Do NOT use markdown headers (no '#', '##', '###', etc.).
@@ -91,12 +94,29 @@ class ScenarioDraftPatch(_SchemaPatch):
     paths: Optional[List[ScenarioPathConfiguration]] = None
     rules: Optional[List[str]] = None
     checks: Optional[List[ScenarioCheck]] = None
+    rows_per_instance: Optional[Dict[str, RowRange]] = Field(
+        default=None,
+        alias="rowsPerInstance",
+        description=(
+            "Rows per lifecycle instance for repeating tables, e.g. {\"Order\": {\"min\": 1, \"max\": 4}} for "
+            "one to four orders per customer. Children of a repeating table get one row per parent row automatically."
+        ),
+    )
 
 
 class ScenarioCreationPatch(_SchemaPatch):
     """Initial-draft patch; supplied schemas replace the starter's table set."""
 
     model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+
+    tables: Optional[List[str]] = Field(
+        default=None,
+        description=(
+            "Starter tables to keep, e.g. [\"Customer\", \"Order\"]. List only the tables the user asked for plus "
+            "parents they require; the others are removed with their columns, paths, checks, and rules. "
+            "Omit to keep every starter table."
+        ),
+    )
 
     title: Optional[str] = None
     description: Optional[str] = None
@@ -106,6 +126,14 @@ class ScenarioCreationPatch(_SchemaPatch):
     paths: Optional[List[ScenarioPathConfiguration]] = None
     rules: Optional[List[str]] = None
     checks: Optional[List[ScenarioCheck]] = None
+    rows_per_instance: Optional[Dict[str, RowRange]] = Field(
+        default=None,
+        alias="rowsPerInstance",
+        description=(
+            "Rows per lifecycle instance for repeating tables, e.g. {\"Order\": {\"min\": 1, \"max\": 4}} for "
+            "one to four orders per customer. Children of a repeating table get one row per parent row automatically."
+        ),
+    )
     schemas: Optional[Json[Dict[str, Dict[str, Any]]]] = Field(
         default=None,
         description=(
@@ -613,6 +641,130 @@ def _auto_reconcile_scenario_candidate(candidate_data: dict[str, Any]) -> dict[s
 
     candidate_data["checks"] = normalized_checks
     candidate_data["schemas"] = schemas
+    # Replacing the table set must not leave row ranges for removed tables.
+    row_ranges = candidate_data.get("rowsPerInstance")
+    if isinstance(row_ranges, dict):
+        candidate_data["rowsPerInstance"] = {
+            table: value for table, value in row_ranges.items() if table in schemas
+        }
+    return candidate_data
+
+
+def _check_tables(checks: list[dict[str, Any]]) -> set[str]:
+    tables: set[str] = set()
+    for check in checks or []:
+        for ref in [check.get(key) for key in ("table", "source", "absent_table", "before", "after")] + list(check.get("chain") or []):
+            if isinstance(ref, str) and ref:
+                tables.add(ref.split(".", 1)[0])
+    return tables
+
+
+def _removed_tables_note(starter_tables: list[str], scenario: ScenarioConfiguration) -> dict[str, Any]:
+    """Tell the model which starter tables were dropped so its reply stays accurate."""
+    removed = [table for table in starter_tables if table not in (scenario.schemas or {})]
+    if not removed:
+        return {}
+    return {
+        "removed_tables": removed,
+        "rules": scenario.rules,
+        "note": (
+            "These starter tables were removed because the user did not ask for them. Do not describe them in your "
+            "reply. If the draft's title or description mentions them, call update_scenario_draft to correct it."
+        ),
+    }
+
+
+def _tables_to_keep(candidate_data: dict[str, Any], changes: dict[str, Any], context: str) -> Optional[list[str]]:
+    """Which starter tables a new draft keeps, or None to keep them all.
+
+    Tables the user named (and their parents) win over the model's choice; the
+    model may add a table only when one of its own checks needs it, e.g. a
+    "denied claims have no payment" rule needs Payment.
+    """
+    explicit = changes.pop("tables", None)
+    if "schemas" in changes:
+        return None  # a full replacement schema set defines the tables itself
+    starter = candidate_data.get("schemas") or {}
+    named = _starter_tables_named(candidate_data, context)
+    if named is None:
+        workflow = [t for t in changes.get("workflow") or [] if t in starter]
+        return explicit or workflow or None
+    needed = [t for t in _check_tables(changes.get("checks") or []) if t in starter and t not in named]
+    return named + needed
+
+
+def _starter_tables_named(candidate_data: dict[str, Any], context: str) -> Optional[list[str]]:
+    """Starter tables the user named, plus the parents they reference.
+
+    Returns None unless at least two starter tables are named, so a broad
+    request ("an e-commerce dataset") keeps the whole starter.
+    """
+    schemas = candidate_data.get("schemas") or {}
+    named = [
+        table for table in schemas
+        if re.search(rf"\b{re.escape(table)}(?:s|es)?\b", context, re.IGNORECASE)
+    ]
+    if len(named) < 2 or len(named) == len(schemas):
+        return None
+    keep = list(named)
+    for table in keep:  # grows while iterating: pulls in parents of parents
+        for target in (schemas[table].get("__foreign_keys__") or {}).values():
+            parent = (target[0] if isinstance(target, (list, tuple)) and target else str(target)).split(".", 1)[0]
+            if parent in schemas and parent not in keep:
+                keep.append(parent)
+    return keep
+
+
+def _rules_without_tables(rules: list[str], removed: list[str]) -> list[str]:
+    """Drop free-text rules that talk about removed tables (e.g. "payments")."""
+    if not removed:
+        return list(rules)
+    mentions = re.compile(r"\b(" + "|".join(re.escape(t) for t in removed) + r")(?:s|es)?\b", re.IGNORECASE)
+    return [rule for rule in rules if not mentions.search(rule)]
+
+
+def _keep_starter_tables(candidate_data: dict[str, Any], tables: list[str]) -> dict[str, Any]:
+    """Trim a starter to the named tables, dropping everything tied to the rest."""
+    schemas = candidate_data.get("schemas") or {}
+    keep = [table for table in schemas if table in set(tables)]
+    if not keep or len(keep) == len(schemas):
+        return candidate_data
+    removed = [table for table in schemas if table not in keep]
+
+    def references_removed(reference: Any) -> bool:
+        return isinstance(reference, str) and reference.split(".", 1)[0] in removed
+
+    trimmed: dict[str, Any] = {}
+    for table in keep:
+        schema = dict(schemas[table])
+        foreign_keys = dict(schema.get("__foreign_keys__") or {})
+        for field, target in list(foreign_keys.items()):
+            parent = target[0] if isinstance(target, (list, tuple)) and target else target
+            if references_removed(parent) or parent in removed:
+                foreign_keys.pop(field)
+                schema.pop(field, None)
+        if "__foreign_keys__" in schema:
+            schema["__foreign_keys__"] = foreign_keys
+        trimmed[table] = schema
+    candidate_data["schemas"] = trimmed
+    candidate_data["workflow"] = [step for step in candidate_data.get("workflow") or [] if step in keep]
+    paths = []
+    for path in candidate_data.get("paths") or []:
+        steps = [step for step in path.get("steps", []) if step in keep]
+        if steps:
+            overrides = {step: values for step, values in (path.get("overrides") or {}).items() if step in keep}
+            paths.append({**path, "steps": steps, "overrides": overrides})
+    candidate_data["paths"] = paths
+    checks = []
+    for check in candidate_data.get("checks") or []:
+        refs = [check.get(key) for key in ("table", "source", "absent_table", "before", "after")] + list(check.get("chain") or [])
+        if not any(ref in removed or references_removed(ref) for ref in refs):
+            checks.append(check)
+    candidate_data["checks"] = checks
+    candidate_data["rules"] = _rules_without_tables(candidate_data.get("rules") or [], removed)
+    metric = candidate_data.get("secondaryMetric") or {}
+    if str(metric.get("label", "")).lower() == "tables":
+        candidate_data["secondaryMetric"] = {**metric, "value": str(len(keep))}
     return candidate_data
 
 
@@ -822,8 +974,10 @@ async def compile_scenario_agent(
             elif should_attach_scenario:
                 starter = _starter_scenario_for_context(conversation_context)
                 context_str += (
-                    "\nValidated domain starter (preserve its relational schema and executable checks "
-                    "unless the user asks to change them):\n"
+                    "\nValidated domain starter. Keep only the starter tables the user's request covers "
+                    f"(its tables: {', '.join(starter.schemas or {})}); pass the ones to keep as `tables` to "
+                    "create_scenario_draft. For kept tables, preserve the starter's columns and executable checks "
+                    "unless the user asks to change them:\n"
                     f"{starter.model_dump_json(indent=2)}\n"
                 )
 
@@ -853,6 +1007,24 @@ async def compile_scenario_agent(
                 status("Drafting the scenario…")
                 candidate_data = _starter_scenario_for_context(conversation_context).model_dump(by_alias=True)
                 changes = patch.model_dump(by_alias=True, exclude_unset=True)
+                keep_tables = _tables_to_keep(candidate_data, changes, conversation_context)
+                starter_tables = list(candidate_data.get("schemas") or {})
+                if keep_tables:
+                    candidate_data = _keep_starter_tables(candidate_data, keep_tables)
+                    kept = set(candidate_data["schemas"])
+                    # The model's own workflow/paths must not re-add dropped tables
+                    # (reconcile would scaffold empty schemas for them).
+                    if "workflow" in changes:
+                        changes["workflow"] = [step for step in changes["workflow"] if step in kept]
+                    if changes.get("rules"):
+                        rules = _rules_without_tables(changes["rules"], [t for t in starter_tables if t not in kept])
+                        changes["rules"] = rules or candidate_data.get("rules") or []
+                    if "paths" in changes:
+                        changes["paths"] = [
+                            {**path, "steps": [step for step in path["steps"] if step in kept]}
+                            for path in changes["paths"]
+                            if any(step in kept for step in path["steps"])
+                        ]
                 candidate_data.update(changes)
                 candidate_data = _auto_reconcile_scenario_candidate(candidate_data)
                 try:
@@ -867,6 +1039,8 @@ async def compile_scenario_agent(
                 return {
                     "valid": True,
                     "title": validated.title,
+                    "tables": list(validated.schemas or {}),
+                    **_removed_tables_note(starter_tables, validated),
                     "table_count": len(validated.schemas or {}),
                     "record_count": validated.record_count,
                 }

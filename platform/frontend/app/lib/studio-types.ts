@@ -14,6 +14,13 @@ export interface ScenarioConfiguration {
   schemas?: Record<string, SchemaTable> | null;
   paths?: { name: string; steps: string[]; weight: number; overrides: Record<string, Record<string, unknown>> }[];
   checks?: Record<string, unknown>[];
+  /** Rows per lifecycle instance for repeating tables; unlisted tables get one (or one per parent row). */
+  rowsPerInstance?: Record<string, RowRange>;
+}
+
+export interface RowRange {
+  min: number;
+  max?: number | null;
 }
 
 export interface CostEstimate {
