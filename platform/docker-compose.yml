@@ -22,6 +22,13 @@ x-backend-environment: &backend_environment
   # in the shared `settings_data` volume — back that volume up.
   AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:-}
   PROVIDER_ENCRYPTION_KEY: ${PROVIDER_ENCRYPTION_KEY:-}
+  # Who can sign up and how much each account may use; see platform/README.md.
+  SYDA_REGISTRATION_MODE: ${SYDA_REGISTRATION_MODE:-open}
+  SYDA_ALLOW_PRIVATE_NETWORKS: ${SYDA_ALLOW_PRIVATE_NETWORKS:-true}
+  SYDA_MAX_ACTIVE_JOBS_PER_USER: ${SYDA_MAX_ACTIVE_JOBS_PER_USER:-2}
+  SYDA_MAX_JOBS_PER_DAY: ${SYDA_MAX_JOBS_PER_DAY:-100}
+  SYDA_MAX_ROWS_PER_JOB: ${SYDA_MAX_ROWS_PER_JOB:-1000000}
+  SYDA_CHAT_REQUESTS_PER_MINUTE: ${SYDA_CHAT_REQUESTS_PER_MINUTE:-30}
 
 # Model-written code-gen functions run in the codegen-runner container, which
 # has no network and no secrets; the worker reaches it over a Unix socket.
