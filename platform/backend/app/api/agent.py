@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from .auth import require_authenticated
+from ..limits import check_chat_rate
 from ..database import SessionLocal, get_db
 from ..job_queue import DATA_DIR, output_directory
 from ..models.entities import ChatConversation, JobRecord
@@ -32,6 +33,11 @@ def _compilation_finished(task: asyncio.Task) -> None:
     _compilation_tasks.discard(task)
     if not task.cancelled() and task.exception() is not None:
         logger.error("Background scenario compilation failed", exc_info=task.exception())
+
+def chat_rate_limit(user: User = Depends(require_authenticated)) -> None:
+    """Per-user rate limit for model-backed chat requests."""
+    check_chat_rate(user.id)
+
 
 class ChatStreamRequest(BaseModel):
     """The AI SDK UIMessage request shape sent by useChat or standard chat clients."""
@@ -150,7 +156,7 @@ def _sse(chunk: dict[str, Any]) -> str:
     return f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
 
 
-@router.post("/chat")
+@router.post("/chat", dependencies=[Depends(chat_rate_limit)])
 async def chat_with_agent(
     req: ChatStreamRequest,
     request: Request,
@@ -352,7 +358,7 @@ async def chat_with_agent(
     )
 
 
-@router.post("/chat/complete", response_model=ChatResponse)
+@router.post("/chat/complete", response_model=ChatResponse, dependencies=[Depends(chat_rate_limit)])
 async def complete_chat(
     req: ChatRequest,
     db: Session = Depends(get_db),

@@ -51,3 +51,16 @@ test('authentication errors give a sign-in instruction without echoing server de
   const chatFetch = createChatFetch(async () => new Response('untrusted diagnostic', { status: 401 }));
   await assert.rejects(chatFetch('/api/agent/chat'), /Log in again/);
 });
+
+test('rate limits show the server limit message from JSON, never an HTML page', async () => {
+  const limited = createChatFetch(async () => new Response(JSON.stringify({ detail: "You're sending messages faster than this server allows (30 a minute). Wait a moment and try again." }), {
+    status: 429, headers: { 'Content-Type': 'application/json' },
+  }));
+  await assert.rejects(limited('/api/agent/chat'), /30 a minute/);
+  const proxy = createChatFetch(async () => new Response('<html>proxy diagnostics</html>', { status: 429, headers: { 'Content-Type': 'text/html' } }));
+  await assert.rejects(proxy('/api/agent/chat'), error => {
+    assert.match(error.message, /Too many chat requests/);
+    assert.doesNotMatch(error.message, /diagnostics/);
+    return true;
+  });
+});
