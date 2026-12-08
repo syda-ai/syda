@@ -255,3 +255,110 @@ def test_staged_draft_survives_prompt_without_change_keywords(monkeypatch):
 
     assert response.scenario is not None
     assert response.scenario.record_count == current.record_count * 2
+
+
+_AGENT_PROVIDER = {"agent_model": True, "id": "gemini", "model": "mock", "key": "test"}
+_STORE_PROMPT = "An online store with 10 customers and their orders. Each order gets a PDF invoice."
+
+
+def test_document_requests_build_catalog_tables_bound_to_parents(monkeypatch, tmp_path):
+    from app.document_templates import build_document_table
+    from test_generation_api import _client
+
+    model = _ScenarioToolTestModel(
+        tool_name="create_scenario_draft",
+        tool_args={"recordCount": 10, "tables": ["Customer", "Order"],
+                   "documents": [{"type": "invoice", "attach_to": "Order", "format": "pdf"}]},
+        final_message="I drafted customers, orders and a PDF invoice for each order.",
+    )
+    _fake_llm(monkeypatch, model)
+    response = asyncio.run(compile_scenario_agent(prompt=_STORE_PROMPT, provider_selection=_AGENT_PROVIDER))
+
+    scenario = response.scenario
+    assert scenario is not None
+    assert scenario.workflow == ["Customer", "Order", "Invoice"]
+    invoice = scenario.schemas["Invoice"]
+    assert invoice["__document_type__"] == "invoice" and invoice["__output_file_type__"] == "pdf"
+    assert invoice["__foreign_keys__"] == {
+        "order_id": "Order.order_id", "order_date": "Order.order_date", "total_amount": "Order.total_amount",
+        "customer_name": "Customer.name", "customer_email": "Customer.email",
+    }
+    assert {"invoice_number", "issue_date", "due_date", "notes"} <= set(invoice)
+    parents = {table: scenario.schemas[table] for table in ("Customer", "Order")}
+    catalog = build_document_table(parents, doc_type="invoice", parent="Order")["schema"]
+    assert invoice["__template_source__"] == catalog["__template_source__"]
+
+    # The draft generates: ten invoices, each naming its own order's customer.
+    with _client(monkeypatch, tmp_path) as client:
+        job_id = client.post("/api/generate", json={"scenario": scenario.model_dump(by_alias=True)}).json()["jobId"]
+        assert client.get(f"/api/status/{job_id}").json()["status"] == "complete"
+        preview = client.get(f"/api/preview/{job_id}?limit=100").json()
+        assert len(preview["documents"]) == 10
+        names = {row["customer_id"]: row["name"] for row in preview["tables"]["customer"]["rows"]}
+        orders = {row["order_id"]: row["customer_id"] for row in preview["tables"]["order"]["rows"]}
+        for row in preview["tables"]["invoice"]["rows"]:
+            assert row["customer_name"] == names[orders[row["order_id"]]]
+
+
+def test_model_written_invoice_html_is_replaced_by_the_catalog(monkeypatch):
+    schemas = {
+        "Customer": {"customer_id": {"type": "integer", "constraints": {"primary_key": True}}, "name": "text", "created_at": "date"},
+        "Order": {"order_id": {"type": "integer", "constraints": {"primary_key": True}}, "customer_id": "foreign_key",
+                  "order_date": "date", "total_amount": "float", "__foreign_keys__": {"customer_id": "Customer.customer_id"}},
+        "Invoice": {"__template__": True, "__output_file_type__": "html",
+                    "__template_source__": "<h1>Invoice</h1><p>{{ customer_name }}</p>",
+                    "order_id": "foreign_key", "customer_name": "text",
+                    "__foreign_keys__": {"order_id": "Order.order_id", "customer_name": "Customer.name"}},
+    }
+    _fake_llm(monkeypatch, _ScenarioToolTestModel(
+        tool_name="create_scenario_draft",
+        tool_args={"title": "Store", "workflow": ["Customer", "Order", "Invoice"], "schemas": json.dumps(schemas),
+                   "rules": ["Every order has an invoice"]},
+        final_message="Added invoices.",
+    ))
+    response = asyncio.run(compile_scenario_agent(prompt=_STORE_PROMPT, provider_selection=_AGENT_PROVIDER))
+
+    invoice = response.scenario.schemas["Invoice"]
+    assert invoice["__document_type__"] == "invoice"
+    assert invoice["__output_file_type__"] == "html"  # the model's chosen format is kept
+    assert "<h1>Invoice</h1><p>" not in invoice["__template_source__"]
+    assert invoice["__foreign_keys__"]["customer_name"] == "Customer.name"
+    assert response.scenario.workflow == ["Customer", "Order", "Invoice"]
+
+
+def test_update_adds_a_letter_after_its_parent_in_every_path(monkeypatch):
+    current = ScenarioConfiguration.model_validate(
+        next(template for template in DOMAIN_TEMPLATES if "Underwriting" in template["workflow"])
+    )
+    _fake_llm(monkeypatch, _ScenarioToolTestModel(
+        tool_name="update_scenario_draft",
+        tool_args={"documents": [{"type": "letter", "attach_to": "Underwriting", "name": "DecisionLetter"}]},
+        final_message="Added a decision letter for each underwriting decision.",
+    ))
+    response = asyncio.run(compile_scenario_agent(
+        prompt="Add a decision letter for each underwriting decision", current_scenario=current,
+        provider_selection=_AGENT_PROVIDER,
+    ))
+
+    scenario = response.scenario
+    letter = scenario.schemas["DecisionLetter"]
+    assert letter["__document_type__"] == "letter"
+    assert letter["__foreign_keys__"]["underwriting_id"] == "Underwriting.underwriting_id"
+    assert letter["__foreign_keys__"]["applicant_name"] == "Applicant.name"
+    assert {"letter_date", "subject", "body", "sender_name"} <= set(letter)
+    workflow = scenario.workflow
+    assert workflow.index("DecisionLetter") == workflow.index("Underwriting") + 1
+    for path in scenario.paths:
+        if "Underwriting" in path.steps:
+            assert path.steps[path.steps.index("Underwriting") + 1] == "DecisionLetter"
+    assert scenario.schemas["Applicant"] == current.schemas["Applicant"]
+
+
+def test_document_requests_for_missing_tables_explain_the_choices():
+    from app.agents.scenario_agent import _apply_document_requests
+
+    draft = ScenarioConfiguration.model_validate(DOMAIN_TEMPLATES[0]).model_dump(by_alias=True)
+    errors = _apply_document_requests(draft, [{"type": "invoice", "attach_to": "Shipment"}])
+    assert errors == [f"documents: attach_to 'Shipment' is not a table in the draft. Use one of: {', '.join(draft['schemas'])}."]
+    assert _apply_document_requests(draft, [{"type": "receipt", "attach_to": "payments"}]) == []
+    assert draft["schemas"]["Receipt"]["__foreign_keys__"]["payment_id"] == "Payment.payment_id"
