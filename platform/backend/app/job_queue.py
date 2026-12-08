@@ -181,13 +181,16 @@ def fail_attempt(job_id, token, error):
         if not job or job.attempt_token != token or job.status not in ACTIVE:
             return
         retry = retryable(error) and job.attempt_count < MAX_ATTEMPTS
+        # Only errors written for users (e.g. a document that failed to render)
+        # reach the UI; anything else may quote a provider response or secret.
+        public = getattr(error, "public_message", None)
         delay = min(60, 5 * 2 ** (job.attempt_count - 1))
         db.query(JobRecord).filter(
             JobRecord.id == job_id, JobRecord.attempt_token == token,
             JobRecord.status.in_(ACTIVE),
         ).update({
             JobRecord.status: "queued" if retry else "failed",
-            JobRecord.current_stage: "Temporary provider failure; waiting to retry" if retry else f"Generation failed ({type(error).__name__})",
+            JobRecord.current_stage: "Temporary provider failure; waiting to retry" if retry else public or f"Generation failed ({type(error).__name__})",
             JobRecord.retry_at: now() + timedelta(seconds=delay) if retry else None,
             JobRecord.next_dispatch_at: now() + timedelta(seconds=delay) if retry else None,
             JobRecord.attempt_token: None, JobRecord.download_url: None,

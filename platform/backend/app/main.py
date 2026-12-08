@@ -32,7 +32,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-from .api import agent_router, auth_router, conversations_router, generation_router, scenarios_router, settings_router
+from .api import agent_router, auth_router, conversations_router, documents_router, generation_router, scenarios_router, settings_router
 from .api.auth import require_authenticated
 from .api.connections import router as connections_router
 
@@ -43,6 +43,7 @@ app.include_router(auth_router)
 
 app.include_router(conversations_router, prefix="/api", dependencies=[Depends(require_authenticated)])
 app.include_router(agent_router, prefix="/api", dependencies=[Depends(require_authenticated)])
+app.include_router(documents_router, prefix="/api", dependencies=[Depends(require_authenticated)])
 app.include_router(generation_router, prefix="/api", dependencies=[Depends(require_authenticated)])
 app.include_router(scenarios_router, prefix="/api", dependencies=[Depends(require_authenticated)])
 app.include_router(settings_router, prefix="/api", dependencies=[Depends(require_authenticated)])
@@ -50,6 +51,7 @@ app.include_router(settings_router, prefix="/api", dependencies=[Depends(require
 # Also include directly for direct REST API callers without /api prefix
 app.include_router(conversations_router, dependencies=[Depends(require_authenticated)])
 app.include_router(agent_router, dependencies=[Depends(require_authenticated)])
+app.include_router(documents_router, dependencies=[Depends(require_authenticated)])
 app.include_router(generation_router, dependencies=[Depends(require_authenticated)])
 app.include_router(scenarios_router, dependencies=[Depends(require_authenticated)])
 app.include_router(settings_router, dependencies=[Depends(require_authenticated)])
