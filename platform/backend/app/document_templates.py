@@ -959,7 +959,8 @@ def template_problems(table: str, schema: Mapping[str, Any]) -> List[str]:
         parsed = _SANDBOX.parse(source)
         _SANDBOX.compile(source)  # also catches unknown filters and tests
     except jinja2.TemplateSyntaxError as error:  # TemplateAssertionError included
-        return [f"The {table} template has a template syntax error on line {error.lineno}: {str(error.message).rstrip(".")}."]
+        message = str(error.message).rstrip(".")
+        return [f"The {table} template has a template syntax error on line {error.lineno}: {message}."]
     fields = set(schema_fields(schema)) | set(schema.get("__line_items__") or {})
     return [
         f"The {table} template uses {{{{ {name} }}}} but the table has no '{name}' field."
