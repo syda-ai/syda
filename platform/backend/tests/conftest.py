@@ -28,7 +28,10 @@ def real_auth_app(monkeypatch, tmp_path):
     monkeypatch.setattr(database, "SessionLocal", sessionmaker(autocommit=False, autoflush=False, bind=engine))
     for module in (generation, job_runner, job_queue):
         monkeypatch.setattr(module, "DATA_DIR", tmp_path / "jobs")
-    for name in ("SYDA_REGISTRATION_MODE", "SYDA_MAX_ACTIVE_JOBS_PER_USER", "SYDA_MAX_JOBS_PER_DAY"):
+    for name in (
+        "SYDA_REGISTRATION_MODE", "SYDA_MAX_ACTIVE_JOBS_PER_USER", "SYDA_MAX_JOBS_PER_DAY",
+        "SYDA_SIGN_IN_METHODS", "SYDA_SIGN_IN_CODES_PER_HOUR", "SYDA_EMAIL_BACKEND", "SYDA_SMTP_HOST", "SYDA_EMAIL_FROM",
+    ):
         monkeypatch.delenv(name, raising=False)
     app.dependency_overrides.clear()
     app.dependency_overrides[database.get_async_db] = test_async_db

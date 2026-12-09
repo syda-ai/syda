@@ -69,7 +69,7 @@ ROUTES = {
 }
 PUBLIC = {
     ("GET", "/api/health"), ("POST", "/api/auth/register"), ("POST", "/api/auth/cookie/login"),
-    ("GET", "/api/auth/registration"),
+    ("GET", "/api/auth/registration"), ("POST", "/api/auth/email-code/request"), ("POST", "/api/auth/email-code/verify"),
 }
 
 

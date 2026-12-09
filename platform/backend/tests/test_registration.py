@@ -35,14 +35,14 @@ def _uses(invite_id: int) -> int:
 
 def test_open_mode_is_the_default(real_auth_app):
     with TestClient(real_auth_app) as client:
-        assert client.get("/api/auth/registration").json() == {"mode": "open"}
+        assert client.get("/api/auth/registration").json()["mode"] == "open"
         assert _register(client, "open@example.com").status_code == 201
 
 
 def test_closed_mode_refuses_sign_up(real_auth_app, monkeypatch):
     monkeypatch.setenv("SYDA_REGISTRATION_MODE", "closed")
     with TestClient(real_auth_app) as client:
-        assert client.get("/api/auth/registration").json() == {"mode": "closed"}
+        assert client.get("/api/auth/registration").json()["mode"] == "closed"
         response = _register(client, "closed@example.com")
         assert response.status_code == 403
         assert response.json()["detail"] == "REGISTER_CLOSED"
@@ -51,14 +51,14 @@ def test_closed_mode_refuses_sign_up(real_auth_app, monkeypatch):
 def test_unknown_mode_fails_closed(real_auth_app, monkeypatch):
     monkeypatch.setenv("SYDA_REGISTRATION_MODE", "sometimes")
     with TestClient(real_auth_app) as client:
-        assert client.get("/api/auth/registration").json() == {"mode": "closed"}
+        assert client.get("/api/auth/registration").json()["mode"] == "closed"
         assert _register(client, "x@example.com").status_code == 403
 
 
 def test_invite_mode_requires_a_valid_code_and_counts_uses(real_auth_app, monkeypatch):
     monkeypatch.setenv("SYDA_REGISTRATION_MODE", "invite")
     with TestClient(real_auth_app) as client:
-        assert client.get("/api/auth/registration").json() == {"mode": "invite"}
+        assert client.get("/api/auth/registration").json()["mode"] == "invite"
         invite_id, code = _invite(uses=1, note="first tester")
 
         missing = _register(client, "a@example.com")
