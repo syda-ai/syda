@@ -147,3 +147,20 @@ export interface DocumentBuild {
   candidates: DocumentCandidate[];
   previewHtml: string;
 }
+
+/** A document table built from an uploaded sample (POST /api/document-templates/import). */
+export interface DocumentImport {
+  kind: "pdf" | "form" | "image" | "docx" | "html";
+  title: string;
+  table: string;
+  schema: SchemaTable;
+  schemas: Record<string, SchemaTable>;
+  newTables: string[];
+  workflow: string[];
+  paths: NonNullable<ScenarioConfiguration["paths"]>;
+  rowsPerInstance: Record<string, RowRange>;
+  notes: string[];
+  previewHtml: string | null;
+  /** Base64 PDF: a fillable form filled with sample values. */
+  previewPdf: string | null;
+}

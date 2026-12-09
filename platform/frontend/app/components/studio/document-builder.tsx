@@ -9,10 +9,13 @@ import { Field, FieldDescription, FieldLabel } from "~/components/ui/field";
 import { Input } from "~/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "~/components/ui/select";
 import { Spinner } from "~/components/ui/spinner";
+import { TemplateUpload } from "~/components/studio/template-upload";
 import type { DocumentBuild, DocumentCandidate, DocumentTypeInfo, ScenarioConfiguration, SchemaTable } from "~/lib/studio-types";
 
 const TABLE_NAME = /^[A-Za-z0-9_-]+$/;
 export const FORMAT_LABELS = { pdf: "PDF", html: "HTML" };
+/** Document tables made from an upload; they are edited in the schema editor, not rebuilt from the catalog. */
+export const UPLOADED_LABELS: Record<string, string> = { uploaded: "Your layout", pdf_form: "Your PDF form" };
 const ROLE_LABELS: Record<string, string> = {
   reference: "Reference", party_name: "Name", party_email: "Email", party_phone: "Phone", party_address: "Address",
   attached_date: "Date", item: "Item", quantity: "Quantity", unit_price: "Unit price", subtotal: "Subtotal",
@@ -42,6 +45,7 @@ export type DocumentSettings = { table: string; type: string; parent: string; fi
 /** Builder settings of a catalog document table, so "Edit document" reopens the dialog where it left off. */
 export function documentSettings(table: string, schema: SchemaTable): DocumentSettings | undefined {
   const type = schema.__document_type__;
+  if (typeof type === "string" && type in UPLOADED_LABELS) return undefined;
   const links = Object.values((schema.__foreign_keys__ ?? {}) as Record<string, unknown>).filter((link): link is string => typeof link === "string");
   const parent = links[0]?.split(".")[0];
   if (typeof type !== "string" || !parent) return undefined;
@@ -93,6 +97,7 @@ export function DocumentBuilderDialog({
   const [build, setBuild] = useState<DocumentBuild>();
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(false);
+  const [mode, setMode] = useState<"catalog" | "upload">("catalog");
 
   // Each opening starts from the table being edited, or from an invoice on the suggested table.
   useEffect(() => {
@@ -105,6 +110,7 @@ export function DocumentBuilderDialog({
     setFormat(editing?.format ?? "pdf");
     setBuild(undefined);
     setError(undefined);
+    setMode("catalog");
   }, [open, editing]);
 
   const base = useMemo(() => withoutTable(scenario, editing?.table), [scenario, editing?.table]);
@@ -114,7 +120,7 @@ export function DocumentBuilderDialog({
     : nameTouched && name in (base.schemas ?? {}) ? `A table named ${name} already exists.` : undefined;
 
   useEffect(() => {
-    if (!open || nameProblem) return;
+    if (!open || nameProblem || mode !== "catalog") return;
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setLoading(true);
@@ -139,7 +145,7 @@ export function DocumentBuilderDialog({
       }
     }, 250);
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [open, type, parent, fields, format, name, nameTouched, nameProblem, base]);
+  }, [open, type, parent, fields, format, name, nameTouched, nameProblem, base, mode]);
 
   const chooseType = (next: string) => { setType(next); setFields(undefined); if (!editing) setNameTouched(false); };
   const chooseParent = (next: string) => { setParent(next); setFields(undefined); };
@@ -163,6 +169,30 @@ export function DocumentBuilderDialog({
           <DialogTitle>{editing ? `Edit ${editing.table}` : "Add document"}</DialogTitle>
           <DialogDescription>Generate one styled PDF or HTML document per row, filled with values from that row and the tables it links to.</DialogDescription>
         </DialogHeader>
+        {!editing && (
+          <div aria-label="How to lay out the document" className="inline-flex self-start rounded-full border p-1 text-sm" role="tablist">
+            {([["catalog", "Built-in layouts"], ["upload", "Upload your template"]] as const).map(([key, label]) => (
+              <button
+                aria-selected={mode === key}
+                className={cn("min-h-9 rounded-full px-4 transition-colors", mode === key ? "bg-primary text-primary-foreground" : "hover:bg-muted")}
+                key={key}
+                onClick={() => setMode(key)}
+                role="tab"
+                type="button"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+        {mode === "upload" ? (
+          <TemplateUpload
+            base={base}
+            dataTables={dataTables}
+            onCancel={() => onOpenChange(false)}
+            onSave={(next, table) => { onSave(next, table); onOpenChange(false); }}
+          />
+        ) : (<>
         <div className="grid min-w-0 gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
           <div className="flex min-w-0 flex-col gap-5">
             <fieldset className="flex flex-col gap-2">
@@ -267,6 +297,7 @@ export function DocumentBuilderDialog({
           <Button onClick={() => onOpenChange(false)} type="button" variant="outline">Cancel</Button>
           <Button disabled={!ready} onClick={save} type="button">{loading ? <Spinner data-icon="inline-start" /> : null}{editing ? "Save document" : "Add document"}</Button>
         </DialogFooter>
+        </>)}
       </DialogContent>
     </Dialog>
   );
