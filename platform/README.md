@@ -142,6 +142,8 @@ created them. These settings go in `platform/.env`:
 | Variable | Default | Notes |
 | :--- | :--- | :--- |
 | `SYDA_REGISTRATION_MODE` | `open` | `open`: anyone who can reach Studio can sign up. `invite`: sign-up needs an invite code (see below). `closed`: no new accounts. Any other value is treated as `closed`. |
+| `SYDA_SIGN_IN_METHODS` | `password` | How people sign in, comma-separated. `password`: email and password. `email_code`: a one-time code sent by email (see below). With `email_code` listed, new accounts are only created through a code; `password` alongside it only lets existing accounts keep using their password. |
+| `SYDA_SIGN_IN_CODES_PER_HOUR` | `200` | Sign-in code emails the whole server may send in an hour. |
 | `SYDA_ALLOW_PRIVATE_NETWORKS` | `true` | Whether database connections and OpenAI-compatible model endpoints that users enter may reach loopback and private addresses (RFC 1918, IPv6 ULA, `100.64.0.0/10`). Keep `true` to reach databases and models on your own network; set `false` when people you don't fully trust share the server. Link-local, cloud metadata, multicast and reserved addresses are always refused, whatever this is set to. |
 | `SYDA_MAX_ACTIVE_JOBS_PER_USER` | `2` | Queued or running generation jobs per account. |
 | `SYDA_MAX_JOBS_PER_DAY` | `100` | Generation jobs per account in any 24 hours. |
@@ -153,6 +155,28 @@ Studio shows the reason. A host refused by the address check gets HTTP 400:
 "This address isn't allowed on this server." Hosts are checked when saved and
 again on every use; database connections go to the exact address that was
 checked.
+
+**Sign in with an email code.** With `SYDA_SIGN_IN_METHODS=email_code`, the
+sign-in page asks only for an email address and sends a 6-digit code to it.
+The code works once, for 10 minutes, with 5 tries; only the newest code for an
+address works, an address gets at most one code every 30 seconds and 5 an hour,
+and the page answers the same way whether or not the address has an account.
+There is no separate sign-up: the first code for a new address asks for a name
+(and an invite code in invite mode) and creates the account. Existing password
+accounts sign in with a code sent to the same address. Codes go out over SMTP:
+
+| Variable | Default | Notes |
+| :--- | :--- | :--- |
+| `SYDA_EMAIL_FROM` | — | Sender, e.g. `Syda Studio <no-reply@example.com>`. Use an address your mail provider lets you send from, with SPF/DKIM set up for its domain. |
+| `SYDA_SMTP_HOST` | — | Your provider's SMTP server. |
+| `SYDA_SMTP_PORT` | `587` (`465` for `tls`) | |
+| `SYDA_SMTP_SECURITY` | `starttls` | `starttls`, `tls` (implicit TLS) or `none`. |
+| `SYDA_SMTP_USERNAME`, `SYDA_SMTP_PASSWORD` | — | SMTP credentials, if your server needs them. |
+| `SYDA_PUBLIC_URL` | — | Named in the email, so people can tell where the code is for. |
+
+Until `SYDA_SMTP_HOST` and `SYDA_EMAIL_FROM` are set, the page says email
+isn't set up and no codes are sent. For local development only,
+`SYDA_EMAIL_BACKEND=console` writes the emails to the backend log instead.
 
 **Invite codes.** With `SYDA_REGISTRATION_MODE=invite`, the sign-up page asks
 for a code. Manage codes from the backend container:

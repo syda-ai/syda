@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { AiMagicIcon, ArrowLeft01Icon } from "@hugeicons/core-free-icons";
@@ -10,31 +10,244 @@ import { Input } from "~/components/ui/input";
 import { Spinner } from "~/components/ui/spinner";
 import { ThemeToggle } from "~/components/ui/theme-toggle";
 import { authErrorMessage } from "~/lib/auth-errors";
+import { DEFAULT_POLICY, type SignInPolicy } from "~/lib/sign-in-policy";
 
 async function responseError(response: Response, fallback: string, action: "login" | "register" = "login") {
   const result = await response.json().catch(() => ({}));
   return authErrorMessage(response.status, result.detail, fallback, action);
 }
 
-export type RegistrationMode = "open" | "invite" | "closed";
+const RESEND_SECONDS = 30;
 
-export function AuthPage({ mode, registrationMode = "open" }: { mode: "login" | "register"; registrationMode?: RegistrationMode }) {
-  const isRegister = mode === "register";
-  const needsInvite = isRegister && registrationMode === "invite";
-  const signUpClosed = isRegister && registrationMode === "closed";
+function useDestination() {
   const location = useLocation();
-  const navigate = useNavigate();
-  const [error, setError] = useState<string>();
-  const [submitting, setSubmitting] = useState(false);
-  // The server renders this form before the page's scripts load. The inputs are
-  // uncontrolled so text typed in that window survives hydration, and submit
-  // stays disabled until the handler below can take over.
-  const [hydrated, setHydrated] = useState(false);
-  useEffect(() => setHydrated(true), []);
-
   const search = new URLSearchParams(location.search);
   const nextPath = search.get("next");
-  const destination = nextPath?.startsWith("/") && !nextPath.startsWith("//") ? nextPath : "/app";
+  return { search, destination: nextPath?.startsWith("/") && !nextPath.startsWith("//") ? nextPath : "/app" };
+}
+
+// The server renders the first form before the page's scripts load. Its inputs
+// are uncontrolled so text typed in that window survives hydration, and submit
+// stays disabled until the handlers can take over.
+function useHydrated() {
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => setHydrated(true), []);
+  return hydrated;
+}
+
+function ErrorAlert({ error }: { error?: string }) {
+  return error ? <Alert className="mb-5" variant="destructive"><AlertTitle>Could not continue</AlertTitle><AlertDescription>{error}</AlertDescription></Alert> : null;
+}
+
+function Heading({ eyebrow, title, children }: { eyebrow: string; title: string; children: ReactNode }) {
+  return <div className="mb-7 flex flex-col gap-2">
+    <p className="text-xs font-medium uppercase tracking-[0.16em] text-primary">{eyebrow}</p>
+    <h2 className="text-3xl font-semibold tracking-[-0.04em]">{title}</h2>
+    <p className="text-sm leading-6 text-muted-foreground">{children}</p>
+  </div>;
+}
+
+type CodeStep = "email" | "code" | "details";
+
+function EmailCodeForm({ mode, policy, onUsePassword }: { mode: "login" | "register"; policy: SignInPolicy; onUsePassword?: () => void }) {
+  const navigate = useNavigate();
+  const hydrated = useHydrated();
+  const { search, destination } = useDestination();
+  const [step, setStep] = useState<CodeStep>("email");
+  const [email, setEmail] = useState("");
+  const [code, setCode] = useState("");
+  const [needsInvite, setNeedsInvite] = useState(policy.registrationMode === "invite");
+  const [error, setError] = useState<string>();
+  const [notice, setNotice] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [resendIn, setResendIn] = useState(0);
+  const codeInput = useRef<HTMLInputElement>(null);
+  const lastTried = useRef("");
+
+  useEffect(() => {
+    if (resendIn <= 0) return;
+    const timer = setTimeout(() => setResendIn((seconds) => seconds - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [resendIn]);
+  useEffect(() => { if (step === "code") codeInput.current?.focus(); }, [step]);
+
+  async function sendCode(address: string) {
+    setBusy(true);
+    setError(undefined);
+    setNotice(undefined);
+    try {
+      const response = await fetch("/api/auth/email-code/request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: address }),
+      });
+      const tooSoon = response.status === 429 && (await response.clone().json().catch(() => ({}))).detail === "EMAIL_CODE_TOO_SOON";
+      if (!response.ok && !tooSoon) throw new Error(await responseError(response, "Could not send a code. Try again."));
+      setEmail(address);
+      setCode("");
+      lastTried.current = "";
+      setStep("code");
+      setResendIn(tooSoon ? Number(response.headers.get("Retry-After") ?? RESEND_SECONDS) : RESEND_SECONDS);
+      setNotice(tooSoon ? "A code was sent a moment ago. Use that one, or wait to send a new one." : undefined);
+    } catch (sendError) {
+      setError(sendError instanceof Error ? sendError.message : "Could not send a code. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function verify(value: string, details?: { display_name: string; invite_code?: string }) {
+    setBusy(true);
+    setError(undefined);
+    setNotice(undefined);
+    try {
+      const response = await fetch("/api/auth/email-code/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, code: value, ...details }),
+      });
+      if (response.status === 409) {
+        const body = await response.json().catch(() => ({}));
+        setNeedsInvite(Boolean(body.detail?.invite));
+        setStep("details");
+        return;
+      }
+      if (!response.ok) throw new Error(await responseError(response, "Could not sign you in.", details ? "register" : "login"));
+      navigate(destination, { replace: true });
+    } catch (verifyError) {
+      setError(verifyError instanceof Error ? verifyError.message : "Could not sign you in.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function onCodeChange(value: string) {
+    const digits = value.replace(/\D/g, "").slice(0, 6);
+    setCode(digits);
+    // A pasted or autofilled code goes straight in; each code is tried once automatically.
+    if (digits.length === 6 && !busy && lastTried.current !== digits) {
+      lastTried.current = digits;
+      void verify(digits);
+    }
+  }
+
+  const closed = policy.registrationMode === "closed";
+  const isRegister = mode === "register";
+
+  if (step === "email") {
+    return <div key="email">
+      <Heading eyebrow={isRegister ? "Get started" : "Welcome"} title={isRegister ? "Create your account" : "Log in to Syda"}>
+        {closed && isRegister
+          ? "This server isn't taking new accounts. If you already have one, enter its email to get a sign-in code."
+          : "Enter your email and we'll send you a 6-digit code. No password needed."}
+      </Heading>
+      {!policy.emailReady && <Alert className="mb-5"><AlertTitle>Email isn't set up</AlertTitle><AlertDescription>This server can't send sign-in codes yet. Ask its administrator to set up email.</AlertDescription></Alert>}
+      <ErrorAlert error={error} />
+      <form className="flex flex-col gap-5" method="post" onSubmit={(event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        const value = String(new FormData(event.currentTarget).get("email") ?? "").trim().toLowerCase();
+        if (value) void sendCode(value);
+      }}>
+        <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor="email">Email</FieldLabel>
+            <Input autoComplete="email" defaultValue={email || undefined} id="email" name="email" placeholder="you@example.com" required type="email" />
+          </Field>
+        </FieldGroup>
+        <Button className="w-full" disabled={busy || !hydrated} size="lg" type="submit">
+          {busy ? <><Spinner data-icon="inline-start" /> Sending code…</> : "Email me a code"}
+        </Button>
+      </form>
+      {onUsePassword && <Button className="mt-3 w-full" onClick={onUsePassword} type="button" variant="ghost">Use a password instead</Button>}
+      <p className="mt-6 text-center text-sm text-muted-foreground">
+        {closed ? "Only existing accounts can sign in here." : "New here? The same code sets up your account."}
+        {isRegister && <> <Link className="font-medium text-primary underline-offset-4 hover:underline" to={`/login${search.toString() ? `?${search}` : ""}`}>Log in</Link></>}
+      </p>
+    </div>;
+  }
+
+  if (step === "details") {
+    return <div key="details">
+      <Heading eyebrow="One more step" title="Set up your account">
+        {needsInvite ? "This server is invite-only. Add your name and the invite code you were given." : "Add the name to show in your workspace."}
+      </Heading>
+      <ErrorAlert error={error} />
+      <form className="flex flex-col gap-5" onSubmit={(event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        const name = String(form.get("name") ?? "").trim();
+        const invite = String(form.get("invite_code") ?? "").trim();
+        void verify(code, { display_name: name, ...(needsInvite ? { invite_code: invite } : {}) });
+      }}>
+        <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor="display-name">Name</FieldLabel>
+            <Input autoComplete="name" autoFocus id="display-name" maxLength={120} name="name" placeholder="Your name" required />
+          </Field>
+          {needsInvite && <Field>
+            <FieldLabel htmlFor="invite-code">Invite code</FieldLabel>
+            <Input autoCapitalize="off" autoComplete="off" defaultValue={search.get("invite") ?? undefined} id="invite-code" maxLength={200} name="invite_code" placeholder="Paste your invite code" required spellCheck={false} />
+          </Field>}
+        </FieldGroup>
+        <Button className="w-full" disabled={busy} size="lg" type="submit">
+          {busy ? <><Spinner data-icon="inline-start" /> Creating account…</> : "Create account"}
+        </Button>
+      </form>
+      <p className="mt-6 text-center text-sm text-muted-foreground">Signing up as <span className="font-medium text-foreground">{email}</span></p>
+    </div>;
+  }
+
+  return <div key="code">
+    <Heading eyebrow="Check your email" title="Enter your code">
+      {"We sent a 6-digit code to "}<span className="font-medium text-foreground">{email}</span>{". It works for 10 minutes. If it isn't there, check spam."}
+    </Heading>
+    {notice && <Alert className="mb-5"><AlertDescription>{notice}</AlertDescription></Alert>}
+    <ErrorAlert error={error} />
+    <form className="flex flex-col gap-5" onSubmit={(event: FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      if (code.length === 6) { lastTried.current = code; void verify(code); }
+    }}>
+      <FieldGroup>
+        <Field>
+          <FieldLabel htmlFor="code">Code</FieldLabel>
+          <Input
+            autoComplete="one-time-code"
+            className="h-12 text-center font-mono text-2xl tracking-[0.5em]"
+            id="code"
+            inputMode="numeric"
+            maxLength={7}
+            name="code"
+            onChange={(event) => onCodeChange(event.target.value)}
+            pattern="[0-9 ]*"
+            placeholder="••••••"
+            ref={codeInput}
+            value={code}
+          />
+          <FieldDescription>Only the newest code works.</FieldDescription>
+        </Field>
+      </FieldGroup>
+      <Button className="w-full" disabled={busy || code.length !== 6} size="lg" type="submit">
+        {busy ? <><Spinner data-icon="inline-start" /> Checking…</> : "Continue"}
+      </Button>
+    </form>
+    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm">
+      <Button className="px-0" onClick={() => { setStep("email"); setError(undefined); setNotice(undefined); }} type="button" variant="link">Use a different email</Button>
+      <Button className="px-0" disabled={busy || resendIn > 0} onClick={() => void sendCode(email)} type="button" variant="link">
+        {resendIn > 0 ? `Send a new code in ${resendIn}s` : "Send a new code"}
+      </Button>
+    </div>
+  </div>;
+}
+
+function PasswordForm({ mode, policy, onUseEmailCode }: { mode: "login" | "register"; policy: SignInPolicy; onUseEmailCode?: () => void }) {
+  const isRegister = mode === "register";
+  const needsInvite = isRegister && policy.registrationMode === "invite";
+  const signUpClosed = isRegister && policy.registrationMode === "closed";
+  const navigate = useNavigate();
+  const hydrated = useHydrated();
+  const { search, destination } = useDestination();
+  const [error, setError] = useState<string>();
+  const [submitting, setSubmitting] = useState(false);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -69,6 +282,51 @@ export function AuthPage({ mode, registrationMode = "open" }: { mode: "login" | 
     }
   }
 
+  return <>
+    <Heading eyebrow={isRegister ? "Get started" : "Welcome back"} title={signUpClosed ? "Sign-up is closed" : isRegister ? "Create your account" : "Log in to Syda"}>
+      {signUpClosed ? "This server isn't accepting new accounts. Ask its administrator for one." : needsInvite ? "Sign-up is by invitation. Enter the invite code you were given." : isRegister ? "Set up your workspace and start shaping a scenario." : "Continue to your scenarios, runs, and data settings."}
+    </Heading>
+
+    <ErrorAlert error={error} />
+
+    {signUpClosed ? <Link className={buttonVariants({ size: "lg", className: "w-full" })} to="/login">Log in</Link> : <form className="flex flex-col gap-5" method="post" onSubmit={submit}>
+      <FieldGroup>
+        {needsInvite && <Field>
+          <FieldLabel htmlFor="invite-code">Invite code</FieldLabel>
+          <Input autoCapitalize="off" autoComplete="off" defaultValue={search.get("invite") ?? undefined} id="invite-code" maxLength={200} name="invite_code" placeholder="Paste your invite code" required spellCheck={false} />
+        </Field>}
+        {isRegister && <Field>
+          <FieldLabel htmlFor="display-name">Name</FieldLabel>
+          <Input autoComplete="name" id="display-name" maxLength={120} name="name" placeholder="Your name" required />
+        </Field>}
+        <Field>
+          <FieldLabel htmlFor="email">Email</FieldLabel>
+          <Input autoComplete="email" id="email" name="email" placeholder="you@example.com" required type="email" />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="password">Password</FieldLabel>
+          <Input autoComplete={isRegister ? "new-password" : "current-password"} id="password" minLength={10} name="password" placeholder="At least 10 characters" required type="password" />
+          {isRegister && <FieldDescription>Use 10 or more characters.</FieldDescription>}
+        </Field>
+      </FieldGroup>
+      <Button className="w-full" disabled={submitting || !hydrated} size="lg" type="submit">
+        {submitting ? <><Spinner data-icon="inline-start" /> {isRegister ? "Creating account…" : "Logging in…"}</> : isRegister ? "Create account" : "Log in"}
+      </Button>
+    </form>}
+
+    {onUseEmailCode && <Button className="mt-3 w-full" onClick={onUseEmailCode} type="button" variant="ghost">Email me a code instead</Button>}
+
+    {!signUpClosed && !onUseEmailCode && <p className="mt-6 text-center text-sm text-muted-foreground">{isRegister ? "Already have an account?" : "New to Syda?"} <Link className="font-medium text-primary underline-offset-4 hover:underline" to={isRegister ? "/login" : "/register"}>{isRegister ? "Log in" : "Create an account"}</Link></p>}
+  </>;
+}
+
+export function AuthPage({ mode, policy = DEFAULT_POLICY }: { mode: "login" | "register"; policy?: SignInPolicy }) {
+  const emailCode = policy.methods.includes("email_code");
+  const password = policy.methods.includes("password");
+  // With email codes on, accounts are made through a code, so the register
+  // page shows the same form; a password is only for existing accounts.
+  const [method, setMethod] = useState<"email_code" | "password">(emailCode ? "email_code" : "password");
+
   return <main className="grid min-h-svh bg-background lg:grid-cols-[1fr_0.9fr]">
     <section className="relative hidden overflow-hidden bg-primary p-10 text-primary-foreground lg:flex lg:flex-col lg:justify-between xl:p-14">
       <div className="absolute -right-40 -bottom-40 size-[34rem] rounded-full border border-primary-foreground/10" />
@@ -95,40 +353,9 @@ export function AuthPage({ mode, registrationMode = "open" }: { mode: "login" | 
       </div>
 
       <div className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center py-12">
-        <div className="mb-7 flex flex-col gap-2">
-          <p className="text-xs font-medium uppercase tracking-[0.16em] text-primary">{isRegister ? "Get started" : "Welcome back"}</p>
-          <h2 className="text-3xl font-semibold tracking-[-0.04em]">{signUpClosed ? "Sign-up is closed" : isRegister ? "Create your account" : "Log in to Syda"}</h2>
-          <p className="text-sm leading-6 text-muted-foreground">{signUpClosed ? "This server isn't accepting new accounts. Ask its administrator for one." : needsInvite ? "Sign-up is by invitation. Enter the invite code you were given." : isRegister ? "Set up your workspace and start shaping a scenario." : "Continue to your scenarios, runs, and data settings."}</p>
-        </div>
-
-        {error && <Alert className="mb-5" variant="destructive"><AlertTitle>Could not continue</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
-
-        {signUpClosed ? <Link className={buttonVariants({ size: "lg", className: "w-full" })} to="/login">Log in</Link> : <form className="flex flex-col gap-5" method="post" onSubmit={submit}>
-          <FieldGroup>
-            {needsInvite && <Field>
-              <FieldLabel htmlFor="invite-code">Invite code</FieldLabel>
-              <Input autoCapitalize="off" autoComplete="off" defaultValue={search.get("invite") ?? undefined} id="invite-code" maxLength={200} name="invite_code" placeholder="Paste your invite code" required spellCheck={false} />
-            </Field>}
-            {isRegister && <Field>
-              <FieldLabel htmlFor="display-name">Name</FieldLabel>
-              <Input autoComplete="name" id="display-name" maxLength={120} name="name" placeholder="Your name" required />
-            </Field>}
-            <Field>
-              <FieldLabel htmlFor="email">Email</FieldLabel>
-              <Input autoComplete="email" id="email" name="email" placeholder="you@example.com" required type="email" />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="password">Password</FieldLabel>
-              <Input autoComplete={isRegister ? "new-password" : "current-password"} id="password" minLength={10} name="password" placeholder="At least 10 characters" required type="password" />
-              {isRegister && <FieldDescription>Use 10 or more characters.</FieldDescription>}
-            </Field>
-          </FieldGroup>
-          <Button className="w-full" disabled={submitting || !hydrated} size="lg" type="submit">
-            {submitting ? <><Spinner data-icon="inline-start" /> {isRegister ? "Creating account…" : "Logging in…"}</> : isRegister ? "Create account" : "Log in"}
-          </Button>
-        </form>}
-
-        {!signUpClosed && <p className="mt-6 text-center text-sm text-muted-foreground">{isRegister ? "Already have an account?" : "New to Syda?"} <Link className="font-medium text-primary underline-offset-4 hover:underline" to={isRegister ? "/login" : "/register"}>{isRegister ? "Log in" : "Create an account"}</Link></p>}
+        {method === "email_code"
+          ? <EmailCodeForm mode={mode} onUsePassword={password ? () => setMethod("password") : undefined} policy={policy} />
+          : <PasswordForm mode={emailCode ? "login" : mode} onUseEmailCode={emailCode ? () => setMethod("email_code") : undefined} policy={policy} />}
       </div>
 
       <p className="text-center text-xs text-muted-foreground">By continuing, you agree to use generated data responsibly.</p>
