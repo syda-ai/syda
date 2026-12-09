@@ -20,6 +20,9 @@ dependencies = [
     "pymssql>=2.3",
     "sqlglot>=25",
     "alembic>=1.13",
+    "pypdf>=6.0,<=7.1.1",  # newest release at least two weeks old when added
+    "pypdfium2>=4.30",
+    "python-multipart>=0.0.9",
 ]
 
 [project.optional-dependencies]

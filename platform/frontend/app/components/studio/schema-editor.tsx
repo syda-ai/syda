@@ -18,7 +18,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "~
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/components/ui/tabs";
 import { Textarea } from "~/components/ui/textarea";
 import type { ScenarioConfiguration, SchemaTable } from "~/lib/studio-types";
-import { DocumentBuilderDialog, FORMAT_LABELS, documentSettings, useDocumentTypes, type DocumentSettings } from "~/components/studio/document-builder";
+import { DocumentBuilderDialog, FORMAT_LABELS, UPLOADED_LABELS, documentSettings, useDocumentTypes, type DocumentSettings } from "~/components/studio/document-builder";
 
 const fieldTypes = ["text", "integer", "float", "boolean", "date", "datetime", "email", "foreign_key"];
 
@@ -49,16 +49,22 @@ function starterTemplate(tableName: string, fieldNames: string[]): string {
 }
 
 /** The template rendered by the backend with sample values, in syda's sandboxed Jinja. */
-function useTemplatePreview(tableName: string, table: SchemaTable) {
+function useTemplatePreview(tableName: string, table: SchemaTable, schemas: Record<string, SchemaTable>, enabled = true) {
   const [preview, setPreview] = useState<{ html?: string; problem?: string }>({});
+  // Only a document that lists another table's rows needs the other tables.
+  const lineTables = JSON.stringify(Object.values((table.__line_items__ ?? {}) as Record<string, { table?: string }>)
+    .map((spec) => spec.table && schemas[spec.table]));
   useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
+        const lines = Object.values((table.__line_items__ ?? {}) as Record<string, { table?: string }>);
+        const related = Object.fromEntries(lines.flatMap((spec) => (spec.table && schemas[spec.table] ? [[spec.table, schemas[spec.table]]] : [])));
         const response = await fetch("/api/document-templates/preview", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ table: tableName, schema: table }),
+          body: JSON.stringify({ table: tableName, schema: table, schemas: related }),
           signal: controller.signal,
         });
         const body = await response.json().catch(() => undefined) as { html?: string; detail?: unknown } | undefined;
@@ -69,23 +75,36 @@ function useTemplatePreview(tableName: string, table: SchemaTable) {
       }
     }, 400);
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [tableName, table]);
+  }, [tableName, table, lineTables, enabled]);
   return preview;
 }
 
-function DocumentTemplatePanel({ tableName, table, onChange, onEdit }: { tableName: string; table: SchemaTable; onChange: (table: SchemaTable) => void; onEdit?: () => void }) {
+function DocumentTemplatePanel({ tableName, table, schemas, onChange, onEdit }: { tableName: string; table: SchemaTable; schemas: Record<string, SchemaTable>; onChange: (table: SchemaTable) => void; onEdit?: () => void }) {
   const source = typeof table.__template_source__ === "string" ? table.__template_source__ : "";
-  const preview = useTemplatePreview(tableName, table);
+  const form = table.__form__ as { fields?: Record<string, unknown> } | undefined;
+  const preview = useTemplatePreview(tableName, table, schemas, !form);
   const types = useDocumentTypes();
-  const typeLabel = types.data?.find((item) => item.key === table.__document_type__)?.label;
+  const documentType = typeof table.__document_type__ === "string" ? table.__document_type__ : "";
+  const typeLabel = UPLOADED_LABELS[documentType] ?? types.data?.find((item) => item.key === documentType)?.label;
   const removeTemplate = () => {
     const next = { ...table };
-    delete next.__template__;
-    delete next.__template_source__;
-    delete next.__output_file_type__;
-    delete next.__document_type__;
+    for (const key of ["__template__", "__template_source__", "__output_file_type__", "__document_type__", "__form__", "__line_items__"]) delete next[key];
     onChange(next);
   };
+  if (form) {
+    return (
+      <section aria-label={`Document template for ${tableName}`} className="flex flex-col gap-3 rounded-2xl border p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="flex items-center gap-2 text-sm font-medium">Document template<Badge variant="secondary">{typeLabel}</Badge></h3>
+          <Button onClick={removeTemplate} size="sm" type="button" variant="ghost">Remove template</Button>
+        </div>
+        <FieldDescription>
+          Each generated {tableName} row fills a copy of your uploaded PDF form ({Object.keys(form.fields ?? {}).length} form fields) and
+          saves it as a flattened PDF. Fields linked through a foreign key show the parent row&apos;s values. To change the layout, upload the form again.
+        </FieldDescription>
+      </section>
+    );
+  }
   return (
     <section aria-label={`Document template for ${tableName}`} className="flex flex-col gap-3 rounded-2xl border p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -297,6 +316,7 @@ export function SchemaEditor({
             {Boolean(table.__template__) && (
               <DocumentTemplatePanel
                 onChange={(next) => updateTable(tableName, next)}
+                schemas={schemas}
                 onEdit={documentSettings(tableName, table) && (() => openBuilder(documentSettings(tableName, table)))}
                 table={table}
                 tableName={tableName}
