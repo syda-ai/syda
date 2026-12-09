@@ -7,6 +7,7 @@ from .models.scenario import ScenarioConfiguration
 from .net_guard import HostUnresolvable, vet_url
 from .provider_settings import provider_key
 from .services.generation import run_generation
+from .template_import import load_form
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,7 @@ def execute_job(job_id, claimed=None):
             output_dir=DATA_DIR / job_id / "attempts" / token,
             update_job=lambda _, values: update_attempt(job_id, token, values),
             reference_data=reference_data,
+            form_loader=lambda digest: load_form(user_id, digest),
         )
     except LostLease:
         logger.info("Generation attempt no longer owns job %s", job_id)

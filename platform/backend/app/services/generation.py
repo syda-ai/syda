@@ -7,7 +7,7 @@ from pathlib import Path
 from datetime import datetime, timedelta
 from decimal import Decimal, localcontext, ROUND_CEILING, ROUND_FLOOR
 from math import inf, isfinite, nextafter
-from typing import Dict, Any, Optional, Literal
+from typing import Callable, Dict, Any, List, Optional, Literal
 import pandas as pd
 from syda.schemas import validate_schema, ModelConfig
 from syda.generate import SyntheticDataGenerator
@@ -710,18 +710,50 @@ def _fill_document_copies(dfs: Dict[str, pd.DataFrame], schemas: Dict[str, Any])
         dfs[table] = frame[[*(c for c in declared if c in frame), *(c for c in frame if c not in declared)]]
 
 
-def _render_documents(dfs: Dict[str, pd.DataFrame], schemas: Dict[str, Any], job_dir: Path) -> None:
+def _line_items(
+    dfs: Dict[str, pd.DataFrame], schema: Dict[str, Any], anchor: Optional[str],
+) -> Dict[str, Callable[[Dict[str, Any]], List[Dict[str, Any]]]]:
+    """For each repeating section, a lookup from a document row to its rows, e.g. a receipt's items.
+
+    A section lists the rows of a child table whose foreign key points at the
+    row the document is attached to.
+    """
+    lookups: Dict[str, Callable[[Dict[str, Any]], List[Dict[str, Any]]]] = {}
+    for variable, spec in (schema.get("__line_items__") or {}).items():
+        child = dfs.get(spec.get("table")) if isinstance(spec, dict) else None
+        key = spec.get("key") if isinstance(spec, dict) else None
+        if child is None or anchor is None or key not in child:
+            lookups[variable] = lambda row: []
+            continue
+        groups: Dict[Any, List[Dict[str, Any]]] = {}
+        for record in child.to_dict(orient="records"):
+            clean = {name: None if _is_missing(value) else value for name, value in record.items()}
+            groups.setdefault(clean.get(key), []).append(clean)
+        lookups[variable] = lambda row, groups=groups: groups.get(row.get(anchor), [])
+    return lookups
+
+
+def _render_documents(
+    dfs: Dict[str, pd.DataFrame],
+    schemas: Dict[str, Any],
+    job_dir: Path,
+    form_loader: Optional[Callable[[str], bytes]] = None,
+) -> None:
     """Render template tables to <job_dir>/<table>/document_N.<pdf|html> in Syda's sandboxed Jinja.
 
-    A row that cannot be rendered stops the run with a DocumentRenderError
-    that says which document failed and why.
+    Tables made from an uploaded PDF form fill a copy of that form per row
+    instead. A row that cannot be rendered stops the run with a
+    DocumentRenderError that says which document failed and why.
     """
+    from ..template_import import TemplateImportError, fill_form
+
     templates = {
         name: schema for name, schema in schemas.items()
         if schema.get("__template__") and name in dfs and not dfs[name].empty
     }
     if not templates:
         return
+    links = document_links(schemas)
     processor = TemplateProcessor(url_fetcher=_no_external_resources)
     with tempfile.TemporaryDirectory() as source_dir:
         for index, (name, schema) in enumerate(templates.items()):
@@ -732,8 +764,28 @@ def _render_documents(dfs: Dict[str, pd.DataFrame], schemas: Dict[str, Any], job
             output_dir = job_dir / name
             output_dir.mkdir(parents=True, exist_ok=True)
             rows = dfs[name].head(MAX_DOCUMENTS_PER_TEMPLATE)
+            sections = _line_items(dfs, schema, (links.get(name) or {}).get("anchor"))
+            form = schema.get("__form__") if output_type == "pdf" else None
+            blank_form = None
+            if isinstance(form, dict):
+                try:
+                    if form_loader is None:
+                        raise TemplateImportError("Uploaded PDF forms can't be filled here.")
+                    blank_form = form_loader(str(form.get("file", "")))
+                except TemplateImportError as error:
+                    raise DocumentRenderError(f"{name}: {error}") from None
             for number, row in enumerate(rows.to_dict(orient="records"), start=1):
                 data = {key: None if _is_missing(value) else value for key, value in row.items()}
+                if blank_form is not None:
+                    try:
+                        filled = fill_form(blank_form, form, data)
+                    except Exception as error:
+                        raise DocumentRenderError(
+                            f"The {name} form could not be filled for document {number}: {type(error).__name__}"
+                        ) from None
+                    (output_dir / f"document_{number}.pdf").write_bytes(filled)
+                    continue
+                data.update({variable: lookup(data) for variable, lookup in sections.items()})
                 try:
                     content = processor.render_jinja2_template(str(source), data)
                 except ValueError as error:
@@ -766,6 +818,7 @@ def run_generation(
     output_dir: Path,
     update_job,
     reference_data: Optional[Dict[str, list[Dict[str, Any]]]] = None,
+    form_loader: Optional[Callable[[str], bytes]] = None,
 ):
     """
     Generation pipeline using syda.generate.SyntheticDataGenerator
@@ -883,7 +936,7 @@ def run_generation(
     )
     if any(schema.get("__template__") for schema in schemas.values()):
         update_job(job_id, {"progress": 95, "current_stage": "Rendering linked documents"})
-        _render_documents(dfs, schemas, job_dir)
+        _render_documents(dfs, schemas, job_dir, form_loader)
 
     update_job(job_id, {
         "status": "complete",

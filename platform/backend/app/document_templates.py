@@ -957,9 +957,10 @@ def template_problems(table: str, schema: Mapping[str, Any]) -> List[str]:
         return [f"Document table '{table}' needs inline HTML in __template_source__."]
     try:
         parsed = _SANDBOX.parse(source)
-    except jinja2.TemplateSyntaxError as error:
-        return [f"The {table} template has a template syntax error on line {error.lineno}: {error.message}."]
-    fields = set(schema_fields(schema))
+        _SANDBOX.compile(source)  # also catches unknown filters and tests
+    except jinja2.TemplateSyntaxError as error:  # TemplateAssertionError included
+        return [f"The {table} template has a template syntax error on line {error.lineno}: {str(error.message).rstrip(".")}."]
+    fields = set(schema_fields(schema)) | set(schema.get("__line_items__") or {})
     return [
         f"The {table} template uses {{{{ {name} }}}} but the table has no '{name}' field."
         for name in sorted(jinja2.meta.find_undeclared_variables(parsed) - fields)

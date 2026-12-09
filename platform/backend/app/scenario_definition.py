@@ -90,6 +90,20 @@ def scenario_definition(
         problems = template_problems(table, schema)
         if problems:
             raise ValueError(" ".join(problems))
+        form = schema.get("__form__")
+        if form is not None and not (
+            isinstance(form, dict)
+            and re.fullmatch(r"[0-9a-f]{64}", str(form.get("file", "")))
+            and isinstance(form.get("fields"), dict)
+        ):
+            raise ValueError(f"Document table '{table}' has an invalid uploaded form; upload the form again.")
+        sections = schema.get("__line_items__") or {}
+        if not isinstance(sections, dict):
+            raise ValueError(f"Document table '{table}' has invalid repeating rows.")
+        for spec in sections.values():
+            source = spec.get("table") if isinstance(spec, dict) else None
+            if source not in schemas or spec.get("key") not in schemas[source]:
+                raise ValueError(f"Document table '{table}' lists rows from '{source}', which isn't a table with that link.")
     schemas = engine_schemas(schemas, document_links(schemas))
     ordered_tables = [table for table in scenario.workflow if table in schemas]
     ordered_tables.extend(table for table in schemas if table not in ordered_tables)
