@@ -438,3 +438,18 @@ def test_examples_copied_from_the_sample_are_dropped():
     assert result.fields[0].examples == ["Pine Ridge Co"]
     row = template_import._typed_examples(result.fields, {}, 1)
     assert row == {"client": "Pine Ridge Co", "item": "Fuel surcharge"}
+
+
+def test_suggested_values_guide_generation_but_form_choices_are_strict():
+    rebuilt = build_imported_table(
+        _scenario(), parent="Order", title="R", template_html="{% for l in items %}{{ l.unit }}{% endfor %}{{ s }}",
+        fields=[ImportedField(name="s", description="Status", options=["Paid", "Void"])],
+        line_items=ImportedLineItems(new_table_name="Line", fields=[ImportedField(name="unit", description="Unit", options=["LB", "EA"])]),
+    )
+    assert "constraints" not in rebuilt["schema"]["s"] and "one of: Paid, Void" in rebuilt["schema"]["s"]["description"]
+    assert "constraints" not in rebuilt["schemas"]["Line"]["unit"]
+    form = build_imported_table(
+        _scenario(), parent="Order", title="F", form={"file": "0" * 64, "fields": {}},
+        fields=[ImportedField(name="status", description="Status", options=["Open", "Denied"])],
+    )
+    assert form["schema"]["status"]["constraints"] == {"enum": ["Open", "Denied"]}

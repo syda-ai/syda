@@ -597,12 +597,20 @@ def _table_name(title: str, schemas: Mapping[str, Any], requested: Optional[str]
     return _unique_table_name(base, schemas)
 
 
-def _own_definition(item: ImportedField) -> Dict[str, Any]:
+def _own_definition(item: ImportedField, strict: bool = False) -> Dict[str, Any]:
+    """A generated field. Only a PDF form's own choices are a strict list; values the model
+    suggests are guidance in the description, so a guess can't make a run fail validation."""
     type_ = item.type if item.type in FIELD_TYPES else "text"
-    definition: Dict[str, Any] = {"type": type_, "description": item.description.strip()[:400] or humanize(item.name)}
+    description = item.description.strip()[:400] or humanize(item.name)
+    definition: Dict[str, Any] = {"type": type_, "description": description}
     options = [str(option)[:80] for option in (item.options or []) if str(option).strip()][:30]
     if options and type_ not in ("boolean", "date", "datetime"):
-        definition["constraints"] = {"enum": options}
+        if strict:
+            definition["constraints"] = {"enum": options}
+        else:
+            definition["description"] = f"{description.rstrip('.')}. Typically one of: {', '.join(options)}."[:600]
+            if type_ in NUMERIC:
+                definition["constraints"] = {"min": 0}
     elif type_ in NUMERIC:
         definition["constraints"] = {"min": 0}
     return definition
@@ -684,7 +692,7 @@ def build_imported_table(
             schema[field_name] = _copied_definition(schemas[candidate["table"]][candidate["field"]], source)
             links[field_name] = source
         else:
-            schema[field_name] = _own_definition(item)
+            schema[field_name] = _own_definition(item, strict=form is not None)
 
     preview_row = _typed_examples(fields, renames, 0)
     workflow = list(scenario.get("workflow") or [])
