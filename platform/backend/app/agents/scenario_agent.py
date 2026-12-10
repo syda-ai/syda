@@ -172,8 +172,10 @@ class ScenarioAgentReply(BaseModel):
 
 
 def _run_usage_counts(result: Any) -> tuple[int | None, int | None]:
-    usage_method = getattr(result, "usage", None)
-    usage = usage_method() if callable(usage_method) else usage_method
+    usage = getattr(result, "usage", None)
+    # Older pydantic-ai exposed usage() as a method; newer versions make it a property.
+    if callable(usage) and not hasattr(usage, "requests"):
+        usage = usage()
     return getattr(usage, "requests", None), getattr(usage, "tool_calls", None)
 
 
