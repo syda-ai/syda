@@ -130,7 +130,8 @@ export default function Settings() {
   const [settings, setSettings] = useState<WorkspaceSettings>();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string>();
+  // Errors show next to the control that caused them: "page", "add", or "row:<provider>".
+  const [error, setError] = useState<{ message: string; at: string }>();
   const [keyInput, setKeyInput] = useState("");
   const [manualProvider, setManualProvider] = useState("");
   const [connection, setConnection] = useState<Connection>(emptyConnection);
@@ -155,7 +156,7 @@ export default function Settings() {
         return response.json();
       })
       .then(setSettings)
-      .catch((fetchError) => { if (!controller.signal.aborted) setError(fetchError instanceof Error ? fetchError.message : "Settings are unavailable."); })
+      .catch((fetchError) => { if (!controller.signal.aborted) setError({ message: fetchError instanceof Error ? fetchError.message : "Settings are unavailable.", at: "page" }); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, []);
@@ -167,20 +168,28 @@ export default function Settings() {
     return payload;
   }
 
-  async function run(action: () => Promise<void>, fallback: string, busy: (value: boolean) => void = setSaving) {
+  async function run(action: () => Promise<void>, fallback: string, at: string, busy: (value: boolean) => void = setSaving) {
     busy(true);
     setError(undefined);
     try { await action(); } catch (actionError) {
-      setError(actionError instanceof Error ? actionError.message : fallback);
+      setError({ message: actionError instanceof Error ? actionError.message : fallback, at });
     } finally { busy(false); }
   }
+
+  const errorAt = (at: string) => error?.at === at ? <p data-error-note role="alert" className="w-full scroll-mb-6 text-sm text-destructive">{error.message}</p> : null;
+
+  // A new error may land below the fold (the add panel sits at the bottom); bring it into view.
+  useEffect(() => {
+    if (error) document.querySelector("[data-error-note]")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [error]);
 
   function resetAddForm() {
     setKeyInput(""); setManualProvider(""); setConnection(emptyConnection()); setShowAdvanced(false);
     setNeedsProvider(false); setDetected(undefined); setSelectedModel("");
+    setError(undefined);
   }
 
-  const chooseProvider = (provider: string) => run(async () => setSettings(await send("/api/settings", "PUT", { provider })), "Could not save settings.");
+  const chooseProvider = (provider: string) => run(async () => setSettings(await send("/api/settings", "PUT", { provider })), "Could not save settings.", `row:${provider}`);
 
   const urlRequired = manualProvider === "azureopenai" || manualProvider === "openai_compatible";
   const hasHeaders = connection.headers.some((row) => row.name.trim() && row.value.trim());
@@ -193,13 +202,13 @@ export default function Settings() {
     } else {
       setDetected(body); setSelectedModel(body.recommendedModel ?? ""); setNeedsProvider(false);
     }
-  }, "Could not check this key.", setDetecting);
+  }, "Could not check this key.", "add", setDetecting);
 
   const saveKey = () => run(async () => {
     if (!detected) return;
     setSettings(await send("/api/settings/credentials", "POST", { key: keyInput.trim(), provider: detected.provider, model: selectedModel.trim(), ...connectionPayload(connection, detected.provider, true) }));
     resetAddForm(); setAddingKey(false);
-  }, "Could not save this key.");
+  }, "Could not save this key.", "add");
 
   const showModels = (provider: string) => run(async () => {
     const body = await send(`/api/settings/models/${provider}`, "GET");
@@ -208,13 +217,13 @@ export default function Settings() {
     setEditingModel(provider);
     const currentModel = settings?.providers.find((item) => item.id === provider)?.model ?? "";
     setSelectedModel(currentModel || body.recommendedModel || "");
-  }, "Could not load models.", setDetecting);
+  }, "Could not load models.", `row:${provider}`, setDetecting);
 
   const saveModel = () => run(async () => {
     if (!editingModel) return;
     setSettings(await send(`/api/settings/models/${editingModel}`, "PUT", { model: selectedModel.trim() }));
     setEditingModel(undefined); setAvailableModels({ models: [], listed: true });
-  }, "Could not save model.");
+  }, "Could not save model.", `row:${editingModel}`);
 
   function openConnection(provider: Provider) {
     setEditingModel(undefined);
@@ -231,12 +240,12 @@ export default function Settings() {
       ...(newKey.trim() ? { key: newKey.trim() } : {}),
     }));
     setEditingConnection(undefined);
-  }, "Could not save the connection.");
+  }, "Could not save the connection.", `row:${editingConnection}`);
 
   const removeKey = (provider: string) => run(async () => {
     setSettings(await send(`/api/settings/credentials/${provider}`, "DELETE"));
     setEditingModel(undefined); setEditingConnection(undefined);
-  }, "Could not remove this key.");
+  }, "Could not remove this key.", `row:${provider}`);
 
   const activeProvider = settings?.providers.find((provider) => provider.id === settings.activeProvider);
   const activeDescription = settings?.activeProvider === "offline"
@@ -250,7 +259,7 @@ export default function Settings() {
 
   return <AppShell title="Settings">
     <main className="min-h-0 flex-1 overflow-y-auto px-5 py-6 sm:px-8"><div className="mx-auto max-w-3xl space-y-6">
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {errorAt("page")}
       {loading ? <div className="flex items-center gap-2 py-12 text-sm text-muted-foreground"><Spinner /> Loading settings…</div> : settings && <>
         <Card>
           <CardHeader><CardTitle>Model provider</CardTitle><CardDescription>Used to design scenarios and generate data.</CardDescription></CardHeader>
@@ -276,15 +285,16 @@ export default function Settings() {
                   </div>}
                   {provider && editingModel === provider.id && <div className="flex w-full flex-wrap items-start gap-2 pl-7">
                     <ModelPicker key={`model-${provider.id}`} label={`${provider.name} model`} listed={availableModels.listed} models={availableModels.models} onChange={setSelectedModel} value={selectedModel} />
-                    <Button disabled={saving || !selectedModel.trim()} onClick={() => void saveModel()} size="sm">Save model</Button><Button onClick={() => setEditingModel(undefined)} size="sm" variant="ghost">Cancel</Button>
+                    <Button disabled={saving || !selectedModel.trim()} onClick={() => void saveModel()} size="sm">Save model</Button><Button onClick={() => { setEditingModel(undefined); setError(undefined); }} size="sm" variant="ghost">Cancel</Button>
                   </div>}
                   {provider && editingConnection === provider.id && <div className="w-full space-y-3 rounded-md border bg-muted/20 p-3 sm:ml-7">
                     <ConnectionFields headersOpen={replaceHeaders} onChange={setEditConnection} onReplaceHeaders={() => { setReplaceHeaders(true); setEditConnection({ ...editConnection, headers: [{ name: "", value: "" }] }); }} providerId={provider.id} savedHeaderNames={provider.headerNames} value={editConnection} />
                     <label className="block space-y-1"><span className="text-xs font-medium">New API key (optional)</span>
                       <input aria-label="New API key" autoComplete="off" className={`${inputClass} w-full`} onChange={(event) => setNewKey(event.target.value)} placeholder="Leave empty to keep the saved key" type="password" value={newKey} /></label>
-                    <div className="flex flex-wrap gap-2"><Button disabled={saving} onClick={() => void saveConnection()} size="sm">{saving ? "Checking…" : "Save connection"}</Button><Button onClick={() => setEditingConnection(undefined)} size="sm" variant="ghost">Cancel</Button></div>
+                    <div className="flex flex-wrap gap-2"><Button disabled={saving} onClick={() => void saveConnection()} size="sm">{saving ? "Checking…" : "Save connection"}</Button><Button onClick={() => { setEditingConnection(undefined); setError(undefined); }} size="sm" variant="ghost">Cancel</Button></div>
                     <p className="text-xs text-muted-foreground">Saving checks the connection with the current model first.</p>
                   </div>}
+                  {error?.at === `row:${choice.id}` && <div className="w-full sm:pl-7">{errorAt(`row:${choice.id}`)}</div>}
                 </div>;
               })}
             </div>
@@ -292,21 +302,23 @@ export default function Settings() {
             {addingKey ? <div className="space-y-3 rounded-lg border bg-muted/20 p-3">
               <div className="flex items-center justify-between gap-3"><p className="text-sm font-medium">Connect a model provider</p><Button onClick={() => { setAddingKey(false); resetAddForm(); }} size="sm" variant="ghost">Cancel</Button></div>
               <div className="flex flex-wrap gap-2">
-                <select aria-label="Provider for this key" className={`${inputClass} w-full px-2 sm:w-auto sm:min-w-40`} onChange={(event) => { setManualProvider(event.target.value); setDetected(undefined); setNeedsProvider(false); if (event.target.value === "azureopenai" || event.target.value === "openai_compatible") setShowAdvanced(true); }} value={manualProvider}>
+                <select aria-label="Provider for this key" className={`${inputClass} w-full px-2 sm:w-auto sm:min-w-40`} onChange={(event) => { setManualProvider(event.target.value); setDetected(undefined); setNeedsProvider(false); setError(undefined); if (event.target.value === "azureopenai" || event.target.value === "openai_compatible") setShowAdvanced(true); }} value={manualProvider}>
                   <option value="">Detect from key</option>{settings.providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}
                 </select>
-                <input aria-label="API key" autoComplete="off" className={`${inputClass} w-full sm:w-auto sm:flex-1`} onChange={(event) => { setKeyInput(event.target.value); setDetected(undefined); setNeedsProvider(false); }} placeholder={hasHeaders ? "API key (optional with headers)" : "Paste API key"} type="password" value={keyInput} />
+                <input aria-label="API key" autoComplete="off" className={`${inputClass} w-full sm:w-auto sm:flex-1`} onChange={(event) => { setKeyInput(event.target.value); setDetected(undefined); setNeedsProvider(false); setError(undefined); }} placeholder={hasHeaders ? "API key (optional with headers)" : "Paste API key"} type="password" value={keyInput} />
               </div>
               {needsProvider && <p className="text-xs text-muted-foreground">Choose the provider for this key so Syda can verify it with the right service.</p>}
               <Button aria-expanded={showAdvanced} className="h-auto whitespace-normal py-1.5 text-left" onClick={() => setShowAdvanced(!showAdvanced)} size="sm" type="button" variant="ghost">{showAdvanced ? "Hide" : "Show"} advanced: gateway URL, headers, Azure</Button>
               {showAdvanced && <div className="rounded-md border bg-background p-3"><ConnectionFields headersOpen onChange={(next) => { setConnection(next); setDetected(undefined); }} providerId={manualProvider || detected?.provider || "openai"} value={connection} /></div>}
               <Button disabled={!canCheck || detecting || saving} onClick={() => void detectKey()} variant="outline">{detecting ? "Checking…" : manualProvider ? "Verify connection" : "Detect provider"}</Button>
+              {!detected && errorAt("add")}
               {detected && <div className="space-y-3 rounded-md border border-primary bg-primary/5 p-3">
                 <div><p className="text-sm font-medium">{detected.providerName} connected</p><p className="text-xs text-muted-foreground">{detected.listed ? `Key verified · ${detected.models.length} available text models` : "Reached the service · it doesn't list models, so enter the model or deployment name"}</p></div>
                 <div className="flex flex-wrap items-start gap-2">
                   <ModelPicker key={`new-${detected.provider}-${detected.listed}`} label="Model for new key" listed={detected.listed} models={detected.models} onChange={setSelectedModel} value={selectedModel} />
                   <Button disabled={saving || !selectedModel.trim()} onClick={() => void saveKey()}>{saving ? "Saving…" : "Save key and use model"}</Button>
                 </div>
+                {errorAt("add")}
               </div>}
               <p className="text-xs text-muted-foreground">Your API key is encrypted by the backend and never displayed again. Known key formats identify OpenAI, Anthropic, Gemini, or xAI. A company AI gateway works with the provider whose API format it speaks; enter its URL and any headers it needs. Studio servers can only reach gateways on addresses they are allowed to use.</p>
             </div> : <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-muted-foreground">Running jobs keep their provider. Generation falls back to local synthesis if a model call fails.</p><Button onClick={() => { resetAddForm(); setAddingKey(true); }} size="sm" variant="outline">Add an API key</Button></div>}
