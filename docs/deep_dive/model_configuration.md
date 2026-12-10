@@ -310,12 +310,15 @@ config = ModelConfig(
 |-----------|-------------|---------------------|
 | `timeout` | Request timeout in seconds | All providers |
 | `max_retries` | Maximum retry attempts | All providers |
-| `base_url` | Custom API endpoint (for gateways and proxies) | OpenAI, Anthropic |
+| `base_url` | Custom API endpoint (for gateways and proxies), in that provider's API format | OpenAI, Anthropic, Gemini, xAI, OpenAI-compatible (required) |
 | `azure_endpoint` | Azure OpenAI endpoint URL | Azure OpenAI (Required) |
 | `api_version` | Azure API version | Azure OpenAI (Required) |
 | `azure_deployment` | Azure deployment name | Azure OpenAI (Optional) |
-| `default_headers` | Custom HTTP headers (for gateway authentication) | OpenAI, Anthropic |
-| `api_key` | Custom API key (for gateway authentication) | All providers |
+| `default_headers` | Custom HTTP headers (gateway authentication or routing) | All providers |
+| `follow_redirects` | Follow HTTP redirects from the endpoint (default `True`); set `False` when the URL comes from someone else | All providers |
+| `api_key` | Custom API key (for gateway authentication). Optional when `default_headers` carry the gateway's own credentials | All providers |
+
+For Anthropic, `base_url` is the root the API paths are added to (for example `https://gateway.example.com`, which receives `/v1/messages`); for OpenAI-format providers it includes `/v1`. Gemini's `timeout` is also given in seconds.
 
 ### AI Gateway Integration
 
