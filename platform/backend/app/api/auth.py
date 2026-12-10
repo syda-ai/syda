@@ -1,5 +1,6 @@
 """FastAPI Users cookie authentication and shared-workspace identity routes."""
 
+import asyncio
 import logging
 import os
 import secrets
@@ -13,10 +14,13 @@ from fastapi_users_db_sqlalchemy import SQLAlchemyUserDatabase
 from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..database import SessionLocal, get_async_db
+from .. import database
+from ..database import get_async_db
 from ..models.entities import JobRecord, ScenarioRecord
 from ..models.user import User
+from ..mailer import email_configured
 from ..registration import consume_invite, registration_mode
+from ..sign_in import email_code_enabled, guard_password_login, guard_password_sign_up, sign_in_methods
 
 logger = logging.getLogger(__name__)
 
@@ -78,21 +82,27 @@ class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
             raise
 
     async def on_after_register(self, user: User, request: Request | None = None) -> None:
-        # If an account is added to an installation that still has pre-auth data,
-        # adopt that legacy shared data for the first account only.
-        from ..provider_settings import adopt_legacy_shared_data
+        # Blocking database work runs in a thread, so other requests (and their
+        # open transactions) keep moving while it waits for the database.
+        await asyncio.to_thread(_adopt_legacy_data_for_first_account, user.id)
 
-        with SessionLocal() as session:
-            account_count = session.query(User.id).count()
-            if account_count == 1:
-                adopt_legacy_shared_data(session, user.id)
-            else:
-                legacy_count = (
-                    session.query(ScenarioRecord).filter(ScenarioRecord.user_id.is_(None)).count()
-                    + session.query(JobRecord).filter(JobRecord.user_id.is_(None)).count()
-                )
-                if legacy_count:
-                    logger.warning("Leaving %s legacy shared records unassigned after another account registered.", legacy_count)
+
+def _adopt_legacy_data_for_first_account(user_id: uuid.UUID) -> None:
+    # If an account is added to an installation that still has pre-auth data,
+    # adopt that legacy shared data for the first account only.
+    from ..provider_settings import adopt_legacy_shared_data
+
+    with database.SessionLocal() as session:
+        account_count = session.query(User.id).count()
+        if account_count == 1:
+            adopt_legacy_shared_data(session, user_id)
+        else:
+            legacy_count = (
+                session.query(ScenarioRecord).filter(ScenarioRecord.user_id.is_(None)).count()
+                + session.query(JobRecord).filter(JobRecord.user_id.is_(None)).count()
+            )
+            if legacy_count:
+                logger.warning("Leaving %s legacy shared records unassigned after another account registered.", legacy_count)
 
 
 async def get_user_manager(user_db=Depends(get_user_db)):
@@ -112,7 +122,7 @@ fastapi_users = FastAPIUsers[User, uuid.UUID](get_user_manager, [auth_backend])
 current_active_user = fastapi_users.current_user(active=True)
 
 router = APIRouter(tags=["Authentication"])
-router.include_router(fastapi_users.get_auth_router(auth_backend), prefix="/auth/cookie")
+router.include_router(fastapi_users.get_auth_router(auth_backend), prefix="/auth/cookie", dependencies=[Depends(guard_password_login)])
 
 
 class UserRead(schemas.BaseUser[uuid.UUID]):
@@ -125,13 +135,16 @@ class UserCreate(schemas.BaseUserCreate):
     invite_code: str | None = Field(default=None, max_length=200, exclude=True)
 
 
-router.include_router(fastapi_users.get_register_router(UserRead, UserCreate), prefix="/auth")
+router.include_router(
+    fastapi_users.get_register_router(UserRead, UserCreate), prefix="/auth", dependencies=[Depends(guard_password_sign_up)]
+)
 
 
 @router.get("/auth/registration")
 def registration_policy():
-    """Public: lets the sign-up page show an invite code field or a closed notice."""
-    return {"mode": registration_mode()}
+    """Public: lets the sign-in pages show the right methods, invite field or closed notice."""
+    methods = sign_in_methods()
+    return {"mode": registration_mode(), "methods": methods, "emailReady": email_code_enabled() and email_configured()}
 
 
 @router.get("/auth/me", response_model=UserRead)

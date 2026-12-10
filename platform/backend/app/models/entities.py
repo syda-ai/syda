@@ -187,3 +187,21 @@ class InviteCode(Base):
     note: Mapped[str] = mapped_column(String(200), nullable=False, default="", server_default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     revoked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+
+
+class EmailSignInCode(Base):
+    """A one-time sign-in code sent by email. Only an HMAC of the code is stored.
+
+    Rows are kept for a day after they are created so the per-address and
+    server-wide send limits can count them, then removed.
+    """
+
+    __tablename__ = "email_sign_in_codes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    email: Mapped[str] = mapped_column(String(320), nullable=False, index=True)
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    used: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

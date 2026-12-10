@@ -9,9 +9,15 @@ const MESSAGES: Record<string, string> = {
   REGISTER_INVITE_REQUIRED: "Sign-up is by invitation. Enter the invite code you were given.",
   REGISTER_INVITE_INVALID: "That invite code isn't valid. It may be mistyped, expired, revoked, or already used.",
   REGISTER_CLOSED: "Sign-up is closed on this server. Ask its administrator for an account.",
+  EMAIL_CODE_INVALID: "That code is wrong or has expired. Use the newest email, or send a new code.",
+  EMAIL_CODE_TOO_SOON: "A code was just sent. Wait a few seconds before asking for another.",
+  EMAIL_CODE_LIMIT: "Too many codes were sent to this address. Wait a while, then try again.",
+  EMAIL_NOT_CONFIGURED: "This server can't send email yet. Ask its administrator to set up email.",
+  SIGN_IN_METHOD_DISABLED: "That way of signing in is turned off on this server.",
 };
 
 export function authErrorMessage(status: number, detail: unknown, fallback: string, action: "login" | "register" = "login"): string {
+  if (typeof detail === "string" && detail.startsWith("EMAIL_CODE_") && MESSAGES[detail]) return MESSAGES[detail];
   if (status === 429) return "Too many attempts. Wait a minute and try again.";
   if (typeof detail === "string") {
     if (MESSAGES[detail]) return MESSAGES[detail];
