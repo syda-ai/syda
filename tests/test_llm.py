@@ -152,21 +152,72 @@ class TestOpenAICompatibleProvider:
             LLMClient(model_config=config)
 
     def test_api_key_defaults_to_none_string(self):
-        """When api_key omitted, 'none' is passed so pydantic-ai doesn't error."""
+        """When api_key is omitted, 'none' is sent so keyless local servers work."""
         config = ModelConfig(
             provider="openai_compatible",
             model_name="llama3",
             extra_kwargs={"base_url": "http://localhost:11434/v1"},
         )
-        # We can verify by checking the model is built without raising
-        with patch(
-            "pydantic_ai.models.openai.OpenAIChatModel", autospec=True
-        ) as mock_chat_model, patch(
-            "pydantic_ai.providers.openai.OpenAIProvider", autospec=True
-        ) as mock_provider:
-            LLMClient(model_config=config)
-            _, provider_kwargs = mock_provider.call_args
-            assert provider_kwargs.get("api_key") == "none"
+        assert LLMClient(model_config=config)._model.client.api_key == "none"
+
+
+GATEWAY = {
+    "api_key": "gateway-key",
+    "base_url": "https://gateway.example.com/v1",
+    "default_headers": {"x-team": "data", "x-route": "claims"},
+    "timeout": 7,
+    "max_retries": 1,
+}
+
+
+class TestConnectionOptions:
+    """Documented extra_kwargs reach the provider's HTTP client."""
+
+    @pytest.mark.parametrize("provider", ["openai", "anthropic", "openai_compatible", "grok"])
+    def test_sdk_clients_use_gateway_settings(self, provider):
+        client = LLMClient(ModelConfig(provider=provider, model_name="m", extra_kwargs=GATEWAY))._model.client
+        assert str(client.base_url) == "https://gateway.example.com/v1/"
+        assert client.api_key == "gateway-key"
+        assert client._custom_headers["x-team"] == "data"
+        assert client._custom_headers["x-route"] == "claims"
+        assert client.timeout == 7
+        assert client.max_retries == 1
+
+    @pytest.mark.parametrize("provider", ["openai", "anthropic"])
+    def test_without_extra_kwargs_the_official_endpoint_is_used(self, provider):
+        client = LLMClient(ModelConfig(provider=provider, model_name="m", extra_kwargs={"api_key": "k"}))._model.client
+        assert "gateway" not in str(client.base_url)
+        assert "x-team" not in client._custom_headers
+
+    def test_redirects_can_be_turned_off(self):
+        client = LLMClient(ModelConfig(provider="openai", model_name="m", extra_kwargs={**GATEWAY, "follow_redirects": False}))._model.client
+        assert client._client.follow_redirects is False
+
+    def test_header_auth_gateway_needs_no_key(self, monkeypatch):
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        options = {"base_url": "https://gateway.example.com/v1", "default_headers": {"x-portkey-api-key": "pk"}}
+        client = LLMClient(ModelConfig(provider="openai", model_name="m", extra_kwargs=options))._model.client
+        assert client._custom_headers["x-portkey-api-key"] == "pk"
+
+    def test_headers_must_be_strings(self):
+        with pytest.raises(ValueError, match="default_headers"):
+            LLMClient(ModelConfig(provider="openai", model_name="m", extra_kwargs={"api_key": "k", "default_headers": {"x": 1}}))
+
+    def test_gemini_uses_gateway_settings(self):
+        model = LLMClient(ModelConfig(provider="gemini", model_name="gemini-2.5-flash", extra_kwargs={**GATEWAY, "follow_redirects": False}))._model
+        options = model.client._api_client._http_options
+        assert options.base_url == "https://gateway.example.com/v1"
+        assert options.headers["x-team"] == "data"
+        assert options.timeout == 7000
+        assert options.retry_options.attempts == 2
+        assert options.async_client_args == {"follow_redirects": False}
+
+    def test_azure_uses_endpoint_deployment_and_headers(self):
+        options = {**GATEWAY, "azure_endpoint": "https://res.openai.azure.com", "api_version": "2024-10-21", "azure_deployment": "claims-gpt"}
+        client = LLMClient(ModelConfig(provider="azureopenai", model_name="claims-gpt", extra_kwargs=options))._model.client
+        assert str(client.base_url) == "https://res.openai.azure.com/openai/deployments/claims-gpt/"
+        assert client._custom_headers["x-team"] == "data"
+        assert client.timeout == 7
 
 
 class TestCreateLLMClient:
