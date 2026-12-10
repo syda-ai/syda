@@ -18,6 +18,7 @@ import os
 import secrets
 from datetime import datetime, timedelta, timezone
 from html import escape
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi_users import exceptions
@@ -75,22 +76,32 @@ class CodeVerify(BaseModel):
     invite_code: str | None = Field(default=None, max_length=200)
 
 
-def _message(code: str) -> tuple[str, str, str]:
+def _message(code: str, email: str) -> tuple[str, str, str]:
     # Requests reach the API through the frontend's proxy, so the request's own
-    # URL is an internal one; only a configured public URL is named.
+    # URL is an internal one; only a configured public URL is named or linked.
     site = os.getenv("SYDA_PUBLIC_URL", "").strip().rstrip("/")
-    where = f"the sign-in page at {site}" if site.startswith(("http://", "https://")) else "the sign-in page"
+    if not site.startswith(("http://", "https://")):
+        site = ""
+    where = f"the sign-in page at {site}" if site else "the sign-in page"
+    # The code rides in the fragment, which browsers never send to a server, so
+    # it stays out of access logs and Referer headers. The page fills the code
+    # in and waits for a click, so mail scanners that open links don't use it up.
+    link = f"{site}/login#{urlencode({'email': email, 'code': code}, quote_via=quote)}" if site else ""
     subject = f"{code} is your Syda sign-in code"
-    text = (
-        f"Your Syda sign-in code is {code}\n\n"
-        f"Enter it on {where} within {CODE_MINUTES} minutes.\n\n"
-        "If you didn't ask to sign in, you can ignore this email. Nobody can sign in without the code."
-    )
+    text = f"Your Syda sign-in code is {code}\n\nEnter it on {where} within {CODE_MINUTES} minutes."
+    if link:
+        text += f"\n\nOr open this link to sign in:\n{link}"
+    text += "\n\nIf you didn't ask to sign in, you can ignore this email. Nobody can sign in without the code."
+    button = (
+        f'<p style="margin:0 0 16px"><a href="{escape(link)}" style="display:inline-block;background:#111;color:#fff;'
+        'text-decoration:none;font-weight:600;padding:12px 20px;border-radius:8px">Sign in to Syda</a></p>'
+    ) if link else ""
     html = (
         '<div style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:420px;margin:0 auto;padding:24px;color:#111">'
         '<p style="margin:0 0 16px">Your Syda sign-in code is</p>'
         f'<p style="font-size:32px;font-weight:700;letter-spacing:8px;margin:0 0 16px;font-family:ui-monospace,Menlo,monospace">{escape(code)}</p>'
-        f'<p style="margin:0 0 16px;color:#444">Enter it on {escape(where)} within {CODE_MINUTES} minutes.</p>'
+        f'<p style="margin:0 0 16px;color:#444">Enter it on {escape(where)} within {CODE_MINUTES} minutes{", or use the button below" if link else ""}.</p>'
+        f"{button}"
         '<p style="margin:0;color:#666;font-size:13px">If you didn\'t ask to sign in, you can ignore this email. Nobody can sign in without the code.</p>'
         "</div>"
     )
@@ -150,7 +161,7 @@ async def request_code(body: CodeRequest, request: Request, background: Backgrou
     ))
     await session.commit()
     if deliver:
-        background.add_task(_deliver, email, *_message(code))
+        background.add_task(_deliver, email, *_message(code, email))
     return {"sent": True, "expiresInMinutes": CODE_MINUTES}
 
 

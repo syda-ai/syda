@@ -163,7 +163,9 @@ address works, an address gets at most one code every 30 seconds and 5 an hour,
 and the page answers the same way whether or not the address has an account.
 There is no separate sign-up: the first code for a new address asks for a name
 (and an invite code in invite mode) and creates the account. Existing password
-accounts sign in with a code sent to the same address. Codes go out over SMTP:
+accounts sign in with a code sent to the same address. If `SYDA_PUBLIC_URL` is
+set, the email also carries a sign-in link that fills the code in for the
+person (it still asks for one click). Codes go out over SMTP:
 
 | Variable | Default | Notes |
 | :--- | :--- | :--- |

@@ -49,6 +49,34 @@ function Heading({ eyebrow, title, children }: { eyebrow: string; title: string;
 
 type CodeStep = "email" | "code" | "details";
 
+// The emailed link may be opened in a new tab, so the invite and the page to
+// return to are kept for a while in this browser. Storage can be unavailable;
+// the link then still signs in, and the invite can be typed.
+const PENDING_KEY = "syda.emailSignIn";
+const PENDING_MS = 30 * 60 * 1000;
+type Pending = { email: string; invite?: string; next?: string; at: number };
+
+function rememberPending(pending: Pending) {
+  try { window.localStorage.setItem(PENDING_KEY, JSON.stringify(pending)); } catch { /* storage unavailable */ }
+}
+
+function recallPending(email: string): Pending | undefined {
+  try {
+    const pending = JSON.parse(window.localStorage.getItem(PENDING_KEY) ?? "null") as Pending | null;
+    return pending && pending.email === email && Date.now() - pending.at < PENDING_MS ? pending : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function forgetPending() {
+  try { window.localStorage.removeItem(PENDING_KEY); } catch { /* storage unavailable */ }
+}
+
+function safePath(path?: string | null) {
+  return path?.startsWith("/") && !path.startsWith("//") ? path : undefined;
+}
+
 function EmailCodeForm({ mode, policy, onUsePassword }: { mode: "login" | "register"; policy: SignInPolicy; onUsePassword?: () => void }) {
   const navigate = useNavigate();
   const hydrated = useHydrated();
@@ -61,15 +89,34 @@ function EmailCodeForm({ mode, policy, onUsePassword }: { mode: "login" | "regis
   const [notice, setNotice] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [resendIn, setResendIn] = useState(0);
+  const [fromLink, setFromLink] = useState(false);
+  const [pending, setPending] = useState<Pending>();
   const codeInput = useRef<HTMLInputElement>(null);
   const lastTried = useRef("");
+
+  // A link from the email carries the address and code after "#". Fill them in
+  // and wait for a click rather than signing in on load: mail scanners open
+  // links too, and would otherwise use the code up.
+  useEffect(() => {
+    const fragment = new URLSearchParams(window.location.hash.slice(1));
+    const linkEmail = (fragment.get("email") ?? "").trim().toLowerCase();
+    const linkCode = (fragment.get("code") ?? "").replace(/\D/g, "");
+    if (!linkEmail.includes("@") || linkCode.length !== 6) return;
+    window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+    setEmail(linkEmail);
+    setCode(linkCode);
+    lastTried.current = linkCode;
+    setPending(recallPending(linkEmail));
+    setFromLink(true);
+    setStep("code");
+  }, []);
 
   useEffect(() => {
     if (resendIn <= 0) return;
     const timer = setTimeout(() => setResendIn((seconds) => seconds - 1), 1000);
     return () => clearTimeout(timer);
   }, [resendIn]);
-  useEffect(() => { if (step === "code") codeInput.current?.focus(); }, [step]);
+  useEffect(() => { if (step === "code" && !fromLink) codeInput.current?.focus(); }, [step, fromLink]);
 
   async function sendCode(address: string) {
     setBusy(true);
@@ -83,8 +130,10 @@ function EmailCodeForm({ mode, policy, onUsePassword }: { mode: "login" | "regis
       });
       const tooSoon = response.status === 429 && (await response.clone().json().catch(() => ({}))).detail === "EMAIL_CODE_TOO_SOON";
       if (!response.ok && !tooSoon) throw new Error(await responseError(response, "Could not send a code. Try again."));
+      rememberPending({ email: address, invite: search.get("invite") ?? undefined, next: safePath(search.get("next")), at: Date.now() });
       setEmail(address);
       setCode("");
+      setFromLink(false);
       lastTried.current = "";
       setStep("code");
       setResendIn(tooSoon ? Number(response.headers.get("Retry-After") ?? RESEND_SECONDS) : RESEND_SECONDS);
@@ -113,7 +162,8 @@ function EmailCodeForm({ mode, policy, onUsePassword }: { mode: "login" | "regis
         return;
       }
       if (!response.ok) throw new Error(await responseError(response, "Could not sign you in.", details ? "register" : "login"));
-      navigate(destination, { replace: true });
+      forgetPending();
+      navigate(safePath(search.get("next")) ?? pending?.next ?? destination, { replace: true });
     } catch (verifyError) {
       setError(verifyError instanceof Error ? verifyError.message : "Could not sign you in.");
     } finally {
@@ -186,7 +236,7 @@ function EmailCodeForm({ mode, policy, onUsePassword }: { mode: "login" | "regis
           </Field>
           {needsInvite && <Field>
             <FieldLabel htmlFor="invite-code">Invite code</FieldLabel>
-            <Input autoCapitalize="off" autoComplete="off" defaultValue={search.get("invite") ?? undefined} id="invite-code" maxLength={200} name="invite_code" placeholder="Paste your invite code" required spellCheck={false} />
+            <Input autoCapitalize="off" autoComplete="off" defaultValue={search.get("invite") ?? pending?.invite ?? undefined} id="invite-code" maxLength={200} name="invite_code" placeholder="Paste your invite code" required spellCheck={false} />
           </Field>}
         </FieldGroup>
         <Button className="w-full" disabled={busy} size="lg" type="submit">
@@ -198,9 +248,13 @@ function EmailCodeForm({ mode, policy, onUsePassword }: { mode: "login" | "regis
   }
 
   return <div key="code">
-    <Heading eyebrow="Check your email" title="Enter your code">
-      {"We sent a 6-digit code to "}<span className="font-medium text-foreground">{email}</span>{". It works for 10 minutes. If it isn't there, check spam."}
-    </Heading>
+    {fromLink
+      ? <Heading eyebrow="Almost there" title="Sign in to Syda">
+        {"Signing in as "}<span className="font-medium text-foreground">{email}</span>{". Your code from the email is filled in."}
+      </Heading>
+      : <Heading eyebrow="Check your email" title="Enter your code">
+        {"We sent a 6-digit code to "}<span className="font-medium text-foreground">{email}</span>{". It works for 10 minutes. If it isn't there, check spam."}
+      </Heading>}
     {notice && <Alert className="mb-5"><AlertDescription>{notice}</AlertDescription></Alert>}
     <ErrorAlert error={error} />
     <form className="flex flex-col gap-5" onSubmit={(event: FormEvent<HTMLFormElement>) => {
@@ -223,15 +277,15 @@ function EmailCodeForm({ mode, policy, onUsePassword }: { mode: "login" | "regis
             ref={codeInput}
             value={code}
           />
-          <FieldDescription>Only the newest code works.</FieldDescription>
+          {!fromLink && <FieldDescription>Only the newest code works.</FieldDescription>}
         </Field>
       </FieldGroup>
       <Button className="w-full" disabled={busy || code.length !== 6} size="lg" type="submit">
-        {busy ? <><Spinner data-icon="inline-start" /> Checking…</> : "Continue"}
+        {busy ? <><Spinner data-icon="inline-start" /> Checking…</> : fromLink ? "Sign in" : "Continue"}
       </Button>
     </form>
     <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm">
-      <Button className="px-0" onClick={() => { setStep("email"); setError(undefined); setNotice(undefined); }} type="button" variant="link">Use a different email</Button>
+      <Button className="px-0" onClick={() => { setStep("email"); setFromLink(false); setError(undefined); setNotice(undefined); }} type="button" variant="link">Use a different email</Button>
       <Button className="px-0" disabled={busy || resendIn > 0} onClick={() => void sendCode(email)} type="button" variant="link">
         {resendIn > 0 ? `Send a new code in ${resendIn}s` : "Send a new code"}
       </Button>

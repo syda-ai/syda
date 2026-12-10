@@ -284,4 +284,18 @@ def test_the_email_names_only_a_configured_public_url(email_only, monkeypatch, o
         _request(client, "b@example.com")
     assert "https://studio.example.test within 10 minutes" in outbox[0]["text"]
     assert "Enter it on the sign-in page within 10 minutes" in outbox[1]["text"]
-    assert "testserver" not in outbox[1]["text"]
+    assert "testserver" not in outbox[1]["text"] and "testserver" not in outbox[1]["html"]
+    # Without a public URL there is nothing safe to link to.
+    assert "http" not in outbox[1]["text"] and "href" not in outbox[1]["html"]
+
+
+def test_the_email_links_to_the_sign_in_page_with_the_code_in_the_fragment(email_only, monkeypatch, outbox):
+    monkeypatch.setenv("SYDA_PUBLIC_URL", "https://studio.example.test/")
+    with TestClient(email_only) as client:
+        _request(client, "Pat+test@Example.com")
+    code = _code(outbox[0])
+    link = f"https://studio.example.test/login#email=pat%2Btest%40example.com&code={code}"
+    assert link in outbox[0]["text"]
+    assert f'href="{link.replace("&", "&amp;")}"' in outbox[0]["html"]
+    # The code never goes in the query string, which servers and proxies log.
+    assert "?" not in link
