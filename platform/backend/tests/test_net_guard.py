@@ -198,7 +198,9 @@ def test_model_endpoint_refused_at_use_time(monkeypatch, client):
 
 def test_worker_rechecks_model_endpoint(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", _resolves_to("169.254.169.254"))
+    monkeypatch.setattr(job_runner, "has_credential", lambda *args: True)
     monkeypatch.setattr(job_runner, "provider_key", lambda *args: "k")
+    monkeypatch.setattr(job_runner, "provider_headers", lambda *args: {})
     ran = MagicMock()
     failed = {}
     monkeypatch.setattr(job_runner, "run_generation", ran)

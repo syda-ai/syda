@@ -24,8 +24,13 @@ PROVIDERS: dict[str, dict[str, str]] = {
     "anthropic": {"name": "Anthropic", "model": "claude-haiku-4-5-20251001"},
     "gemini": {"name": "Google Gemini", "model": "gemini-2.5-flash"},
     "grok": {"name": "xAI", "model": "grok-4"},
+    "azureopenai": {"name": "Azure OpenAI", "model": ""},
     "openai_compatible": {"name": "Other compatible API", "model": ""},
 }
+# These have no public default address: the connection names its own URL
+# (an Azure resource endpoint, or the compatible service's API base URL).
+URL_REQUIRED = ("azureopenai", "openai_compatible")
+DEFAULT_AZURE_API_VERSION = "2024-10-21"
 
 SETTINGS_DIR = Path(__file__).resolve().parents[1] / "data" / "settings"
 LEGACY_KEYS_PATH = SETTINGS_DIR / "provider_keys.json"
@@ -96,10 +101,74 @@ def remove_provider_key(db: Session, user_id: UUID, provider: str) -> None:
     record = db.get(UserProviderCredential, (user_id, provider))
     if record:
         db.delete(record)
+    for name in (f"endpoint:{provider}", f"options:{provider}"):
+        preference = db.get(UserPreference, (user_id, name))
+        if preference:
+            db.delete(preference)
+
+
+def has_credential(provider: str, user_id: UUID | None, db: Session) -> bool:
+    """A saved connection; its key may be empty when a gateway authenticates by header."""
+    return user_id is not None and db.get(UserProviderCredential, (user_id, provider)) is not None
+
+
+def provider_headers(provider: str, user_id: UUID | None, db: Session) -> dict[str, str]:
+    if user_id is None:
+        return {}
+    credential = db.get(UserProviderCredential, (user_id, provider))
+    if not credential or not credential.encrypted_headers:
+        return {}
+    try:
+        return json.loads(_fernet().decrypt(credential.encrypted_headers.encode()).decode())
+    except (InvalidToken, UnicodeDecodeError, ValueError) as error:
+        raise RuntimeError("Could not decrypt the saved provider headers. Check PROVIDER_ENCRYPTION_KEY.") from error
+
+
+def save_provider_headers(db: Session, user_id: UUID, provider: str, headers: dict[str, str]) -> None:
+    record = db.get(UserProviderCredential, (user_id, provider))
+    if record:
+        record.encrypted_headers = _fernet().encrypt(json.dumps(headers).encode()).decode() if headers else None
+
+
+def provider_endpoint(provider: str, user_id: UUID | None, db: Session) -> str | None:
+    record = db.get(UserPreference, (user_id, f"endpoint:{provider}")) if user_id is not None else None
+    return record.value if record else None
+
+
+def provider_options(provider: str, user_id: UUID | None, db: Session) -> dict[str, Any]:
+    """Nonsecret connection options: apiVersion, timeout, maxRetries, temperature, topP."""
+    record = db.get(UserPreference, (user_id, f"options:{provider}")) if user_id is not None else None
+    try:
+        options = json.loads(record.value) if record else {}
+    except ValueError:
+        options = {}
+    return options if isinstance(options, dict) else {}
+
+
+def provider_model_config(provider: dict[str, Any], **settings: Any):
+    """The syda ModelConfig for a resolved provider (see resolve_provider)."""
+    from syda.schemas import ModelConfig
+
+    options = provider.get("options") or {}
+    extra: dict[str, Any] = {"api_key": provider.get("key") or None, "follow_redirects": False}
+    if provider.get("base_url"):
+        extra["azure_endpoint" if provider["id"] == "azureopenai" else "base_url"] = provider["base_url"]
+    if provider.get("headers"):
+        extra["default_headers"] = provider["headers"]
+    if provider["id"] == "azureopenai":
+        extra["api_version"] = options.get("apiVersion") or DEFAULT_AZURE_API_VERSION
+    if options.get("timeout"):
+        extra["timeout"] = options["timeout"]
+    if options.get("maxRetries") is not None:
+        extra["max_retries"] = options["maxRetries"]
+    for name, setting in (("temperature", "temperature"), ("topP", "top_p")):
+        if options.get(name) is not None:
+            settings.setdefault(setting, options[name])
+    return ModelConfig(provider=provider["id"], model_name=provider["model"], extra_kwargs=extra, **settings)
 
 
 def configured_providers(db: Session, user_id: UUID) -> dict[str, bool]:
-    return {provider: bool(provider_key(provider, user_id, db)) for provider in PROVIDERS}
+    return {provider: has_credential(provider, user_id, db) for provider in PROVIDERS}
 
 
 def _preference(db: Session, user_id: UUID | None, name: str) -> UserPreference | WorkspacePreference | None:
@@ -120,14 +189,16 @@ def resolve_provider(db: Session | None = None, user_id: UUID | None = None) -> 
         db = SessionLocal()
     try:
         preference = provider_preference(db, user_id)
-        endpoint_record = _preference(db, user_id, "endpoint:openai_compatible")
-        endpoint = endpoint_record.value if endpoint_record and user_id is not None else None
         models = {
             name: (_preference(db, user_id, f"model:{name}") or WorkspacePreference(value=details["model"])).value
             for name, details in PROVIDERS.items()
         }
-        configured = {name: bool(provider_key(name, user_id, db)) for name in PROVIDERS}
-        configured["openai_compatible"] = configured["openai_compatible"] and bool(endpoint)
+        configured = {
+            name: has_credential(name, user_id, db)
+            and bool(models[name])
+            and (name not in URL_REQUIRED or bool(provider_endpoint(name, user_id, db)))
+            for name in PROVIDERS
+        }
         if preference == "offline":
             selected = "offline"
         elif preference in PROVIDERS and configured[preference]:
@@ -137,14 +208,16 @@ def resolve_provider(db: Session | None = None, user_id: UUID | None = None) -> 
         if selected == "offline":
             return {"id": selected, "name": "Offline", "model": "Local schema synthesizer", "agent_model": None, "preference": preference, "configured": configured}
         model = models[selected]
-        agent_prefix = "google" if selected == "gemini" else ("openai" if selected in ("grok", "openai_compatible") else selected)
+        agent_prefix = "google" if selected == "gemini" else ("openai" if selected in ("grok", "openai_compatible", "azureopenai") else selected)
         return {
             "id": selected,
             "name": PROVIDERS[selected]["name"],
             "model": model,
             "agent_model": f"{agent_prefix}:{model}",
             "key": provider_key(selected, user_id, db),
-            "base_url": endpoint if selected == "openai_compatible" else None,
+            "headers": provider_headers(selected, user_id, db),
+            "base_url": provider_endpoint(selected, user_id, db),
+            "options": provider_options(selected, user_id, db),
             "preference": preference,
             "configured": configured,
         }

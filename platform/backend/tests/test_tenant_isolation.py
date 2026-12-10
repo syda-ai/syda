@@ -60,6 +60,7 @@ ROUTES = {
     ("GET", "/api/settings"), ("PUT", "/api/settings"), ("POST", "/api/settings/detect"),
     ("POST", "/api/settings/credentials"), ("DELETE", "/api/settings/credentials/{provider}"),
     ("GET", "/api/settings/models/{provider}"), ("PUT", "/api/settings/models/{provider}"),
+    ("PUT", "/api/settings/connection/{provider}"),
     ("GET", "/api/auth/me"), ("POST", "/api/auth/cookie/logout"),
     # Stateless: the catalog and the builder read nothing a user owns.
     ("GET", "/api/document-templates"), ("POST", "/api/document-templates/build"),
@@ -177,6 +178,7 @@ def test_other_users_records_are_not_found(tenants):
         bob.get("/api/settings/models/openai"),
         bob.put("/api/settings/models/openai", json={"model": "gpt-4o-mini"}),
         bob.get("/api/settings/models/openai_compatible"),
+        bob.put("/api/settings/connection/openai", json={"timeout": 30}),
     ]
     for response in not_found:
         assert response.status_code == 404, (response.request.method, response.request.url, response.text)

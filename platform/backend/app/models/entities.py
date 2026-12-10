@@ -117,6 +117,8 @@ class UserProviderCredential(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("user.id", ondelete="CASCADE"), primary_key=True)
     provider: Mapped[str] = mapped_column(String(40), primary_key=True)
     encrypted_key: Mapped[str] = mapped_column(Text, nullable=False)
+    # JSON {name: value} of extra request headers (gateway auth or routing), encrypted like the key.
+    encrypted_headers: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class ChatConversation(Base):

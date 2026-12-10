@@ -7,14 +7,122 @@ import { Button } from "~/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "~/components/ui/card";
 import { Spinner } from "~/components/ui/spinner";
 
-type Provider = { id: string; name: string; model: string; configured: boolean; source: "user" | null; baseUrl: string | null };
-type Detection = { needsProvider: false; provider: string; providerName: string; baseUrl: string | null; models: string[]; recommendedModel: string };
+type Provider = {
+  id: string;
+  name: string;
+  model: string;
+  configured: boolean;
+  source: "user" | null;
+  baseUrl: string | null;
+  urlRequired: boolean;
+  headerNames: string[];
+  apiVersion: string | null;
+  timeout: number | null;
+  maxRetries: number | null;
+  temperature: number | null;
+  topP: number | null;
+};
+type Detection = { needsProvider: false; provider: string; providerName: string; baseUrl: string | null; models: string[]; listed: boolean; recommendedModel: string | null };
 type WorkspaceSettings = {
   preferredProvider: string;
   activeProvider: string;
   activeModel: string;
   providers: Provider[];
 };
+type HeaderRow = { name: string; value: string };
+type Connection = { baseUrl: string; apiVersion: string; headers: HeaderRow[]; timeout: string; maxRetries: string; temperature: string; topP: string };
+
+const inputClass = "h-9 min-w-0 rounded-md border bg-background px-3 text-sm";
+const emptyConnection = (): Connection => ({ baseUrl: "", apiVersion: "", headers: [], timeout: "", maxRetries: "", temperature: "", topP: "" });
+const OTHER_MODEL = "__other__";
+
+function connectionFrom(provider: Provider): Connection {
+  const text = (value: number | string | null) => (value === null || value === undefined ? "" : String(value));
+  return {
+    baseUrl: provider.baseUrl ?? "",
+    apiVersion: provider.id === "azureopenai" ? text(provider.apiVersion) : "",
+    headers: [],
+    timeout: text(provider.timeout),
+    maxRetries: text(provider.maxRetries),
+    temperature: text(provider.temperature),
+    topP: text(provider.topP),
+  };
+}
+
+function numberOrNull(value: string): number | null {
+  if (!value.trim()) return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/** Request fields for a connection. Headers are sent only when given (an edit keeps saved ones otherwise). */
+function connectionPayload(connection: Connection, providerId: string, sendHeaders: boolean) {
+  const headers = Object.fromEntries(connection.headers.filter((row) => row.name.trim()).map((row) => [row.name.trim(), row.value]));
+  return {
+    base_url: connection.baseUrl.trim() || null,
+    api_version: providerId === "azureopenai" ? connection.apiVersion.trim() || null : null,
+    timeout: numberOrNull(connection.timeout),
+    max_retries: numberOrNull(connection.maxRetries),
+    temperature: numberOrNull(connection.temperature),
+    top_p: numberOrNull(connection.topP),
+    ...(sendHeaders ? { headers } : {}),
+  };
+}
+
+function urlLabel(providerId: string) {
+  if (providerId === "azureopenai") return { label: "Azure endpoint", placeholder: "https://your-resource.openai.azure.com" };
+  if (providerId === "openai_compatible") return { label: "API base URL", placeholder: "https://your-provider.example/v1" };
+  if (providerId === "anthropic") return { label: "Gateway URL (optional)", placeholder: "https://ai-gateway.example.com (Anthropic API format)" };
+  if (providerId === "gemini") return { label: "Gateway URL (optional)", placeholder: "https://ai-gateway.example.com (Gemini API format)" };
+  return { label: "Gateway URL (optional)", placeholder: "https://ai-gateway.example.com/v1 (OpenAI API format)" };
+}
+
+function ConnectionFields({ providerId, value, onChange, savedHeaderNames, headersOpen, onReplaceHeaders }: {
+  providerId: string;
+  value: Connection;
+  onChange: (next: Connection) => void;
+  savedHeaderNames?: string[];
+  headersOpen: boolean;
+  onReplaceHeaders?: () => void;
+}) {
+  const set = (patch: Partial<Connection>) => onChange({ ...value, ...patch });
+  const url = urlLabel(providerId);
+  const setHeader = (index: number, patch: Partial<HeaderRow>) => set({ headers: value.headers.map((row, i) => (i === index ? { ...row, ...patch } : row)) });
+  return <div className="space-y-3">
+    <label className="block space-y-1"><span className="text-xs font-medium">{url.label}</span>
+      <input aria-label={url.label} className={`${inputClass} w-full`} onChange={(event) => set({ baseUrl: event.target.value })} placeholder={url.placeholder} type="url" value={value.baseUrl} /></label>
+    {providerId === "azureopenai" && <label className="block space-y-1"><span className="text-xs font-medium">API version</span>
+      <input aria-label="Azure API version" className={`${inputClass} w-full`} onChange={(event) => set({ apiVersion: event.target.value })} placeholder="2024-10-21" value={value.apiVersion} /></label>}
+    <div className="space-y-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-xs font-medium">Custom headers</span>
+        {headersOpen && value.headers.length < 10 && <Button onClick={() => set({ headers: [...value.headers, { name: "", value: "" }] })} size="sm" type="button" variant="ghost">Add header</Button>}</div>
+      {!headersOpen && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><span>{savedHeaderNames?.length ? `Saved: ${savedHeaderNames.join(", ")}` : "None saved"}</span><Button onClick={onReplaceHeaders} size="sm" type="button" variant="ghost">{savedHeaderNames?.length ? "Replace headers" : "Add headers"}</Button></div>}
+      {headersOpen && value.headers.map((row, index) => <div className="flex flex-wrap gap-2" key={index}>
+        <input aria-label={`Header ${index + 1} name`} autoComplete="off" className={`${inputClass} w-40 flex-1`} onChange={(event) => setHeader(index, { name: event.target.value })} placeholder="x-api-key" value={row.name} />
+        <input aria-label={`Header ${index + 1} value`} autoComplete="off" className={`${inputClass} w-40 flex-[2]`} onChange={(event) => setHeader(index, { value: event.target.value })} placeholder="Value" type="password" value={row.value} />
+        <Button aria-label={`Remove header ${index + 1}`} onClick={() => set({ headers: value.headers.filter((_, i) => i !== index) })} size="sm" type="button" variant="ghost">Remove</Button>
+      </div>)}
+      {headersOpen && <p className="text-xs text-muted-foreground">For gateway sign-in or routing. Values are encrypted like keys and never shown again.{savedHeaderNames?.length ? " Saving replaces all saved headers." : ""}</p>}
+    </div>
+    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      {([["timeout", "Timeout (s)", "default"], ["maxRetries", "Retries", "default"], ["temperature", "Temperature", "default"], ["topP", "Top P", "default"]] as const).map(([field, label, placeholder]) =>
+        <label className="block space-y-1" key={field}><span className="text-xs font-medium">{label}</span>
+          <input aria-label={label} className={`${inputClass} w-full`} inputMode="decimal" onChange={(event) => set({ [field]: event.target.value } as Partial<Connection>)} placeholder={placeholder} value={value[field]} /></label>)}
+    </div>
+  </div>;
+}
+
+function ModelPicker({ label, models, listed, value, onChange }: { label: string; models: string[]; listed: boolean; value: string; onChange: (model: string) => void }) {
+  const [custom, setCustom] = useState(!listed || (value !== "" && !models.includes(value)));
+  return <div className="flex min-w-0 flex-1 flex-col gap-2">
+    {listed && <select aria-label={label} className={`${inputClass} px-2`} onChange={(event) => { const next = event.target.value; setCustom(next === OTHER_MODEL); onChange(next === OTHER_MODEL ? "" : next); }} value={custom ? OTHER_MODEL : value}>
+      {models.map((model) => <option key={model} value={model}>{model}</option>)}
+      <option value={OTHER_MODEL}>Other model name…</option>
+    </select>}
+    {custom && <input aria-label={`${label} name`} autoComplete="off" className={inputClass} onChange={(event) => onChange(event.target.value)} placeholder="Model, fine-tuned model or deployment name" value={value} />}
+    {custom && <p className="text-xs text-muted-foreground">{listed ? "" : "This service doesn't list its models. "}Syda sends one short test request to check this name.</p>}
+  </div>;
+}
 
 export function meta({}: Route.MetaArgs) { return [{ title: "Settings — Syda" }]; }
 
@@ -25,13 +133,19 @@ export default function Settings() {
   const [error, setError] = useState<string>();
   const [keyInput, setKeyInput] = useState("");
   const [manualProvider, setManualProvider] = useState("");
-  const [baseUrlInput, setBaseUrlInput] = useState("");
+  const [connection, setConnection] = useState<Connection>(emptyConnection);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [needsProvider, setNeedsProvider] = useState(false);
   const [detected, setDetected] = useState<Detection>();
   const [selectedModel, setSelectedModel] = useState("");
   const [detecting, setDetecting] = useState(false);
   const [editingModel, setEditingModel] = useState<string>();
-  const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [availableModels, setAvailableModels] = useState<{ models: string[]; listed: boolean }>({ models: [], listed: true });
+  const [editingConnection, setEditingConnection] = useState<string>();
+  const [editConnection, setEditConnection] = useState<Connection>(emptyConnection);
+  const [replaceHeaders, setReplaceHeaders] = useState(false);
+  const [newKey, setNewKey] = useState("");
+  const [addingKey, setAddingKey] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -46,129 +160,91 @@ export default function Settings() {
     return () => controller.abort();
   }, []);
 
-  async function chooseProvider(provider: string) {
-    setSaving(true);
-    setError(undefined);
-    try {
-      const response = await fetch("/api/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider }),
-      });
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.detail || `Could not save settings (${response.status}).`);
-      setSettings(body);
-    } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : "Could not save settings.");
-    } finally { setSaving(false); }
+  async function send(url: string, method: string, body?: unknown) {
+    const response = await fetch(url, { method, headers: body ? { "Content-Type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(typeof payload.detail === "string" ? payload.detail : `Request failed (${response.status}).`);
+    return payload;
   }
 
-  async function detectKey() {
-    setDetecting(true);
+  async function run(action: () => Promise<void>, fallback: string, busy: (value: boolean) => void = setSaving) {
+    busy(true);
     setError(undefined);
-    try {
-      const response = await fetch("/api/settings/detect", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ key: keyInput.trim(), provider: manualProvider || undefined, base_url: manualProvider === "openai_compatible" ? baseUrlInput.trim() : undefined }),
-      });
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.detail || "Could not identify this key.");
-      if (body.needsProvider) {
-        setNeedsProvider(true);
-        setDetected(undefined);
-      } else {
-        setDetected(body);
-        setSelectedModel(body.recommendedModel);
-        setNeedsProvider(false);
-      }
-    } catch (detectError) {
-      setError(detectError instanceof Error ? detectError.message : "Could not identify this key.");
-    } finally { setDetecting(false); }
+    try { await action(); } catch (actionError) {
+      setError(actionError instanceof Error ? actionError.message : fallback);
+    } finally { busy(false); }
   }
 
-  async function saveKey() {
+  function resetAddForm() {
+    setKeyInput(""); setManualProvider(""); setConnection(emptyConnection()); setShowAdvanced(false);
+    setNeedsProvider(false); setDetected(undefined); setSelectedModel("");
+  }
+
+  const chooseProvider = (provider: string) => run(async () => setSettings(await send("/api/settings", "PUT", { provider })), "Could not save settings.");
+
+  const urlRequired = manualProvider === "azureopenai" || manualProvider === "openai_compatible";
+  const hasHeaders = connection.headers.some((row) => row.name.trim() && row.value.trim());
+  const canCheck = (keyInput.trim().length >= 8 || (hasHeaders && !!manualProvider)) && (!urlRequired || !!connection.baseUrl.trim());
+
+  const detectKey = () => run(async () => {
+    const body = await send("/api/settings/detect", "POST", { key: keyInput.trim(), provider: manualProvider || undefined, ...connectionPayload(connection, manualProvider, true) });
+    if (body.needsProvider) {
+      setNeedsProvider(true); setDetected(undefined);
+    } else {
+      setDetected(body); setSelectedModel(body.recommendedModel ?? ""); setNeedsProvider(false);
+    }
+  }, "Could not check this key.", setDetecting);
+
+  const saveKey = () => run(async () => {
     if (!detected) return;
-    setSaving(true);
-    setError(undefined);
-    try {
-      const response = await fetch("/api/settings/credentials", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ key: keyInput.trim(), provider: detected.provider, model: selectedModel, base_url: detected.baseUrl }),
-      });
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.detail || "Could not save this key.");
-      setSettings(body);
-      setKeyInput("");
-      setManualProvider("");
-      setBaseUrlInput("");
-      setDetected(undefined);
-      setSelectedModel("");
-      setAddingKey(false);
-    } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : "Could not save this key.");
-    } finally { setSaving(false); }
-  }
+    setSettings(await send("/api/settings/credentials", "POST", { key: keyInput.trim(), provider: detected.provider, model: selectedModel.trim(), ...connectionPayload(connection, detected.provider, true) }));
+    resetAddForm(); setAddingKey(false);
+  }, "Could not save this key.");
 
-  async function showModels(provider: string) {
-    setDetecting(true);
-    setError(undefined);
-    try {
-      const response = await fetch(`/api/settings/models/${provider}`);
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.detail || "Could not load models.");
-      setAvailableModels(body.models);
-      setEditingModel(provider);
-      const currentModel = settings?.providers.find((item) => item.id === provider)?.model;
-      setSelectedModel(currentModel && body.models.includes(currentModel) ? currentModel : body.recommendedModel);
-    } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "Could not load models.");
-    } finally { setDetecting(false); }
-  }
+  const showModels = (provider: string) => run(async () => {
+    const body = await send(`/api/settings/models/${provider}`, "GET");
+    setAvailableModels({ models: body.models, listed: body.listed });
+    setEditingConnection(undefined);
+    setEditingModel(provider);
+    const currentModel = settings?.providers.find((item) => item.id === provider)?.model ?? "";
+    setSelectedModel(currentModel || body.recommendedModel || "");
+  }, "Could not load models.", setDetecting);
 
-  async function saveModel() {
+  const saveModel = () => run(async () => {
     if (!editingModel) return;
-    setSaving(true);
-    setError(undefined);
-    try {
-      const response = await fetch(`/api/settings/models/${editingModel}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: selectedModel }),
-      });
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.detail || "Could not save model.");
-      setSettings(body);
-      setEditingModel(undefined);
-      setAvailableModels([]);
-    } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : "Could not save model.");
-    } finally { setSaving(false); }
+    setSettings(await send(`/api/settings/models/${editingModel}`, "PUT", { model: selectedModel.trim() }));
+    setEditingModel(undefined); setAvailableModels({ models: [], listed: true });
+  }, "Could not save model.");
+
+  function openConnection(provider: Provider) {
+    setEditingModel(undefined);
+    setEditingConnection(provider.id);
+    setEditConnection(connectionFrom(provider));
+    setReplaceHeaders(false);
+    setNewKey("");
   }
 
-  async function removeKey(provider: string) {
-    setSaving(true);
-    setError(undefined);
-    try {
-      const response = await fetch(`/api/settings/credentials/${provider}`, { method: "DELETE" });
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.detail || "Could not remove this key.");
-      setSettings(body);
-      setEditingModel(undefined);
-    } catch (removeError) {
-      setError(removeError instanceof Error ? removeError.message : "Could not remove this key.");
-    } finally { setSaving(false); }
-  }
+  const saveConnection = () => run(async () => {
+    if (!editingConnection) return;
+    setSettings(await send(`/api/settings/connection/${editingConnection}`, "PUT", {
+      ...connectionPayload(editConnection, editingConnection, replaceHeaders),
+      ...(newKey.trim() ? { key: newKey.trim() } : {}),
+    }));
+    setEditingConnection(undefined);
+  }, "Could not save the connection.");
 
-  const [addingKey, setAddingKey] = useState(false);
+  const removeKey = (provider: string) => run(async () => {
+    setSettings(await send(`/api/settings/credentials/${provider}`, "DELETE"));
+    setEditingModel(undefined); setEditingConnection(undefined);
+  }, "Could not remove this key.");
+
   const activeProvider = settings?.providers.find((provider) => provider.id === settings.activeProvider);
   const activeDescription = settings?.activeProvider === "offline"
     ? "Offline · local schema synthesizer"
     : `${activeProvider?.name ?? "No provider"} · ${settings?.activeModel ?? ""}`;
   const choices = settings ? [
     { id: "automatic", name: "Automatic", detail: "Use the first connected provider", available: true, provider: undefined as Provider | undefined },
-    ...settings.providers.map((provider) => ({ id: provider.id, name: provider.name, detail: provider.model || (provider.id === "openai_compatible" ? "Add a key and API URL" : "Choose a model after connecting"), available: provider.configured, provider })),
+    ...settings.providers.map((provider) => ({ id: provider.id, name: provider.name, detail: provider.model || (provider.urlRequired ? "Add a key and URL" : "Choose a model after connecting"), available: provider.configured, provider })),
     { id: "offline", name: "Offline", detail: "Local schema synthesizer · no model API calls", available: true, provider: undefined as Provider | undefined },
   ] : [];
 
@@ -184,27 +260,56 @@ export default function Settings() {
               {choices.map((choice) => {
                 const provider = choice.provider;
                 const selected = settings.preferredProvider === choice.id;
+                const extras = provider ? [provider.baseUrl, provider.headerNames.length ? `${provider.headerNames.length} header${provider.headerNames.length === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ") : "";
                 return <div className={`flex flex-wrap items-center gap-3 px-3 py-3 ${selected ? "bg-primary/5" : ""}`} key={choice.id}>
                   <button type="button" role="radio" aria-checked={selected} disabled={!choice.available || saving} onClick={() => void chooseProvider(choice.id)} className="flex min-w-0 flex-1 items-center gap-3 text-left disabled:cursor-not-allowed disabled:opacity-60">
                     <span className={`flex size-4 shrink-0 items-center justify-center rounded-full border ${selected ? "border-primary" : "border-muted-foreground/50"}`}>{selected && <span className="size-2 rounded-full bg-primary" />}</span>
-                    <span className="min-w-0 flex-1"><span className="flex flex-wrap items-center gap-2 text-sm font-medium">{choice.name}</span><span className="mt-0.5 block truncate text-xs text-muted-foreground">{choice.detail}{provider?.baseUrl ? ` · ${provider.baseUrl}` : ""}</span></span>
+                    <span className="min-w-0 flex-1"><span className="flex flex-wrap items-center gap-2 text-sm font-medium">{choice.name}</span><span className="mt-0.5 block truncate text-xs text-muted-foreground">{choice.detail}{extras ? ` · ${extras}` : ""}</span></span>
                   </button>
-                  {provider && <div className="flex shrink-0 items-center gap-1.5">
-                    <Badge variant={provider.configured ? "secondary" : "outline"}>{provider.configured ? "Your key" : "Key needed"}</Badge>
-                    {provider.configured ? <><Button disabled={detecting || saving} onClick={() => void showModels(provider.id)} size="sm" variant="outline">Model</Button>{provider.source === "user" && <Button disabled={saving} onClick={() => void removeKey(provider.id)} size="sm" variant="ghost">Remove</Button>}</> : <Button disabled={saving} onClick={() => { setAddingKey(true); setManualProvider(""); setKeyInput(""); setBaseUrlInput(""); setNeedsProvider(false); setDetected(undefined); }} size="sm" variant="outline">Add key</Button>}
+                  {provider && <div className="flex w-full flex-wrap items-center gap-1.5 pl-7 sm:w-auto sm:shrink-0 sm:pl-0">
+                    <Badge variant={provider.configured ? "secondary" : "outline"}>{provider.configured ? "Connected" : "Key needed"}</Badge>
+                    {provider.configured ? <>
+                      <Button disabled={detecting || saving} onClick={() => void showModels(provider.id)} size="sm" variant="outline">Model</Button>
+                      <Button disabled={saving} onClick={() => openConnection(provider)} size="sm" variant="outline">Connection</Button>
+                      {provider.source === "user" && <Button disabled={saving} onClick={() => void removeKey(provider.id)} size="sm" variant="ghost">Remove</Button>}
+                    </> : <Button disabled={saving} onClick={() => { resetAddForm(); setManualProvider(provider.id); setShowAdvanced(provider.urlRequired); setAddingKey(true); }} size="sm" variant="outline">Add key</Button>}
                   </div>}
-                  {provider && editingModel === provider.id && <div className="flex w-full flex-wrap gap-2 pl-7"><select aria-label={`${provider.name} model`} className="h-9 min-w-0 flex-1 rounded-md border bg-background px-2 text-sm" onChange={(event) => setSelectedModel(event.target.value)} value={selectedModel}>{availableModels.map((model) => <option key={model} value={model}>{model}</option>)}</select><Button disabled={saving || !availableModels.includes(selectedModel)} onClick={() => void saveModel()} size="sm">Save model</Button><Button onClick={() => setEditingModel(undefined)} size="sm" variant="ghost">Cancel</Button></div>}
+                  {provider && editingModel === provider.id && <div className="flex w-full flex-wrap items-start gap-2 pl-7">
+                    <ModelPicker key={`model-${provider.id}`} label={`${provider.name} model`} listed={availableModels.listed} models={availableModels.models} onChange={setSelectedModel} value={selectedModel} />
+                    <Button disabled={saving || !selectedModel.trim()} onClick={() => void saveModel()} size="sm">Save model</Button><Button onClick={() => setEditingModel(undefined)} size="sm" variant="ghost">Cancel</Button>
+                  </div>}
+                  {provider && editingConnection === provider.id && <div className="w-full space-y-3 rounded-md border bg-muted/20 p-3 sm:ml-7">
+                    <ConnectionFields headersOpen={replaceHeaders} onChange={setEditConnection} onReplaceHeaders={() => { setReplaceHeaders(true); setEditConnection({ ...editConnection, headers: [{ name: "", value: "" }] }); }} providerId={provider.id} savedHeaderNames={provider.headerNames} value={editConnection} />
+                    <label className="block space-y-1"><span className="text-xs font-medium">New API key (optional)</span>
+                      <input aria-label="New API key" autoComplete="off" className={`${inputClass} w-full`} onChange={(event) => setNewKey(event.target.value)} placeholder="Leave empty to keep the saved key" type="password" value={newKey} /></label>
+                    <div className="flex flex-wrap gap-2"><Button disabled={saving} onClick={() => void saveConnection()} size="sm">{saving ? "Checking…" : "Save connection"}</Button><Button onClick={() => setEditingConnection(undefined)} size="sm" variant="ghost">Cancel</Button></div>
+                    <p className="text-xs text-muted-foreground">Saving checks the connection with the current model first.</p>
+                  </div>}
                 </div>;
               })}
             </div>
             {saving && <p className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner /> Saving…</p>}
             {addingKey ? <div className="space-y-3 rounded-lg border bg-muted/20 p-3">
-              <div className="flex items-center justify-between gap-3"><p className="text-sm font-medium">Connect a model provider</p><Button onClick={() => { setAddingKey(false); setKeyInput(""); setDetected(undefined); setManualProvider(""); setNeedsProvider(false); }} size="sm" variant="ghost">Cancel</Button></div>
-              <div className="flex flex-wrap gap-2"><input aria-label="API key" autoComplete="off" className="h-9 min-w-0 flex-1 rounded-md border bg-background px-3 text-sm" onChange={(event) => { setKeyInput(event.target.value); setDetected(undefined); setNeedsProvider(false); }} placeholder="Paste API key" type="password" value={keyInput} /><Button disabled={keyInput.trim().length < 8 || detecting || saving} onClick={() => void detectKey()} variant="outline">{detecting ? "Checking…" : "Detect provider"}</Button></div>
-              {needsProvider && <div className="space-y-2 rounded-md border bg-background p-3"><p className="text-xs text-muted-foreground">Choose the provider for this key so Syda can verify it with the right service.</p><div className="flex flex-wrap gap-2"><select aria-label="Provider for this key" className="h-9 min-w-40 rounded-md border bg-background px-2 text-sm" onChange={(event) => setManualProvider(event.target.value)} value={manualProvider}><option value="">Choose provider</option>{settings.providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}</select><Button disabled={!manualProvider || (manualProvider === "openai_compatible" && !baseUrlInput.trim()) || detecting} onClick={() => void detectKey()} variant="outline">Verify key</Button></div>{manualProvider === "openai_compatible" && <input aria-label="OpenAI-compatible API base URL" className="h-9 w-full rounded-md border bg-background px-3 text-sm" onChange={(event) => setBaseUrlInput(event.target.value)} placeholder="https://your-provider.example/v1" type="url" value={baseUrlInput} />}</div>}
-              {detected && <div className="space-y-3 rounded-md border border-primary bg-primary/5 p-3"><div><p className="text-sm font-medium">{detected.providerName} detected</p><p className="text-xs text-muted-foreground">Key verified · {detected.models.length} available text models</p></div><div className="flex flex-wrap gap-2"><select aria-label="Model for new key" className="h-9 min-w-0 flex-1 rounded-md border bg-background px-2 text-sm" onChange={(event) => setSelectedModel(event.target.value)} value={selectedModel}>{detected.models.map((model) => <option key={model} value={model}>{model}</option>)}</select><Button disabled={saving || !selectedModel} onClick={() => void saveKey()}>{saving ? "Saving…" : "Save key and use model"}</Button></div></div>}
-              <p className="text-xs text-muted-foreground">Your API key is encrypted by the backend and never displayed again. Known key formats identify OpenAI, Anthropic, Gemini, or xAI. Other compatible services need an API base URL.</p>
-            </div> : <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-muted-foreground">Running jobs keep their provider. Generation falls back to local synthesis if a model call fails.</p><Button onClick={() => { setAddingKey(true); setKeyInput(""); setManualProvider(""); setBaseUrlInput(""); setNeedsProvider(false); setDetected(undefined); }} size="sm" variant="outline">Add an API key</Button></div>}
+              <div className="flex items-center justify-between gap-3"><p className="text-sm font-medium">Connect a model provider</p><Button onClick={() => { setAddingKey(false); resetAddForm(); }} size="sm" variant="ghost">Cancel</Button></div>
+              <div className="flex flex-wrap gap-2">
+                <select aria-label="Provider for this key" className={`${inputClass} w-full px-2 sm:w-auto sm:min-w-40`} onChange={(event) => { setManualProvider(event.target.value); setDetected(undefined); setNeedsProvider(false); if (event.target.value === "azureopenai" || event.target.value === "openai_compatible") setShowAdvanced(true); }} value={manualProvider}>
+                  <option value="">Detect from key</option>{settings.providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}
+                </select>
+                <input aria-label="API key" autoComplete="off" className={`${inputClass} w-full sm:w-auto sm:flex-1`} onChange={(event) => { setKeyInput(event.target.value); setDetected(undefined); setNeedsProvider(false); }} placeholder={hasHeaders ? "API key (optional with headers)" : "Paste API key"} type="password" value={keyInput} />
+              </div>
+              {needsProvider && <p className="text-xs text-muted-foreground">Choose the provider for this key so Syda can verify it with the right service.</p>}
+              <Button aria-expanded={showAdvanced} className="h-auto whitespace-normal py-1.5 text-left" onClick={() => setShowAdvanced(!showAdvanced)} size="sm" type="button" variant="ghost">{showAdvanced ? "Hide" : "Show"} advanced: gateway URL, headers, Azure</Button>
+              {showAdvanced && <div className="rounded-md border bg-background p-3"><ConnectionFields headersOpen onChange={(next) => { setConnection(next); setDetected(undefined); }} providerId={manualProvider || detected?.provider || "openai"} value={connection} /></div>}
+              <Button disabled={!canCheck || detecting || saving} onClick={() => void detectKey()} variant="outline">{detecting ? "Checking…" : manualProvider ? "Verify connection" : "Detect provider"}</Button>
+              {detected && <div className="space-y-3 rounded-md border border-primary bg-primary/5 p-3">
+                <div><p className="text-sm font-medium">{detected.providerName} connected</p><p className="text-xs text-muted-foreground">{detected.listed ? `Key verified · ${detected.models.length} available text models` : "Reached the service · it doesn't list models, so enter the model or deployment name"}</p></div>
+                <div className="flex flex-wrap items-start gap-2">
+                  <ModelPicker key={`new-${detected.provider}-${detected.listed}`} label="Model for new key" listed={detected.listed} models={detected.models} onChange={setSelectedModel} value={selectedModel} />
+                  <Button disabled={saving || !selectedModel.trim()} onClick={() => void saveKey()}>{saving ? "Saving…" : "Save key and use model"}</Button>
+                </div>
+              </div>}
+              <p className="text-xs text-muted-foreground">Your API key is encrypted by the backend and never displayed again. Known key formats identify OpenAI, Anthropic, Gemini, or xAI. A company AI gateway works with the provider whose API format it speaks; enter its URL and any headers it needs. Studio servers can only reach gateways on addresses they are allowed to use.</p>
+            </div> : <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-muted-foreground">Running jobs keep their provider. Generation falls back to local synthesis if a model call fails.</p><Button onClick={() => { resetAddForm(); setAddingKey(true); }} size="sm" variant="outline">Add an API key</Button></div>}
           </CardContent>
         </Card>
       </>}

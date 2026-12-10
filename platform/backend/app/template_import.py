@@ -956,16 +956,12 @@ def encode_pdf(data: bytes) -> str:
 
 def _agent(provider: Mapping[str, Any], output_type: Any, system_prompt: str) -> Any:
     from syda.llm import LLMClient
-    from syda.schemas import ModelConfig
 
-    from .provider_settings import model_max_tokens
+    from .provider_settings import model_max_tokens, provider_model_config
 
-    return LLMClient(ModelConfig(
-        provider=provider["id"],
-        model_name=provider["model"],
-        max_tokens=model_max_tokens(),
-        extra_kwargs={"api_key": provider["key"], **({"base_url": provider["base_url"]} if provider.get("base_url") else {})},
-    )).create_agent(output_type, system_prompt=system_prompt, retries=2)
+    return LLMClient(provider_model_config(dict(provider), max_tokens=model_max_tokens())).create_agent(
+        output_type, system_prompt=system_prompt, retries=2
+    )
 
 
 def _model_failure(error: Exception) -> TemplateImportError:

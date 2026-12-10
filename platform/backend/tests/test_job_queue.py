@@ -201,11 +201,14 @@ def test_worker_uses_saved_provider_choice_and_owner_key(queue_db, monkeypatch):
         owner=job.user_id
         db.commit()
     calls=[]
+    monkeypatch.setattr(job_runner, 'has_credential', lambda provider,user_id,db: True)
     monkeypatch.setattr(job_runner, 'provider_key', lambda provider,user_id,db: calls.append((provider,user_id)) or 'secret')
+    monkeypatch.setattr(job_runner, 'provider_headers', lambda provider,user_id,db: {'x-team': 'data'})
     monkeypatch.setattr(job_runner.ScenarioConfiguration, 'model_validate', lambda value: value)
     def run(job_id,scenario,provider,**kwargs):
         assert provider['model']=='saved-model'
         assert provider['key']=='secret'
+        assert provider['headers']=={'x-team': 'data'}
         kwargs['update_job'](job_id,{'status':'complete'})
     monkeypatch.setattr(job_runner, 'run_generation', run)
     job_runner.execute_job(job_id)
