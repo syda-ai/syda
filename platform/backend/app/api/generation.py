@@ -19,7 +19,7 @@ from syda.schemas import validate_schema
 from syda.scenarios import ScenarioEngine
 
 from .auth import require_authenticated
-from .settings import vetted_endpoint
+from .settings import vetted_provider_endpoint
 from ..database import get_db
 from ..models.entities import JobRecord, ScenarioRecord
 from ..provider_settings import resolve_provider
@@ -74,9 +74,9 @@ async def start_generation(
         check_rows_per_job(sum(summary.table_row_counts.values()))
     try:
         selected = resolve_provider(db, user.id)
-        if selected.get("base_url"):
-            await vetted_endpoint(selected["base_url"])
-        snapshot = {key: selected.get(key) for key in ("id", "model", "base_url")}
+        await vetted_provider_endpoint(selected, db)
+        # Secrets (key, headers) stay out of the job record; the worker loads them.
+        snapshot = {key: selected.get(key) for key in ("id", "model", "base_url", "options")}
         snapshot["reference_data"] = req.reference_data
         new_job = JobRecord(
             id=job_id,

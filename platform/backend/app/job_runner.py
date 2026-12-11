@@ -5,7 +5,7 @@ from . import database
 from .job_queue import DATA_DIR, LEASE_SECONDS, LostLease, claim_job, update_attempt, fail_attempt
 from .models.scenario import ScenarioConfiguration
 from .net_guard import HostUnresolvable, vet_url
-from .provider_settings import provider_key
+from .provider_settings import has_credential, provider_headers, provider_key
 from .services.generation import run_generation
 from .template_import import load_form
 
@@ -43,10 +43,10 @@ def execute_job(job_id, claimed=None):
         reference_data = provider.pop("reference_data", {})
         if provider["id"] != "offline":
             with database.SessionLocal() as db:
-                key = provider_key(provider["id"], user_id, db)
-            if not key:
-                raise ValueError("Saved provider credential is unavailable")
-            provider["key"] = key
+                if not has_credential(provider["id"], user_id, db):
+                    raise ValueError("Saved provider credential is unavailable")
+                provider["key"] = provider_key(provider["id"], user_id, db)
+                provider["headers"] = provider_headers(provider["id"], user_id, db)
         if provider.get("base_url"):
             # Checked when saved and when queued; check again now, as DNS may have changed.
             try:

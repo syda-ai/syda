@@ -117,6 +117,31 @@ docker compose up -d --build
 Open `http://localhost:3000`, create an account, and add an LLM provider key
 under **Settings**. Keys are stored encrypted per user.
 
+#### AI gateways, custom models and Azure
+
+**Settings → Add an API key → Show advanced connection** covers models that
+aren't reached directly with a provider key:
+
+- **Gateway URL** — a company AI gateway or proxy (LiteLLM, Portkey, Kong,
+  your own) that speaks OpenAI's, Anthropic's or Gemini's API format. Pick
+  that provider and enter the gateway's URL: OpenAI format includes `/v1`
+  (`https://gateway.example.com/v1`); Anthropic and Gemini format is the root
+  the API paths are added to (`https://gateway.example.com`).
+- **Custom headers** — up to 10, for gateway sign-in or routing (for example
+  `x-portkey-api-key` or a team header). Values are encrypted like keys and
+  only their names are shown again. With headers, the API key is optional.
+- **Azure OpenAI** — the resource endpoint, API version and deployment name.
+- **Timeout, retries, temperature, top P** — sent with every request.
+- **Model name** — choose from the list, or **Other model name…** for a
+  fine-tuned model, a gateway alias or an Azure deployment. A name that isn't
+  in the provider's list (or a service without a list) is checked with one
+  short test request before it is saved.
+
+**Connection** on a saved provider edits these later; leaving the key or
+headers empty keeps the saved ones. Gateway URLs go through the same address
+checks as database connections (see `SYDA_ALLOW_PRIVATE_NETWORKS`), and model
+clients don't follow redirects.
+
 ### Configuration
 
 `platform/.env` is read by Docker Compose:
@@ -144,7 +169,7 @@ created them. These settings go in `platform/.env`:
 | `SYDA_REGISTRATION_MODE` | `open` | `open`: anyone who can reach Studio can sign up. `invite`: sign-up needs an invite code (see below). `closed`: no new accounts. Any other value is treated as `closed`. |
 | `SYDA_SIGN_IN_METHODS` | `password` | How people sign in, comma-separated. `password`: email and password. `email_code`: a one-time code sent by email (see below). With `email_code` listed, new accounts are only created through a code; `password` alongside it only lets existing accounts keep using their password. |
 | `SYDA_SIGN_IN_CODES_PER_HOUR` | `200` | Sign-in code emails the whole server may send in an hour. |
-| `SYDA_ALLOW_PRIVATE_NETWORKS` | `true` | Whether database connections and OpenAI-compatible model endpoints that users enter may reach loopback and private addresses (RFC 1918, IPv6 ULA, `100.64.0.0/10`). Keep `true` to reach databases and models on your own network; set `false` when people you don't fully trust share the server. Link-local, cloud metadata, multicast and reserved addresses are always refused, whatever this is set to. |
+| `SYDA_ALLOW_PRIVATE_NETWORKS` | `true` | Whether database connections and model endpoints (gateway URLs, Azure and OpenAI-compatible endpoints) that users enter may reach loopback and private addresses (RFC 1918, IPv6 ULA, `100.64.0.0/10`). Keep `true` to reach databases and models on your own network; set `false` when people you don't fully trust share the server. Link-local, cloud metadata, multicast and reserved addresses are always refused, whatever this is set to. |
 | `SYDA_MAX_ACTIVE_JOBS_PER_USER` | `2` | Queued or running generation jobs per account. |
 | `SYDA_MAX_JOBS_PER_DAY` | `100` | Generation jobs per account in any 24 hours. |
 | `SYDA_MAX_ROWS_PER_JOB` | `1000000` | Rows one run may plan across all its tables. |
@@ -277,8 +302,8 @@ uv run python -m app.worker
 All processes must share `DATABASE_URL`, `JOB_DATA_DIR`, and `PROVIDER_ENCRYPTION_KEY`
 (or the existing `data/settings` directory).
 
-The provider, model, and compatible endpoint are captured at submission. API keys are
-loaded by the worker from the owner's encrypted settings at execution time. Key rotation
+The provider, model, endpoint and connection options are captured at submission. API keys
+and custom headers are loaded by the worker from the owner's encrypted settings at execution time. Key rotation
 before execution takes effect; deleting a required credential fails the job rather than
 switching providers. Provider failures surface as retrying or failed jobs.
 

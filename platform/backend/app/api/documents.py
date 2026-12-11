@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from .auth import require_authenticated
-from .settings import vetted_endpoint
+from .settings import vetted_provider_endpoint
 from ..database import get_db
 from ..document_templates import build_document_table, catalog, preview_html, suggest_parent
 from ..limits import check_chat_rate
@@ -100,8 +100,7 @@ async def import_document_template(
     except ValueError:
         raise HTTPException(status_code=422, detail="The scenario draft could not be read.") from None
     provider = resolve_provider(db, user.id)
-    if provider.get("base_url"):
-        await vetted_endpoint(provider["base_url"])
+    await vetted_provider_endpoint(provider, db)
     try:
         sample = await run_in_threadpool(read_sample, data, file.filename or "sample")
         return await import_sample(

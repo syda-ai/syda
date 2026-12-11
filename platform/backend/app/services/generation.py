@@ -9,12 +9,12 @@ from decimal import Decimal, localcontext, ROUND_CEILING, ROUND_FLOOR
 from math import inf, isfinite, nextafter
 from typing import Callable, Dict, Any, List, Optional, Literal
 import pandas as pd
-from syda.schemas import validate_schema, ModelConfig
+from syda.schemas import validate_schema
 from syda.generate import SyntheticDataGenerator
 from syda.output import save_dataframes
 from syda.templates import TemplateProcessor
 from syda.scenarios import ScenarioEngine, ScenarioValidationError
-from ..provider_settings import model_max_tokens
+from ..provider_settings import model_max_tokens, provider_model_config
 from ..document_templates import schema_fields
 from ..scenario_definition import document_links, scenario_definition as _scenario_definition
 from ..evaluation.statistical_similarity import evaluate_statistical_similarity
@@ -873,7 +873,7 @@ def run_generation(
     # The provider is fixed when the run is submitted, even if settings change.
     if provider["id"] != "offline":
         # Prompts and model endpoints come from users, so model-written code runs isolated.
-        model_cfg = ModelConfig(provider=provider["id"], model_name=provider["model"], batch_size=10, max_tokens=model_max_tokens(), codegen_sandbox=True, extra_kwargs={"api_key": provider["key"], **({"base_url": provider["base_url"]} if provider.get("base_url") else {})})
+        model_cfg = provider_model_config(provider, batch_size=10, max_tokens=model_max_tokens(), codegen_sandbox=True)
         generator = SyntheticDataGenerator(model_config=model_cfg)
     else:
         generator = _LocalTableGenerator()
