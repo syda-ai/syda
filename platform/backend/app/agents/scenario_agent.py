@@ -1300,7 +1300,7 @@ async def compile_scenario_agent(
                     message=(
                         f"The {provider_name} API returned a quota limit error (429 RESOURCE_EXHAUSTED). "
                         f"Your API key or project has exceeded its quota or monthly spending cap.{spend_msg} "
-                        "Please update your spending limit in the provider console or choose a different provider/key in Settings."
+                        "Please update your spending limit in the provider console or choose a different provider or key in Connections."
                     ),
                     scenario=current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
                 )
@@ -1308,7 +1308,7 @@ async def compile_scenario_agent(
                 return ChatResponse(
                     message=(
                         f"The {provider_name} API returned an authentication error ({status_code}). "
-                        "Please verify or re-enter your API key in Settings."
+                        "Please verify or re-enter your API key in Connections."
                     ),
                     scenario=current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
                 )
@@ -1317,7 +1317,7 @@ async def compile_scenario_agent(
                     message=(
                         f"The {provider_name} API returned a 404 Not Found error for model '{provider.get('model')}'. "
                         "This model may be restricted or deprecated for new projects (use gemini-3.5-flash). "
-                        "Please update your model selection in Settings."
+                        "Please choose a different model from the model menu in the chat box."
                     ),
                     scenario=current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
                 )

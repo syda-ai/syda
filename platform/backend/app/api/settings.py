@@ -89,8 +89,9 @@ class KeySaveRequest(ConnectionFields):
 
 
 class ConnectionUpdate(ConnectionFields):
-    # None or empty keeps the saved key.
+    # None or empty keeps the saved key / model.
     key: str | None = None
+    model: str | None = None
 
 
 class ModelUpdate(BaseModel):
@@ -460,7 +461,7 @@ async def save_key(request: KeySaveRequest, db: Session = Depends(get_db), user:
 
 @router.put("/connection/{provider}")
 async def update_connection(provider: str, request: ConnectionUpdate, db: Session = Depends(get_db), user: User = Depends(require_authenticated)):
-    """Change a saved connection's URL, headers or options; omitted fields keep their saved values."""
+    """Change a saved connection's key, URL, headers, options or model; omitted fields keep their saved values."""
     saved = _saved_connection(db, user, provider)
     headers = saved["headers"] if request.headers is None else (_clean_headers(request.headers) or {})
     key = _clean_key(request.key) if request.key else saved["key"]
@@ -470,7 +471,8 @@ async def update_connection(provider: str, request: ConnectionUpdate, db: Sessio
         base_url = _validated_base_url(request.base_url) if (request.base_url or provider in URL_REQUIRED) else None
     else:
         base_url = saved["base_url"]
-    connection = _connection(provider, key, base_url, headers, _options(request, saved["options"]), saved["model"])
+    model = _clean_model(request.model) if request.model else saved["model"]
+    connection = _connection(provider, key, base_url, headers, _options(request, saved["options"]), model)
     await _check_model(connection)
     _save_connection(db, user, connection)
     db.commit()

@@ -114,19 +114,21 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-Open `http://localhost:3000`, create an account, and add an LLM provider key
-under **Settings**. Keys are stored encrypted per user.
+Open `http://localhost:3000`, create an account, and connect an AI provider
+under **Connections → AI models**. Keys are stored encrypted per user. The model
+menu in the chat box picks which connected provider and model chats and runs
+use; the choice is saved to the account.
 
 #### AI gateways, custom models and Azure
 
-**Settings → Add an API key → Show advanced connection** covers models that
+**Connections → AI models → Connect → Advanced options** covers models that
 aren't reached directly with a provider key:
 
-- **Gateway URL** — a company AI gateway or proxy (LiteLLM, Portkey, Kong,
-  your own) that speaks OpenAI's, Anthropic's or Gemini's API format. Pick
-  that provider and enter the gateway's URL: OpenAI format includes `/v1`
-  (`https://gateway.example.com/v1`); Anthropic and Gemini format is the root
-  the API paths are added to (`https://gateway.example.com`).
+- **Custom base URL** — a company AI gateway or proxy (LiteLLM, Portkey, Kong,
+  your own) that accepts the same requests as OpenAI, Anthropic or Gemini.
+  Connect that provider and enter the gateway's URL: for OpenAI it includes
+  `/v1` (`https://gateway.example.com/v1`); for Anthropic and Gemini it is the
+  root the API paths are added to (`https://gateway.example.com`).
 - **Custom headers** — up to 10, for gateway sign-in or routing (for example
   `x-portkey-api-key` or a team header). Values are encrypted like keys and
   only their names are shown again. With headers, the API key is optional.
@@ -137,8 +139,9 @@ aren't reached directly with a provider key:
   in the provider's list (or a service without a list) is checked with one
   short test request before it is saved.
 
-**Connection** on a saved provider edits these later; leaving the key or
-headers empty keeps the saved ones. Gateway URLs go through the same address
+**Edit** on a connected provider opens the same form, with the key, these
+options and the model; leaving the key or headers empty keeps the saved ones,
+and one save checks and stores them together. Gateway URLs go through the same address
 checks as database connections (see `SYDA_ALLOW_PRIVATE_NETWORKS`), and model
 clients don't follow redirects.
 

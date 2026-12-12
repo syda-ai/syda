@@ -967,7 +967,7 @@ def _agent(provider: Mapping[str, Any], output_type: Any, system_prompt: str) ->
 def _model_failure(error: Exception) -> TemplateImportError:
     status = getattr(error, "status_code", None)
     if status in (401, 403):
-        return TemplateImportError("Your AI model rejected the request. Check its key in Settings.")
+        return TemplateImportError("Your AI model rejected the request. Check its key in Connections.")
     if status == 429:
         return TemplateImportError("Your AI model is busy or out of quota. Try again in a minute.")
     if type(error).__name__ in ("UnexpectedModelBehavior", "ToolRetryError"):
@@ -1025,7 +1025,7 @@ async def import_sample(
 
     if not has_model:
         raise TemplateImportError(
-            "Connect an AI model in Settings to rebuild a template from a sample. Fillable PDF forms work without one."
+            "Connect an AI model in Connections to rebuild a template from a sample. Fillable PDF forms work without one."
         )
 
     def assemble(result: RebuiltTemplate) -> Dict[str, Any]:

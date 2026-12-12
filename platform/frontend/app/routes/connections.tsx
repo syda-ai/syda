@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router";
 
 import type { Route } from "./+types/connections";
+import { AiProviders } from "~/components/studio/ai-providers";
 import { AppShell } from "~/components/studio/app-shell";
 import { ConnectionDialog, DdlDialog, newProfile, useLiveProfiles, type Profile, type SchemaSource } from "~/components/studio/live-connections";
 import { SchemaExplorer } from "~/components/studio/schema-explorer";
@@ -27,16 +28,17 @@ export default function Connections() {
 
   return <AppShell title="Connections">
     <main className="min-h-0 flex-1 overflow-y-auto px-5 py-6 sm:px-8">
-      <div className="mx-auto flex max-w-5xl flex-col gap-5">
+      <div className="mx-auto flex max-w-3xl flex-col gap-5">
+        <AiProviders />
         <Card>
           <CardHeader>
-            <CardTitle>Database connections</CardTitle>
+            <CardTitle>Databases</CardTitle>
             <CardDescription>PostgreSQL, MySQL, Oracle, or SQL Server. Syda reads table structure only, never records, and never saves passwords. Database not reachable from Syda? Paste its DDL instead.</CardDescription>
-            {profiles.length > 0 && <CardAction className="flex gap-2"><Button size="sm" variant="outline" onClick={() => setPasting(true)}>Paste DDL</Button><Button size="sm" onClick={() => edit(newProfile())}>Add connection</Button></CardAction>}
+            {profiles.length > 0 && <CardAction className="flex gap-2"><Button size="sm" variant="outline" onClick={() => setPasting(true)}>Paste DDL</Button><Button size="sm" variant="outline" onClick={() => edit(newProfile())}>Add database</Button></CardAction>}
           </CardHeader>
           <CardContent>
             {profiles.length === 0
-              ? <Empty><EmptyHeader><EmptyTitle>No connections yet</EmptyTitle></EmptyHeader><div className="flex flex-wrap justify-center gap-2"><Button onClick={() => edit(newProfile())}>Add connection</Button><Button variant="outline" onClick={() => setPasting(true)}>Paste DDL</Button></div></Empty>
+              ? <Empty><EmptyHeader><EmptyTitle>No databases yet</EmptyTitle></EmptyHeader><div className="flex flex-wrap justify-center gap-2"><Button variant="outline" onClick={() => edit(newProfile())}>Add database</Button><Button variant="secondary" onClick={() => setPasting(true)}>Paste DDL</Button></div></Empty>
               : <ul className="divide-y rounded-xl border text-sm">{profiles.map(p => <li key={p.id} className="flex flex-col gap-2 px-3 py-2 sm:flex-row sm:items-center sm:gap-3">
                   <div className="min-w-0 sm:flex-1">
                     <div className="flex items-center gap-2"><span className="truncate font-medium">{p.name}</span><Badge variant="outline" className="shrink-0">{p.dialect}</Badge></div>

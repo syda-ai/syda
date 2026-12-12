@@ -291,3 +291,29 @@ def test_keys_of_three_or_more_characters_are_accepted(user, model_lists):
     detected = client.post("/api/settings/detect", json={"key": "abc", "provider": "openai"})
     assert detected.status_code == 200, detected.text
     assert seen[-1].headers["authorization"] == "Bearer abc"
+
+
+def test_one_edit_changes_key_and_model_together(user, model_lists, test_calls):
+    client, user_id = user
+    routes, seen = model_lists
+    calls, result = test_calls
+    routes["https://api.anthropic.com/v1/models"] = (200, {"data": [{"id": "claude-haiku-4-5"}, {"id": "claude-sonnet-5-5"}]})
+    assert client.post("/api/settings/credentials", json={"key": "sk-ant-old-key", "provider": "anthropic", "model": "claude-haiku-4-5"}).status_code == 200
+
+    edited = client.put("/api/settings/connection/anthropic", json={"key": "sk-ant-new-key", "model": "claude-sonnet-5-5"})
+    assert edited.status_code == 200, edited.text
+    assert _provider(edited.json(), "anthropic")["model"] == "claude-sonnet-5-5"
+    # The new model was checked against the provider's list using the new key.
+    assert seen[-1].headers["x-api-key"] == "sk-ant-new-key"
+    with database.SessionLocal() as db:
+        resolved = resolve_provider(db, user_id)
+    assert resolved["key"] == "sk-ant-new-key" and resolved["model"] == "claude-sonnet-5-5"
+
+    # A failed check saves nothing.
+    result["error"] = HTTPException(status_code=422, detail="Anthropic has no model or deployment named 'nope'.")
+    refused = client.put("/api/settings/connection/anthropic", json={"key": "sk-ant-third-key", "model": "nope"})
+    assert refused.status_code == 422
+    assert calls[-1]["key"] == "sk-ant-third-key" and calls[-1]["model"] == "nope"
+    with database.SessionLocal() as db:
+        resolved = resolve_provider(db, user_id)
+    assert resolved["key"] == "sk-ant-new-key" and resolved["model"] == "claude-sonnet-5-5"
