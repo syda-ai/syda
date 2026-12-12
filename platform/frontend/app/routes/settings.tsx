@@ -195,7 +195,14 @@ export default function Settings() {
 
   const urlRequired = manualProvider === "azureopenai" || manualProvider === "openai_compatible";
   const hasHeaders = connection.headers.some((row) => row.name.trim() && row.value.trim());
-  const canCheck = (keyInput.trim().length >= 8 || (hasHeaders && !!manualProvider)) && (!urlRequired || !!connection.baseUrl.trim());
+  const keyReady = keyInput.trim().length >= 8 || (hasHeaders && !!manualProvider);
+  const urlReady = !urlRequired || !!connection.baseUrl.trim();
+  const canCheck = keyReady && urlReady;
+  // Say what's missing whenever Verify can't be pressed yet.
+  const checkHint = canCheck ? undefined
+    : !keyReady && keyInput.trim() ? "That key looks too short. Paste the full API key."
+    : !keyReady ? (urlRequired ? `Paste your API key and the ${urlLabel(manualProvider).label} to verify.` : "Paste your API key to verify.")
+    : `Add the ${urlLabel(manualProvider).label.replace(" (optional)", "")} under Advanced options to verify.`;
 
   const detectKey = () => run(async () => {
     const body = await send("/api/settings/detect", "POST", { key: keyInput.trim(), provider: manualProvider || undefined, ...connectionPayload(connection, manualProvider, true) });
@@ -286,7 +293,8 @@ export default function Settings() {
               {needsProvider && <p className="text-xs text-muted-foreground">Choose the provider for this key so Syda can verify it with the right service.</p>}
               <Button aria-expanded={showAdvanced} className="h-auto min-h-9 w-full justify-between whitespace-normal py-1.5 text-left" onClick={() => setShowAdvanced(!showAdvanced)} type="button" variant="secondary"><span>Advanced options <span className="font-normal text-muted-foreground">· gateway URL, headers, Azure</span></span><ChevronDown aria-hidden className={`transition-transform ${showAdvanced ? "rotate-180" : ""}`} /></Button>
               {showAdvanced && <div className="rounded-md border bg-background p-3"><ConnectionFields headersOpen onChange={(next) => { setConnection(next); setDetected(undefined); }} providerId={manualProvider || detected?.provider || "openai"} value={connection} /></div>}
-              <Button disabled={!canCheck || detecting || saving} onClick={() => void detectKey()} variant={detected ? "outline" : "default"}>{detecting ? "Checking…" : manualProvider ? "Verify connection" : "Detect provider"}</Button>
+              <Button aria-describedby={checkHint ? "verify-hint" : undefined} disabled={!canCheck || detecting || saving} onClick={() => void detectKey()} variant={detected ? "outline" : "default"}>{detecting ? "Checking…" : manualProvider ? "Verify connection" : "Detect provider"}</Button>
+              {!detected && checkHint && !detecting && <p className="text-xs text-muted-foreground" id="verify-hint">{checkHint}</p>}
               {!detected && errorAt("add")}
               {detected && <div className="space-y-3 rounded-lg border-[1.5px] border-success-fill bg-card p-3">
                 <div className="space-y-1.5"><StatusMessage tone="success">{detected.providerName} connected</StatusMessage><p className="text-xs text-muted-foreground">{detected.listed ? `Key verified · ${detected.models.length} available text models` : "Reached the service · it doesn't list models, so enter the model or deployment name"}</p></div>
