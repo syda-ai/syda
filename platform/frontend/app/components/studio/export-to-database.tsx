@@ -4,6 +4,7 @@ import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "~/components/ui/dialog";
 import { useLiveProfiles } from "./live-connections";
+import { StatusMessage } from "~/components/studio/status";
 
 type ExportResult = { tablesExported: string[]; totalRows: number };
 
@@ -36,11 +37,11 @@ export function ExportToDatabase({ jobId }: { jobId: string }) {
     <Button size="sm" variant="outline" onClick={() => setOpen(true)}>Export to database</Button>
     <Dialog open={open} onOpenChange={close}><DialogContent className="w-[calc(100%-2rem)] max-w-lg">
       <DialogHeader><DialogTitle>Export to database</DialogTitle><DialogDescription>Write every generated table into a saved connection, parents before children.</DialogDescription></DialogHeader>
-      {!profiles.length ? <p className="text-sm text-muted-foreground">No saved connections yet. <Link className="underline" to="/connections">Add one on the Connections page</Link>, then come back.</p> : <div className="grid gap-3">
+      {!profiles.length ? <p className="text-sm text-muted-foreground">No saved connections yet. <Link className="font-semibold text-link underline decoration-[1.5px] underline-offset-3" to="/connections">Add one on the Connections page</Link>, then come back.</p> : <div className="grid gap-3">
         <label className="flex flex-col gap-1 text-xs">Connection<select className="h-9 rounded-xl border bg-background px-3" disabled={busy} value={profile?.id} onChange={e => setProfileId(e.target.value)}>{profiles.map(p => <option key={p.id} value={p.id}>{p.name} — {p.dialect} · {p.host}/{p.database}</option>)}</select></label>
         <label className="flex flex-col gap-1 text-xs">Password for {profile?.username}<Input type="password" autoComplete="off" disabled={busy} value={password} onChange={e => setPassword(e.target.value)} /></label>
         <label className="flex flex-col gap-1 text-xs">If a table already exists<select className="h-9 rounded-xl border bg-background px-3" disabled={busy} value={ifExists} onChange={e => setIfExists(e.target.value as typeof ifExists)}><option value="append">Append rows</option><option value="replace">Replace table (drops existing data)</option><option value="fail">Stop without writing</option></select></label>
-        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        {error && <StatusMessage tone="destructive">{error}</StatusMessage>}
         {result && <p role="status" className="text-sm">Exported {result.totalRows.toLocaleString()} rows to {result.tablesExported.join(", ")}.</p>}
         <Button disabled={busy || !password} onClick={() => void exportData()}>{busy ? "Exporting…" : "Export"}</Button>
       </div>}

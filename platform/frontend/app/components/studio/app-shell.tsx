@@ -27,6 +27,7 @@ import {
   SidebarRail,
   SidebarTrigger,
 } from "~/components/ui/sidebar";
+import { SydaMark } from "~/components/studio/status";
 import type { SavedConversationSummary } from "~/lib/studio-types";
 import type { StudioAccount } from "~/routes/studio-layout";
 
@@ -116,15 +117,15 @@ export function AppShell({
       <Sidebar collapsible="icon">
         <SidebarHeader className="gap-3 p-3">
           <Link className="flex h-8 items-center gap-2 px-1" to="/app" aria-label="Syda workspace">
-            <span className="flex size-6 items-center justify-center bg-primary text-primary-foreground"><HugeiconsIcon icon={AiMagicIcon} strokeWidth={2} /></span>
-            <span className="text-sm font-semibold tracking-[-0.02em] group-data-[collapsible=icon]:hidden">Syda</span>
+            <SydaMark className="text-sidebar-primary" />
+            <span className="font-heading text-lg font-bold tracking-[-0.03em] group-data-[collapsible=icon]:hidden">Syda</span>
           </Link>
           {onNewScenario ? (
-            <Button className="w-full group-data-[collapsible=icon]:px-0" onClick={onNewScenario} variant="outline">
+            <Button className="w-full border-sidebar-primary bg-sidebar-primary text-sidebar-primary-foreground hover:bg-sidebar-primary/85 group-data-[collapsible=icon]:px-0" onClick={onNewScenario}>
               <HugeiconsIcon data-icon="inline-start" icon={Add01Icon} strokeWidth={2} /><span className="group-data-[collapsible=icon]:hidden">New scenario</span>
             </Button>
           ) : (
-            <Link className={buttonVariants({ variant: "outline", className: "w-full group-data-[collapsible=icon]:px-0" })} to="/app">
+            <Link className={buttonVariants({ className: "w-full border-sidebar-primary! bg-sidebar-primary! text-sidebar-primary-foreground! hover:bg-sidebar-primary/85! group-data-[collapsible=icon]:px-0" })} to="/app">
               <HugeiconsIcon data-icon="inline-start" icon={Add01Icon} strokeWidth={2} /><span className="group-data-[collapsible=icon]:hidden">New scenario</span>
             </Link>
           )}
@@ -151,7 +152,7 @@ export function AppShell({
                   />)}
                 </SidebarMenu>
               ) : (
-                <p className="px-2 py-1 text-xs text-muted-foreground group-data-[collapsible=icon]:hidden">Your chats will appear here.</p>
+                <p className="px-2 py-1 text-xs text-sidebar-muted group-data-[collapsible=icon]:hidden">Your chats will appear here.</p>
               )}
             </SidebarGroupContent>
           </SidebarGroup>
@@ -178,7 +179,7 @@ export function AppShell({
           <div className="flex min-w-0 items-center gap-2">
             <SidebarTrigger />
             <Separator className="h-4" orientation="vertical" />
-            <h1 className="min-w-0 truncate text-sm font-medium">{title}</h1>
+            <h1 className="min-w-0 truncate text-base font-semibold">{title}</h1>
           </div>
           {headerActions && <div className="flex items-center gap-2">{headerActions}</div>}
         </header>

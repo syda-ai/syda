@@ -19,6 +19,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/components/ui/tabs";
 import { Textarea } from "~/components/ui/textarea";
 import type { ScenarioConfiguration, SchemaTable } from "~/lib/studio-types";
 import { DocumentBuilderDialog, FORMAT_LABELS, UPLOADED_LABELS, documentSettings, useDocumentTypes, type DocumentSettings } from "~/components/studio/document-builder";
+import { StatusMessage } from "~/components/studio/status";
 
 const fieldTypes = ["text", "integer", "float", "boolean", "date", "datetime", "email", "foreign_key"];
 
@@ -96,7 +97,7 @@ function DocumentTemplatePanel({ tableName, table, schemas, onChange, onEdit }: 
       <section aria-label={`Document template for ${tableName}`} className="flex flex-col gap-3 rounded-2xl border p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="flex items-center gap-2 text-sm font-medium">Document template<Badge variant="secondary">{typeLabel}</Badge></h3>
-          <Button onClick={removeTemplate} size="sm" type="button" variant="ghost">Remove template</Button>
+          <Button onClick={removeTemplate} size="sm" type="button" variant="secondary">Remove template</Button>
         </div>
         <FieldDescription>
           Each generated {tableName} row fills a copy of your uploaded PDF form ({Object.keys(form.fields ?? {}).length} form fields) and
@@ -115,11 +116,11 @@ function DocumentTemplatePanel({ tableName, table, schemas, onChange, onEdit }: 
             <SelectTrigger className="w-24" aria-label="Document format"><SelectValue /></SelectTrigger>
             <SelectContent><SelectGroup><SelectItem value="pdf">PDF</SelectItem><SelectItem value="html">HTML</SelectItem></SelectGroup></SelectContent>
           </Select>
-          <Button onClick={removeTemplate} size="sm" type="button" variant="ghost">Remove template</Button>
+          <Button onClick={removeTemplate} size="sm" type="button" variant="secondary">Remove template</Button>
         </div>
       </div>
       <FieldDescription>Each generated {tableName} row becomes one document. {onEdit ? "Edit document changes its type, fields and name and rebuilds the HTML. " : ""}Fields linked through a foreign key show the parent row&apos;s values.</FieldDescription>
-      {preview.problem && <p className="rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive" role="alert">{preview.problem}</p>}
+      {preview.problem && <StatusMessage tone="destructive">{preview.problem}</StatusMessage>}
       <iframe className="h-[28rem] w-full rounded-2xl border bg-white lg:h-[36rem]" sandbox="" srcDoc={preview.html ?? ""} title={`${tableName} template preview`} />
       <details className="group rounded-xl border px-3 py-2" open={!table.__document_type__}>
         <summary className="cursor-pointer text-sm font-medium">Advanced: edit HTML</summary>
@@ -129,7 +130,7 @@ function DocumentTemplatePanel({ tableName, table, schemas, onChange, onEdit }: 
           <FieldDescription>Jinja in syda&apos;s sandbox: use {"{{ field }}"} for this table&apos;s fields and {"{% if field %}…{% endif %}"} for optional ones. Styles must be inline; external files and URLs are not loaded.</FieldDescription>
         </Field>
       </details>
-      {!/^[A-Za-z0-9_-]+$/.test(tableName) && <p className="text-xs text-destructive" role="alert">Document table names may only use letters, digits, _ and -.</p>}
+      {!/^[A-Za-z0-9_-]+$/.test(tableName) && <StatusMessage tone="destructive">Document table names may only use letters, digits, _ and -.</StatusMessage>}
     </section>
   );
 }
@@ -303,7 +304,7 @@ export function SchemaEditor({
               <FieldDescription>{fields.length} fields in {tableName}</FieldDescription>
               <div className="flex items-center gap-2">
                 {!table.__template__ && (
-                  <Button onClick={() => updateTable(tableName, { ...table, __template__: true, __template_source__: starterTemplate(tableName, fields.map(([name]) => name)), __output_file_type__: "pdf" })} size="sm" type="button" variant="ghost">
+                  <Button onClick={() => updateTable(tableName, { ...table, __template__: true, __template_source__: starterTemplate(tableName, fields.map(([name]) => name)), __output_file_type__: "pdf" })} size="sm" type="button" variant="secondary">
                     Make document table
                   </Button>
                 )}

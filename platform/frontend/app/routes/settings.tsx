@@ -3,7 +3,7 @@ import { ChevronDown } from "lucide-react";
 
 import type { Route } from "./+types/settings";
 import { AppShell } from "~/components/studio/app-shell";
-import { Badge } from "~/components/ui/badge";
+import { StatusBadge, StatusMessage } from "~/components/studio/status";
 import { Button } from "~/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "~/components/ui/card";
 import { Spinner } from "~/components/ui/spinner";
@@ -33,7 +33,7 @@ type WorkspaceSettings = {
 type HeaderRow = { name: string; value: string };
 type Connection = { baseUrl: string; apiVersion: string; headers: HeaderRow[]; timeout: string; maxRetries: string; temperature: string; topP: string };
 
-const inputClass = "h-9 min-w-0 rounded-md border bg-background px-3 text-sm";
+const inputClass = "h-10 min-w-0 rounded-lg border-[1.5px] border-input bg-card px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30";
 const emptyConnection = (): Connection => ({ baseUrl: "", apiVersion: "", headers: [], timeout: "", maxRetries: "", temperature: "", topP: "" });
 const OTHER_MODEL = "__other__";
 
@@ -96,12 +96,12 @@ function ConnectionFields({ providerId, value, onChange, savedHeaderNames, heade
       <input aria-label="Azure API version" className={`${inputClass} w-full`} onChange={(event) => set({ apiVersion: event.target.value })} placeholder="2024-10-21" value={value.apiVersion} /></label>}
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-xs font-medium">Custom headers</span>
-        {headersOpen && value.headers.length < 10 && <Button onClick={() => set({ headers: [...value.headers, { name: "", value: "" }] })} size="sm" type="button" variant="ghost">Add header</Button>}</div>
-      {!headersOpen && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><span>{savedHeaderNames?.length ? `Saved: ${savedHeaderNames.join(", ")}` : "None saved"}</span><Button onClick={onReplaceHeaders} size="sm" type="button" variant="ghost">{savedHeaderNames?.length ? "Replace headers" : "Add headers"}</Button></div>}
+        {headersOpen && value.headers.length < 10 && <Button onClick={() => set({ headers: [...value.headers, { name: "", value: "" }] })} size="sm" type="button" variant="secondary">Add header</Button>}</div>
+      {!headersOpen && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><span>{savedHeaderNames?.length ? `Saved: ${savedHeaderNames.join(", ")}` : "None saved"}</span><Button onClick={onReplaceHeaders} size="sm" type="button" variant="secondary">{savedHeaderNames?.length ? "Replace headers" : "Add headers"}</Button></div>}
       {headersOpen && value.headers.map((row, index) => <div className="flex flex-wrap gap-2" key={index}>
         <input aria-label={`Header ${index + 1} name`} autoComplete="off" className={`${inputClass} w-40 flex-1`} onChange={(event) => setHeader(index, { name: event.target.value })} placeholder="x-api-key" value={row.name} />
         <input aria-label={`Header ${index + 1} value`} autoComplete="off" className={`${inputClass} w-40 flex-[2]`} onChange={(event) => setHeader(index, { value: event.target.value })} placeholder="Value" type="password" value={row.value} />
-        <Button aria-label={`Remove header ${index + 1}`} onClick={() => set({ headers: value.headers.filter((_, i) => i !== index) })} size="sm" type="button" variant="ghost">Remove</Button>
+        <Button aria-label={`Remove header ${index + 1}`} onClick={() => set({ headers: value.headers.filter((_, i) => i !== index) })} size="sm" type="button" variant="secondary">Remove</Button>
       </div>)}
       {headersOpen && <p className="text-xs text-muted-foreground">For gateway sign-in or routing. Values are encrypted like keys and never shown again.{savedHeaderNames?.length ? " Saving replaces all saved headers." : ""}</p>}
     </div>
@@ -178,7 +178,7 @@ export default function Settings() {
     } finally { busy(false); }
   }
 
-  const errorAt = (at: string) => error?.at === at ? <p data-error-note role="alert" className="w-full scroll-mb-6 text-sm text-destructive">{error.message}</p> : null;
+  const errorAt = (at: string) => error?.at === at ? <div className="w-full scroll-mb-6" data-error-note><StatusMessage tone="destructive">{error.message}</StatusMessage></div> : null;
 
   // A new error may land below the fold (the add panel sits at the bottom); bring it into view.
   useEffect(() => {
@@ -276,7 +276,7 @@ export default function Settings() {
 
   function renderAddPanel(inRow: boolean) {
     return <div data-add-panel className={`space-y-3 rounded-lg border bg-muted/20 p-3 scroll-my-4 ${inRow ? "w-full sm:ml-7 sm:w-[calc(100%-1.75rem)]" : ""}`}>
-              <div className="flex items-center justify-between gap-3"><p className="text-sm font-medium">{inRow ? `Connect ${(settings?.providers ?? []).find((item) => item.id === addingFor)?.name ?? "provider"}` : "Connect a model provider"}</p><Button onClick={() => { setAddingFor(undefined); resetAddForm(); }} size="sm" variant="ghost">Cancel</Button></div>
+              <div className="flex items-center justify-between gap-3"><p className="text-sm font-medium">{inRow ? `Connect ${(settings?.providers ?? []).find((item) => item.id === addingFor)?.name ?? "provider"}` : "Connect a model provider"}</p><Button onClick={() => { setAddingFor(undefined); resetAddForm(); }} size="sm" variant="secondary">Cancel</Button></div>
               <div className="flex flex-wrap gap-2">
                 {!inRow && <select aria-label="Provider for this key" className={`${inputClass} w-full px-2 sm:w-auto sm:min-w-40`} onChange={(event) => { setManualProvider(event.target.value); setDetected(undefined); setNeedsProvider(false); setError(undefined); if (event.target.value === "azureopenai" || event.target.value === "openai_compatible") setShowAdvanced(true); }} value={manualProvider}>
                   <option value="">Detect from key</option>{(settings?.providers ?? []).map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}
@@ -284,12 +284,12 @@ export default function Settings() {
                 <input aria-label="API key" autoComplete="off" className={`${inputClass} w-full sm:w-auto sm:flex-1`} onChange={(event) => { setKeyInput(event.target.value); setDetected(undefined); setNeedsProvider(false); setError(undefined); }} placeholder={hasHeaders ? "API key (optional with headers)" : "Paste API key"} type="password" value={keyInput} />
               </div>
               {needsProvider && <p className="text-xs text-muted-foreground">Choose the provider for this key so Syda can verify it with the right service.</p>}
-              <Button aria-expanded={showAdvanced} className="h-auto min-h-9 w-full justify-between whitespace-normal py-1.5 text-left" onClick={() => setShowAdvanced(!showAdvanced)} type="button" variant="outline"><span>Advanced options <span className="font-normal text-muted-foreground">· gateway URL, headers, Azure</span></span><ChevronDown aria-hidden className={`transition-transform ${showAdvanced ? "rotate-180" : ""}`} /></Button>
+              <Button aria-expanded={showAdvanced} className="h-auto min-h-9 w-full justify-between whitespace-normal py-1.5 text-left" onClick={() => setShowAdvanced(!showAdvanced)} type="button" variant="secondary"><span>Advanced options <span className="font-normal text-muted-foreground">· gateway URL, headers, Azure</span></span><ChevronDown aria-hidden className={`transition-transform ${showAdvanced ? "rotate-180" : ""}`} /></Button>
               {showAdvanced && <div className="rounded-md border bg-background p-3"><ConnectionFields headersOpen onChange={(next) => { setConnection(next); setDetected(undefined); }} providerId={manualProvider || detected?.provider || "openai"} value={connection} /></div>}
               <Button disabled={!canCheck || detecting || saving} onClick={() => void detectKey()} variant={detected ? "outline" : "default"}>{detecting ? "Checking…" : manualProvider ? "Verify connection" : "Detect provider"}</Button>
               {!detected && errorAt("add")}
-              {detected && <div className="space-y-3 rounded-md border border-primary bg-primary/5 p-3">
-                <div><p className="text-sm font-medium">{detected.providerName} connected</p><p className="text-xs text-muted-foreground">{detected.listed ? `Key verified · ${detected.models.length} available text models` : "Reached the service · it doesn't list models, so enter the model or deployment name"}</p></div>
+              {detected && <div className="space-y-3 rounded-lg border-[1.5px] border-success-fill bg-card p-3">
+                <div className="space-y-1.5"><StatusMessage tone="success">{detected.providerName} connected</StatusMessage><p className="text-xs text-muted-foreground">{detected.listed ? `Key verified · ${detected.models.length} available text models` : "Reached the service · it doesn't list models, so enter the model or deployment name"}</p></div>
                 <div className="flex flex-wrap items-start gap-2">
                   <ModelPicker key={`new-${detected.provider}-${detected.listed}`} label="Model for new key" listed={detected.listed} models={detected.models} onChange={setSelectedModel} value={selectedModel} />
                   <Button disabled={saving || !selectedModel.trim()} onClick={() => void saveKey()}>{saving ? "Saving…" : "Save key and use model"}</Button>
@@ -313,28 +313,28 @@ export default function Settings() {
                 const provider = choice.provider;
                 const selected = settings.preferredProvider === choice.id;
                 const extras = provider ? [provider.baseUrl, provider.headerNames.length ? `${provider.headerNames.length} header${provider.headerNames.length === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ") : "";
-                return <div className={`flex flex-wrap items-center gap-3 px-3 py-3 ${selected ? "bg-primary/5" : ""}`} key={choice.id}>
+                return <div className={`flex flex-wrap items-center gap-3 px-3 py-3 ${selected ? "bg-selected" : ""}`} key={choice.id}>
                   <button type="button" role="radio" aria-checked={selected} disabled={!choice.available || saving} onClick={() => void chooseProvider(choice.id)} className="flex min-w-0 flex-1 items-center gap-3 text-left disabled:cursor-not-allowed disabled:opacity-60">
-                    <span className={`flex size-4 shrink-0 items-center justify-center rounded-full border ${selected ? "border-primary" : "border-muted-foreground/50"}`}>{selected && <span className="size-2 rounded-full bg-primary" />}</span>
-                    <span className="min-w-0 flex-1"><span className="flex flex-wrap items-center gap-2 text-sm font-medium">{choice.name}</span><span className="mt-0.5 block truncate text-xs text-muted-foreground">{choice.detail}{extras ? ` · ${extras}` : ""}</span></span>
+                    <span className={`flex size-[18px] shrink-0 items-center justify-center rounded-full border-[1.5px] ${selected ? "border-primary bg-primary" : choice.available ? "border-input" : "border-dashed border-input"}`}>{selected && <span className="size-[7px] rounded-full bg-primary-foreground" />}</span>
+                    <span className="min-w-0 flex-1"><span className="flex flex-wrap items-center gap-2 text-sm font-medium">{choice.name}</span><span className={`mt-0.5 block truncate text-xs text-muted-foreground ${provider?.model ? "font-mono" : ""}`}>{choice.detail}{extras ? ` · ${extras}` : ""}</span></span>
                   </button>
                   {provider && <div className="flex w-full flex-wrap items-center gap-1.5 pl-7 sm:w-auto sm:shrink-0 sm:pl-0">
-                    <Badge variant={provider.configured ? "secondary" : "outline"}>{provider.configured ? "Connected" : "Key needed"}</Badge>
+                    {provider.configured ? <StatusBadge tone="success">Connected</StatusBadge> : <StatusBadge sign="needed" tone="neutral">Key needed</StatusBadge>}
                     {provider.configured ? <>
                       <Button disabled={detecting || saving} onClick={() => void showModels(provider.id)} size="sm" variant="outline">Model</Button>
                       <Button disabled={saving} onClick={() => openConnection(provider)} size="sm" variant="outline">Connection</Button>
-                      {provider.source === "user" && <Button disabled={saving} onClick={() => void removeKey(provider.id)} size="sm" variant="ghost">Remove</Button>}
+                      {provider.source === "user" && <Button disabled={saving} onClick={() => void removeKey(provider.id)} size="sm" variant="destructive">Remove</Button>}
                     </> : <Button disabled={saving} onClick={() => openAddForm(provider.id, provider.urlRequired)} size="sm" variant="outline">Add key</Button>}
                   </div>}
                   {provider && editingModel === provider.id && <div className="flex w-full flex-wrap items-start gap-2 pl-7">
                     <ModelPicker key={`model-${provider.id}`} label={`${provider.name} model`} listed={availableModels.listed} models={availableModels.models} onChange={setSelectedModel} value={selectedModel} />
-                    <Button disabled={saving || !selectedModel.trim()} onClick={() => void saveModel()} size="sm">Save model</Button><Button onClick={() => { setEditingModel(undefined); setError(undefined); }} size="sm" variant="ghost">Cancel</Button>
+                    <Button disabled={saving || !selectedModel.trim()} onClick={() => void saveModel()} size="sm">Save model</Button><Button onClick={() => { setEditingModel(undefined); setError(undefined); }} size="sm" variant="secondary">Cancel</Button>
                   </div>}
                   {provider && editingConnection === provider.id && <div className="w-full space-y-3 rounded-md border bg-muted/20 p-3 sm:ml-7 sm:w-[calc(100%-1.75rem)]">
                     <ConnectionFields headersOpen={replaceHeaders} onChange={setEditConnection} onReplaceHeaders={() => { setReplaceHeaders(true); setEditConnection({ ...editConnection, headers: [{ name: "", value: "" }] }); }} providerId={provider.id} savedHeaderNames={provider.headerNames} value={editConnection} />
                     <label className="block space-y-1"><span className="text-xs font-medium">New API key (optional)</span>
                       <input aria-label="New API key" autoComplete="off" className={`${inputClass} w-full`} onChange={(event) => setNewKey(event.target.value)} placeholder="Leave empty to keep the saved key" type="password" value={newKey} /></label>
-                    <div className="flex flex-wrap gap-2"><Button disabled={saving} onClick={() => void saveConnection()} size="sm">{saving ? "Checking…" : "Save connection"}</Button><Button onClick={() => { setEditingConnection(undefined); setError(undefined); }} size="sm" variant="ghost">Cancel</Button></div>
+                    <div className="flex flex-wrap gap-2"><Button disabled={saving} onClick={() => void saveConnection()} size="sm">{saving ? "Checking…" : "Save connection"}</Button><Button onClick={() => { setEditingConnection(undefined); setError(undefined); }} size="sm" variant="secondary">Cancel</Button></div>
                     <p className="text-xs text-muted-foreground">Saving checks the connection with the current model first.</p>
                   </div>}
                   {provider && addingFor === provider.id && renderAddPanel(true)}

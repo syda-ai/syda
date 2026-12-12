@@ -64,6 +64,7 @@ import {
 } from "~/components/ui/dialog";
 import { Progress, ProgressLabel, ProgressValue } from "~/components/ui/progress";
 import { AppShell } from "~/components/studio/app-shell";
+import { JobStatusBadge, RunMark, StatusMessage } from "~/components/studio/status";
 import { CleanMessageText } from "~/components/studio/clean-message-text";
 import { DataPreview } from "~/components/studio/data-preview";
 import { DocumentViewer, documentTables } from "~/components/studio/document-viewer";
@@ -322,7 +323,7 @@ function PromptComposer({
           value={value}
         />
         <div className="flex flex-wrap items-center gap-2 border-t px-3 py-3">
-          <label className="inline-flex h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border px-3 text-sm font-medium focus-within:ring-2 focus-within:ring-ring">
+          <label className="inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border-[1.5px] border-foreground bg-card px-3 text-sm font-semibold hover:bg-secondary focus-within:ring-3 focus-within:ring-ring/40">
             Attach<input className="sr-only" aria-label="Attach schema or sample" disabled={disabled || isLoading} type="file" accept=".csv,.json,.txt" onChange={e => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void handleAttachment(file); }} />
           </label>
           <Button aria-label={isLoading ? "Stop response" : "Send prompt"} title={isLoading ? "Stop response" : "Send prompt"} className="ml-auto shrink-0" disabled={!isLoading && (!value.trim() || disabled)} size="icon" type={isLoading ? "button" : "submit"} onClick={isLoading ? onStop : undefined}>
@@ -334,7 +335,7 @@ function PromptComposer({
         </Button>
         </div>
       </div>
-      {attachmentError && <p role="alert" className="mt-2 text-xs text-destructive">{attachmentError}</p>}
+      {attachmentError && <StatusMessage tone="destructive" className="mt-2">{attachmentError}</StatusMessage>}
       {referenceFileName && !attachmentError && <p role="status" className="mt-2 text-xs text-muted-foreground">Reference ready: {referenceFileName}</p>}
       {!compact && (
         <p className="mt-3 text-center text-xs text-muted-foreground">
@@ -552,15 +553,19 @@ function GenerationRunCard({ run }: { run: ChatRun }) {
   const failed = status === "failed";
 
   return (
-    <Card className="border-primary/20 shadow-none">
+    <Card className="shadow-none">
       <CardHeader>
-        <CardTitle>{complete ? "Dataset ready" : failed ? "Generation failed" : "Generating dataset"}</CardTitle>
+        <div className="flex items-center gap-3">
+          <RunMark job={job ?? { status, progress: 0 }} />
+          <CardTitle className="flex-1">{complete ? "Dataset ready" : failed ? "Generation failed" : "Generating dataset"}</CardTitle>
+          <JobStatusBadge job={job ?? { status, progress: 0 }} />
+        </div>
       </CardHeader>
       <CardContent className="space-y-3">
         {!complete && !failed && <Progress value={job?.progress ?? 10}><ProgressLabel>{job?.currentStage ?? "Starting generation worker…"}</ProgressLabel><ProgressValue>{(value) => value}</ProgressValue></Progress>}
-        {(error || (failed && job?.currentStage)) && <p className="text-xs text-destructive">{error ?? job?.currentStage}</p>}
+        {(error || (failed && job?.currentStage)) && <StatusMessage tone="destructive">{error ?? job?.currentStage}</StatusMessage>}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-[10px] text-muted-foreground">Run {run.jobId}</p>
+          <p className="font-mono text-[11px] text-muted-foreground">Run {run.jobId}</p>
           <div className="flex flex-wrap gap-2">
             {complete && (job?.downloadUrl || job?.filesAvailable) && <a className={buttonVariants({ size: "sm" })} href={job?.downloadUrl ?? `/api/download/${run.jobId}`}>Download dataset</a>}
             <Link className={buttonVariants({ size: "sm", variant: "outline" })} to={`/runs/${run.jobId}?tab=data`}>Browse full dataset</Link>

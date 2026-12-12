@@ -10,6 +10,7 @@ import {
 } from "@hugeicons/core-free-icons";
 
 import { Badge } from "~/components/ui/badge";
+import { StatusBadge } from "~/components/studio/status";
 import { Button } from "~/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "~/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "~/components/ui/empty";
@@ -22,26 +23,30 @@ type DisplayStatus = EvaluationMetric["status"] | "not_applicable";
 
 const statusPresentation = {
   pass: {
-    badgeClassName: "border-emerald-500/30 bg-emerald-500/10 text-emerald-500",
+    tone: "success",
+    sign: "done",
     icon: CheckmarkCircle02Icon,
-    label: "pass",
+    label: "Pass",
   },
   fail: {
-    badgeClassName: "",
+    tone: "destructive",
+    sign: "failed",
     icon: AlertCircleIcon,
-    label: "fail",
+    label: "Fail",
   },
   not_evaluated: {
-    badgeClassName: "text-muted-foreground",
+    tone: "neutral",
+    sign: "waiting",
     icon: MinusSignCircleIcon,
-    label: "not evaluated",
+    label: "Not evaluated",
   },
   not_applicable: {
-    badgeClassName: "text-muted-foreground",
+    tone: "neutral",
+    sign: "waiting",
     icon: InformationCircleIcon,
-    label: "not applicable",
+    label: "Not applicable",
   },
-} as const;
+} as const satisfies Record<string, { tone: "success" | "destructive" | "warning" | "neutral"; sign: "done" | "failed" | "waiting"; icon: unknown; label: string }>;
 
 function displayStatus(metric: EvaluationMetric): DisplayStatus {
   if (metric.key === "referential_integrity" && metric.value.toLowerCase() === "not applicable") {
@@ -104,13 +109,9 @@ export function EvaluationReport({ stats, jobId }: { stats?: JobStats; jobId?: s
             <CardTitle>Evaluation report</CardTitle>
             <CardDescription>Quality checks completed in {stats.durationSeconds}s for {stats.recordsGenerated.toLocaleString()} generated rows.</CardDescription>
           </div>
-          <Badge
-            className={reportPassed ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-500" : undefined}
-            variant={reportFailed ? "destructive" : "outline"}
-          >
-            <HugeiconsIcon data-icon="inline-start" icon={reportFailed ? AlertCircleIcon : reportPassed ? CheckmarkCircle02Icon : InformationCircleIcon} strokeWidth={2} />
-            {stats.evaluationResult === "partial" ? "Partial evaluation" : stats.evaluationResult}
-          </Badge>
+          <StatusBadge tone={reportFailed ? "destructive" : reportPassed ? "success" : "warning"}>
+            {stats.evaluationResult === "partial" ? "Partial evaluation" : reportPassed ? "Passed" : reportFailed ? "Failed" : stats.evaluationResult}
+          </StatusBadge>
         </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
@@ -183,7 +184,7 @@ export function EvaluationReport({ stats, jobId }: { stats?: JobStats; jobId?: s
                     <TableCell className="font-medium">{path.path}</TableCell>
                     <TableCell className="tabular-nums">{path.expectedInstances.toLocaleString()}</TableCell>
                     <TableCell className="tabular-nums">{path.actualInstances.toLocaleString()}</TableCell>
-                    <TableCell><Badge className={statusPresentation[path.status].badgeClassName} variant={path.status === "fail" ? "destructive" : "outline"}>{statusPresentation[path.status].label}</Badge></TableCell>
+                    <TableCell><StatusBadge sign={statusPresentation[path.status].sign} tone={statusPresentation[path.status].tone}>{statusPresentation[path.status].label}</StatusBadge></TableCell>
                     <TableCell className="max-w-xs whitespace-normal text-muted-foreground">{path.detail}</TableCell>
                   </TableRow>
                 ))}
@@ -212,10 +213,9 @@ export function EvaluationReport({ stats, jobId }: { stats?: JobStats; jobId?: s
                 <TableRow className={metric.status === "not_evaluated" ? "bg-muted/20" : undefined} key={metric.key}>
                   <TableCell className="font-medium">{metric.label}</TableCell>
                   <TableCell>
-                    <Badge className={presentation.badgeClassName} variant={status === "fail" ? "destructive" : "outline"}>
-                      <HugeiconsIcon data-icon="inline-start" icon={presentation.icon} strokeWidth={2} />
+                    <StatusBadge sign={presentation.sign} tone={presentation.tone}>
                       {presentation.label}
-                    </Badge>
+                    </StatusBadge>
                   </TableCell>
                   <TableCell className="tabular-nums">{metric.value}</TableCell>
                   <TableCell className="tabular-nums">{metric.violations}</TableCell>

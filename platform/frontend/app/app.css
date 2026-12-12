@@ -3,6 +3,8 @@
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/inter";
 @import "@fontsource-variable/figtree";
+@import "@fontsource-variable/bricolage-grotesque";
+@import "@fontsource-variable/red-hat-mono";
 
 @custom-variant dark (&:is(.dark, .dark *));
 
@@ -20,8 +22,22 @@ html:not(.dark) {
 }
 
 @theme inline {
-  --font-heading: var(--font-sans);
-  --font-sans: 'Figtree Variable', sans-serif;
+  /* Linked design language: Figtree for words, Bricolage for headings, Red Hat Mono for facts from data. */
+  --font-heading: 'Bricolage Grotesque Variable', 'Figtree Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-sans: 'Figtree Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Red Hat Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-selected: var(--selected);
+  --color-link: var(--link);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-success-fill: var(--success-fill);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-warning-fill: var(--warning-fill);
+  --color-destructive-soft: var(--destructive-soft);
+  --color-destructive-fill: var(--destructive-fill);
+  --color-neutral: var(--neutral);
+  --color-neutral-soft: var(--neutral-soft);
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -63,72 +79,101 @@ html:not(.dark) {
 }
 
 :root {
-  --background: oklch(0.98 0.002 160);
-  --foreground: oklch(0.148 0.004 228.8);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.148 0.004 228.8);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.148 0.004 228.8);
-  --primary: oklch(0.511 0.096 186.391);
-  --primary-foreground: oklch(0.984 0.014 180.72);
-  --secondary: oklch(0.967 0.001 286.375);
-  --secondary-foreground: oklch(0.21 0.006 285.885);
-  --muted: oklch(0.963 0.002 197.1);
-  --muted-foreground: oklch(0.56 0.021 213.5);
-  --accent: oklch(0.963 0.002 197.1);
-  --accent-foreground: oklch(0.218 0.008 223.9);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.925 0.005 214.3);
-  --input: oklch(0.925 0.005 214.3);
-  --ring: oklch(0.723 0.014 214.4);
-  --chart-1: oklch(0.855 0.138 181.071);
-  --chart-2: oklch(0.704 0.14 182.503);
-  --chart-3: oklch(0.6 0.118 184.704);
-  --chart-4: oklch(0.511 0.096 186.391);
-  --chart-5: oklch(0.437 0.078 188.216);
-  --radius: 0.625rem;
-  --sidebar: oklch(0.987 0.002 197.1);
-  --sidebar-foreground: oklch(0.148 0.004 228.8);
-  --sidebar-primary: oklch(0.6 0.118 184.704);
-  --sidebar-primary-foreground: oklch(0.984 0.014 180.72);
-  --sidebar-accent: oklch(0.963 0.002 197.1);
-  --sidebar-accent-foreground: oklch(0.218 0.008 223.9);
-  --sidebar-border: oklch(0.925 0.005 214.3);
-  --sidebar-ring: oklch(0.723 0.014 214.4);
+  /* Linked: forest and mint from the Syda mark. One colour per job:
+     primary = press me, link = go somewhere, selected = chosen,
+     success / warning / destructive / neutral = how something went. */
+  --background: #f1f5f2;
+  --foreground: #0d1e18;
+  --card: #ffffff;
+  --card-foreground: #0d1e18;
+  --popover: #ffffff;
+  --popover-foreground: #0d1e18;
+  --primary: #0d1e18;
+  --primary-foreground: #9ee1c4;
+  --secondary: #e6eeea;
+  --secondary-foreground: #0d1e18;
+  --muted: #e6eeea;
+  --muted-foreground: #47605a;
+  --accent: #e6eeea;
+  --accent-foreground: #0d1e18;
+  --selected: #e4f5ec;
+  --link: #146b59;
+  --success: #136c49;
+  --success-soft: #dcf2e6;
+  --success-fill: #1f9d6b;
+  --warning: #7a5200;
+  --warning-soft: #fbedc4;
+  --warning-fill: #b87d00;
+  --destructive: #b3261e;
+  --destructive-soft: #fbe5e2;
+  --destructive-fill: #d8392c;
+  --neutral: #47605a;
+  --neutral-soft: #e2ebe6;
+  --border: #cfdbd4;
+  --input: #738f82;
+  --ring: #146b59;
+  --chart-1: #9ee1c4;
+  --chart-2: #4fbf93;
+  --chart-3: #1f9d6b;
+  --chart-4: #146b59;
+  --chart-5: #0d3b2e;
+  --radius: 0.75rem;
+  --sidebar: #0d1e18;
+  --sidebar-foreground: #edf5ef;
+  --sidebar-primary: #9ee1c4;
+  --sidebar-primary-foreground: #0d1e18;
+  --sidebar-accent: #1d332a;
+  --sidebar-accent-foreground: #ffffff;
+  --sidebar-border: #24392f;
+  --sidebar-ring: #9ee1c4;
+  --sidebar-muted: #a8bdb2;
 }
 
 .dark {
-  --background: oklch(0.148 0.004 228.8);
-  --foreground: oklch(0.987 0.002 197.1);
-  --card: oklch(0.218 0.008 223.9);
-  --card-foreground: oklch(0.987 0.002 197.1);
-  --popover: oklch(0.218 0.008 223.9);
-  --popover-foreground: oklch(0.987 0.002 197.1);
-  --primary: oklch(0.56 0.11 186.391);
-  --primary-foreground: oklch(0.984 0.014 180.72);
-  --secondary: oklch(0.274 0.006 286.033);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.275 0.011 216.9);
-  --muted-foreground: oklch(0.723 0.014 214.4);
-  --accent: oklch(0.275 0.011 216.9);
-  --accent-foreground: oklch(0.987 0.002 197.1);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 12%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.56 0.021 213.5);
-  --chart-1: oklch(0.855 0.138 181.071);
-  --chart-2: oklch(0.704 0.14 182.503);
-  --chart-3: oklch(0.6 0.118 184.704);
-  --chart-4: oklch(0.511 0.096 186.391);
-  --chart-5: oklch(0.437 0.078 188.216);
-  --sidebar: oklch(0.18 0.006 225);
-  --sidebar-foreground: oklch(0.987 0.002 197.1);
-  --sidebar-primary: oklch(0.704 0.14 182.503);
-  --sidebar-primary-foreground: oklch(0.277 0.046 192.524);
-  --sidebar-accent: oklch(0.275 0.011 216.9);
-  --sidebar-accent-foreground: oklch(0.987 0.002 197.1);
-  --sidebar-border: oklch(1 0 0 / 12%);
-  --sidebar-ring: oklch(0.56 0.021 213.5);
+  --background: #0b1612;
+  --foreground: #edf5ef;
+  --card: #12211b;
+  --card-foreground: #edf5ef;
+  --popover: #12211b;
+  --popover-foreground: #edf5ef;
+  --primary: #e6f6ee;
+  --primary-foreground: #0d1e18;
+  --secondary: #1a2d26;
+  --secondary-foreground: #edf5ef;
+  --muted: #1a2d26;
+  --muted-foreground: #a8bdb2;
+  --accent: #1a2d26;
+  --accent-foreground: #edf5ef;
+  --selected: #173026;
+  --link: #9ee1c4;
+  --success: #7fe0b0;
+  --success-soft: #163828;
+  --success-fill: #7fe0b0;
+  --warning: #ffd37a;
+  --warning-soft: #40320f;
+  --warning-fill: #ffd37a;
+  --destructive: #ffa198;
+  --destructive-soft: #46201c;
+  --destructive-fill: #ff8a7f;
+  --neutral: #a8bdb2;
+  --neutral-soft: #20352c;
+  --border: #294036;
+  --input: #567466;
+  --ring: #9ee1c4;
+  --chart-1: #9ee1c4;
+  --chart-2: #7fe0b0;
+  --chart-3: #4fbf93;
+  --chart-4: #2f8f6c;
+  --chart-5: #1d5c47;
+  --sidebar: #08110e;
+  --sidebar-foreground: #edf5ef;
+  --sidebar-primary: #9ee1c4;
+  --sidebar-primary-foreground: #0d1e18;
+  --sidebar-accent: #17271f;
+  --sidebar-accent-foreground: #ffffff;
+  --sidebar-border: #1c2e26;
+  --sidebar-ring: #9ee1c4;
+  --sidebar-muted: #a8bdb2;
 }
 
 @layer base {
@@ -141,7 +186,28 @@ html:not(.dark) {
   html {
     @apply font-sans;
   }
+  :is(h1, h2, h3, [data-slot="card-title"], [data-slot="dialog-title"], [data-slot="sheet-title"]):not(.syda-landing *) {
+    font-family: var(--font-heading);
+    letter-spacing: -0.015em;
+  }
+  code, kbd, samp, pre { font-family: var(--font-mono); }
+  /* Fields: a visible edge in the field colour, so typing areas never look like labels or buttons. */
+  :is(select, textarea, input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="hidden"])):not(.syda-landing *) {
+    border-color: var(--input);
+    border-radius: var(--radius);
+  }
+  input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
+  a:not([class]):not(.syda-landing *) { color: var(--link); font-weight: 600; text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
 }
+
+/* A control that can't be used yet: dashed edge and stripes at the mark's angle. */
+.syda-unavailable { background-image: repeating-linear-gradient(140deg, transparent 0 5px, var(--secondary) 5px 8px); }
+
+@keyframes syda-march { to { stroke-dashoffset: -9; } }
+@keyframes syda-pulse { from { opacity: 1; } to { opacity: 0.3; } }
+.syda-march { animation: syda-march 0.8s linear infinite; }
+.syda-pulse { animation: syda-pulse 0.9s ease-in-out infinite alternate; }
+@media (prefers-reduced-motion: reduce) { .syda-march, .syda-pulse { animation: none; } }
 /* Public-page tokens are scoped so the studio keeps its existing theme. */
 .syda-landing {
   --landing-electric: #dfff6b; --landing-signal: #146b59;
@@ -167,6 +233,8 @@ html:not(.dark) {
 .syda-landing a:focus-visible, .syda-landing button:focus-visible, .syda-landing summary:focus-visible, .syda-landing select:focus-visible { outline: 2px solid var(--landing-signal); outline-offset: 5px; }
 .syda-landing p { text-wrap: pretty; }
 .syda-landing [data-slot="button"], .syda-landing a.group\/button { min-height: 44px; }
+/* The home page keeps its own pill buttons. */
+.syda-landing [data-slot="button"], .syda-landing a.group\/button { border-radius: 999px; border-width: 1px; font-weight: 500; }
 .landing-skip { position: fixed; top: 12px; left: 20px; padding: 12px 20px; background: var(--primary); color: var(--primary-foreground); transform: translateY(-180%); z-index: 20; }
 .landing-skip:focus { transform: none; }
 /* The user requested a narrower floating glass navbar in both themes. */

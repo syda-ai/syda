@@ -9,6 +9,7 @@ import { Button, buttonVariants } from "~/components/ui/button";
 import { Skeleton } from "~/components/ui/skeleton";
 import { useDocumentTypes } from "~/components/studio/document-builder";
 import type { DatasetPreview, SchemaTable } from "~/lib/studio-types";
+import { StatusMessage } from "~/components/studio/status";
 
 /** Document tables of a scenario, in schema order. */
 export function documentTables(schemas?: Record<string, SchemaTable> | null): string[] {
@@ -37,7 +38,7 @@ export function DocumentViewer({ jobId, schemas, compact = false }: { jobId: str
   });
 
   if (query.isPending) return <Skeleton className={cn("w-full rounded-2xl", compact ? "h-40" : "h-96")} />;
-  if (query.isError) return <p className="rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive" role="alert">{query.error.message}</p>;
+  if (query.isError) return <StatusMessage tone="destructive">{query.error.message}</StatusMessage>;
   const documents = query.data.documents ?? [];
   if (!documents.length) return null;
 
@@ -83,10 +84,10 @@ export function DocumentViewer({ jobId, schemas, compact = false }: { jobId: str
           <Button aria-label="Next document" disabled={index === docs.length - 1} onClick={() => go(index + 1)} size="icon-sm" type="button" variant="outline"><HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} /></Button>
         </div>
         <div className="flex items-center gap-1">
-          <a className={buttonVariants({ size: "sm", variant: "ghost" })} href={doc.url} rel="noreferrer" target="_blank">
+          <a className={buttonVariants({ size: "sm", variant: "secondary" })} href={doc.url} rel="noreferrer" target="_blank">
             <HugeiconsIcon data-icon="inline-start" icon={LinkSquare02Icon} strokeWidth={2} />Open
           </a>
-          <a className={buttonVariants({ size: "sm", variant: "ghost" })} href={`${doc.url}?download=true`}>
+          <a className={buttonVariants({ size: "sm", variant: "secondary" })} href={`${doc.url}?download=true`}>
             <HugeiconsIcon data-icon="inline-start" icon={Download01Icon} strokeWidth={2} />Download
           </a>
         </div>

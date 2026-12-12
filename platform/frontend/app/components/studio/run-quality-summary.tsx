@@ -1,7 +1,7 @@
-import { AlertCircleIcon, CheckmarkCircle02Icon, InformationCircleIcon } from "@hugeicons/core-free-icons";
+import { AlertCircleIcon, CheckmarkCircle02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
-import { Badge } from "~/components/ui/badge";
+import { StatusBadge } from "~/components/studio/status";
 import type { JobStats, ScenarioConfiguration } from "~/lib/studio-types";
 
 type RunQualitySummaryProps = {
@@ -82,17 +82,16 @@ export function RunQualitySummary({
     <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs">
       <span className={`inline-flex items-center gap-1.5 font-medium ${integrityPassed ? "text-foreground" : "text-destructive"}`}>
         <HugeiconsIcon
-          className={integrityPassed ? "text-emerald-500" : "text-destructive"}
+          className={integrityPassed ? "text-success" : "text-destructive"}
           icon={integrityPassed ? CheckmarkCircle02Icon : AlertCircleIcon}
           size={18}
           strokeWidth={2}
         />
         Relationship integrity {stats.referentialIntegrity}
       </span>
-      <Badge variant={stats.evaluationResult === "fail" ? "destructive" : stats.evaluationResult === "pass" ? "secondary" : "outline"}>
-        {stats.evaluationResult === "partial" && <HugeiconsIcon data-icon="inline-start" icon={InformationCircleIcon} strokeWidth={2} />}
+      <StatusBadge tone={stats.evaluationResult === "fail" ? "destructive" : stats.evaluationResult === "pass" ? "success" : "warning"}>
         {evaluationLabel}
-      </Badge>
+      </StatusBadge>
     </div>
 
     {privacyFailed && privacyMetric && privacy && (
@@ -126,7 +125,7 @@ export function RunQualitySummary({
 
     {privacyPassed && privacyMetric && privacy && (
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs" role="status">
-        <span className="inline-flex items-center gap-1.5 font-medium text-emerald-500">
+        <span className="inline-flex items-center gap-1.5 font-semibold text-success">
           <HugeiconsIcon icon={CheckmarkCircle02Icon} size={18} strokeWidth={2} />
           Privacy check passed
         </span>

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { AiMagicIcon, ArrowLeft01Icon } from "@hugeicons/core-free-icons";
+import { ArrowLeft01Icon } from "@hugeicons/core-free-icons";
 
 import { Alert, AlertDescription, AlertTitle } from "~/components/ui/alert";
 import { Button, buttonVariants } from "~/components/ui/button";
+import { SydaMark } from "~/components/studio/status";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "~/components/ui/field";
 import { Input } from "~/components/ui/input";
 import { Spinner } from "~/components/ui/spinner";
@@ -41,7 +42,7 @@ function ErrorAlert({ error }: { error?: string }) {
 
 function Heading({ eyebrow, title, children }: { eyebrow: string; title: string; children: ReactNode }) {
   return <div className="mb-7 flex flex-col gap-2">
-    <p className="text-xs font-medium uppercase tracking-[0.16em] text-primary">{eyebrow}</p>
+    <p className="text-xs font-semibold uppercase tracking-[0.16em] text-link">{eyebrow}</p>
     <h2 className="text-3xl font-semibold tracking-[-0.04em]">{title}</h2>
     <p className="text-sm leading-6 text-muted-foreground">{children}</p>
   </div>;
@@ -208,10 +209,10 @@ function EmailCodeForm({ mode, policy, onUsePassword }: { mode: "login" | "regis
           {busy ? <><Spinner data-icon="inline-start" /> Sending code…</> : "Email me a code"}
         </Button>
       </form>
-      {onUsePassword && <Button className="mt-3 w-full" onClick={onUsePassword} type="button" variant="ghost">Use a password instead</Button>}
+      {onUsePassword && <Button className="mt-3 w-full" onClick={onUsePassword} type="button" variant="secondary">Use a password instead</Button>}
       <p className="mt-6 text-center text-sm text-muted-foreground">
         {closed ? "Only existing accounts can sign in here." : "New here? The same code sets up your account."}
-        {isRegister && <> <Link className="font-medium text-primary underline-offset-4 hover:underline" to={`/login${search.toString() ? `?${search}` : ""}`}>Log in</Link></>}
+        {isRegister && <> <Link className="font-semibold text-link underline decoration-[1.5px] underline-offset-3" to={`/login${search.toString() ? `?${search}` : ""}`}>Log in</Link></>}
       </p>
     </div>;
   }
@@ -368,9 +369,9 @@ function PasswordForm({ mode, policy, onUseEmailCode }: { mode: "login" | "regis
       </Button>
     </form>}
 
-    {onUseEmailCode && <Button className="mt-3 w-full" onClick={onUseEmailCode} type="button" variant="ghost">Email me a code instead</Button>}
+    {onUseEmailCode && <Button className="mt-3 w-full" onClick={onUseEmailCode} type="button" variant="secondary">Email me a code instead</Button>}
 
-    {!signUpClosed && !onUseEmailCode && <p className="mt-6 text-center text-sm text-muted-foreground">{isRegister ? "Already have an account?" : "New to Syda?"} <Link className="font-medium text-primary underline-offset-4 hover:underline" to={isRegister ? "/login" : "/register"}>{isRegister ? "Log in" : "Create an account"}</Link></p>}
+    {!signUpClosed && !onUseEmailCode && <p className="mt-6 text-center text-sm text-muted-foreground">{isRegister ? "Already have an account?" : "New to Syda?"} <Link className="font-semibold text-link underline decoration-[1.5px] underline-offset-3" to={isRegister ? "/login" : "/register"}>{isRegister ? "Log in" : "Create an account"}</Link></p>}
   </>;
 }
 
@@ -382,27 +383,27 @@ export function AuthPage({ mode, policy = DEFAULT_POLICY }: { mode: "login" | "r
   const [method, setMethod] = useState<"email_code" | "password">(emailCode ? "email_code" : "password");
 
   return <main className="grid min-h-svh bg-background lg:grid-cols-[1fr_0.9fr]">
-    <section className="relative hidden overflow-hidden bg-primary p-10 text-primary-foreground lg:flex lg:flex-col lg:justify-between xl:p-14">
-      <div className="absolute -right-40 -bottom-40 size-[34rem] rounded-full border border-primary-foreground/10" />
-      <div className="absolute -right-20 -bottom-20 size-[24rem] rounded-full border border-primary-foreground/10" />
+    <section className="relative hidden overflow-hidden bg-sidebar p-10 text-sidebar-foreground lg:flex lg:flex-col lg:justify-between xl:p-14">
+      <div className="absolute -right-40 -bottom-40 size-[34rem] rounded-full border border-sidebar-foreground/10" />
+      <div className="absolute -right-20 -bottom-20 size-[24rem] rounded-full border border-sidebar-foreground/10" />
       <Link className="relative z-10 flex items-center gap-2.5" to="/">
-        <span className="flex size-8 items-center justify-center rounded-md bg-primary-foreground text-primary"><HugeiconsIcon icon={AiMagicIcon} strokeWidth={2} /></span>
+        <SydaMark className="size-8 text-sidebar-primary" />
         <span className="text-lg font-semibold tracking-tight">Syda</span>
       </Link>
       <div className="relative z-10 flex max-w-xl flex-col gap-5 pb-12">
-        <p className="text-sm font-medium text-primary-foreground/70">Synthetic data, shaped around your workflow</p>
+        <p className="text-sm font-medium text-sidebar-foreground/70">Synthetic data, shaped around your workflow</p>
         <h1 className="text-5xl leading-[1.04] font-semibold tracking-[-0.05em] xl:text-6xl">Make every record part of the story.</h1>
-        <p className="max-w-md text-base leading-7 text-primary-foreground/75">Design realistic datasets that preserve relationships, business rules, and the paths your systems take.</p>
+        <p className="max-w-md text-base leading-7 text-sidebar-foreground/75">Design realistic datasets that preserve relationships, business rules, and the paths your systems take.</p>
       </div>
-      <p className="relative z-10 text-xs text-primary-foreground/60">Build data you can trust to behave.</p>
+      <p className="relative z-10 text-xs text-sidebar-foreground/60">Build data you can trust to behave.</p>
     </section>
 
     <section className="flex min-h-svh flex-col px-5 py-6 sm:px-8 lg:px-12">
       <div className="flex items-center justify-between gap-4 lg:justify-end">
-        <Link className="flex items-center gap-2 font-semibold lg:hidden" to="/"><span className="flex size-7 items-center justify-center rounded bg-primary text-primary-foreground"><HugeiconsIcon icon={AiMagicIcon} strokeWidth={2} /></span>Syda</Link>
+        <Link className="flex items-center gap-2 font-semibold lg:hidden" to="/"><SydaMark className="size-7 text-link" />Syda</Link>
         <div className="flex items-center gap-2">
           <ThemeToggle />
-          <Link className={buttonVariants({ variant: "ghost", size: "sm" })} to="/"><HugeiconsIcon data-icon="inline-start" icon={ArrowLeft01Icon} strokeWidth={2} /> Back to home</Link>
+          <Link className={buttonVariants({ variant: "secondary", size: "sm" })} to="/"><HugeiconsIcon data-icon="inline-start" icon={ArrowLeft01Icon} strokeWidth={2} /> Back to home</Link>
         </div>
       </div>
 

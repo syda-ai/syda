@@ -10,6 +10,7 @@ import { Input } from "~/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "~/components/ui/select";
 import { Spinner } from "~/components/ui/spinner";
 import type { DocumentImport, ScenarioConfiguration, SchemaTable } from "~/lib/studio-types";
+import { StatusMessage } from "~/components/studio/status";
 
 const TABLE_NAME = /^[A-Za-z0-9_-]+$/;
 const ACCEPT = ".pdf,.png,.jpg,.jpeg,.webp,.docx,.html,.htm,application/pdf,image/png,image/jpeg,image/webp";
@@ -182,7 +183,7 @@ export function TemplateUpload({
             <Field data-invalid={Boolean(nameProblem)}>
               <FieldLabel htmlFor="template-table-name">3. Name <span className="font-normal text-muted-foreground">(optional)</span></FieldLabel>
               <Input aria-invalid={Boolean(nameProblem)} id="template-table-name" onChange={(event) => setName(event.target.value)} placeholder={result?.table ?? "Named after the document"} value={name} />
-              {nameProblem && <p className="text-xs text-destructive" role="alert">{nameProblem}</p>}
+              {nameProblem && <StatusMessage tone="destructive">{nameProblem}</StatusMessage>}
             </Field>
             <Field>
               <FieldLabel>Format</FieldLabel>
@@ -198,7 +199,7 @@ export function TemplateUpload({
             {loading ? "Reading your template…" : result ? "Rebuild again" : "Use this template"}
           </Button>
           {loading && <p className="text-xs text-muted-foreground" role="status">Your AI model is copying the layout. This usually takes 20 to 60 seconds.</p>}
-          {error && <p className="rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive" role="alert">{error}</p>}
+          {error && <StatusMessage tone="destructive">{error}</StatusMessage>}
 
           {result && (
             <section aria-label="What was found" className="flex flex-col gap-2 rounded-xl border p-3 text-sm">

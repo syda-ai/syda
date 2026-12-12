@@ -4,6 +4,7 @@ import { Input } from "~/components/ui/input";
 import { Textarea } from "~/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "~/components/ui/dialog";
 import type { SchemaTable } from "~/lib/studio-types";
+import { StatusMessage } from "~/components/studio/status";
 
 export type Profile = { id: string; name: string; dialect: "PostgreSQL" | "MySQL" | "Oracle" | "SQL Server"; host: string; port: string; database: string; username: string };
 export type SchemaSource = { name: string; schemas: Record<string, SchemaTable> };
@@ -82,7 +83,7 @@ export function ConnectionDialog({ initial, isSaved, open, onOpenChange, onLoade
         <label className="flex flex-col gap-1 text-xs">Password
           <Input type="password" autoComplete="off" autoFocus={isSaved} disabled={busy} value={password} onChange={e => { setPassword(e.target.value); setError(""); }} />
         </label>
-        {error && <p role="alert" className="text-sm text-destructive sm:col-span-2">{error}</p>}
+        {error && <StatusMessage tone="destructive" className="sm:col-span-2">{error}</StatusMessage>}
         <DialogFooter className="sm:col-span-2">
           <Button type="button" variant="outline" onClick={() => close(false)}>Cancel</Button>
           <Button type="submit" disabled={busy || !ready}>{busy ? "Reading schema…" : error ? "Retry" : "Test & load schema"}</Button>
@@ -133,7 +134,7 @@ export function DdlDialog({ open, onOpenChange, onLoaded }: { open: boolean; onO
             placeholder={"CREATE TABLE customers (\n  id INT PRIMARY KEY,\n  email VARCHAR(255) NOT NULL UNIQUE\n);"}
             className="field-sizing-fixed h-72 resize-y overflow-auto font-mono text-xs md:text-xs" />
         </label>
-        {error && <p role="alert" className="text-sm text-destructive sm:col-span-2">{error}</p>}
+        {error && <StatusMessage tone="destructive" className="sm:col-span-2">{error}</StatusMessage>}
         <DialogFooter className="sm:col-span-2">
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button type="submit" disabled={busy || !ddl.trim()}>{busy ? "Reading script…" : "Read schema"}</Button>

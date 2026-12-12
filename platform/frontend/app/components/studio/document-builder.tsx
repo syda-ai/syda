@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Spinner } from "~/components/ui/spinner";
 import { TemplateUpload } from "~/components/studio/template-upload";
 import type { DocumentBuild, DocumentCandidate, DocumentTypeInfo, ScenarioConfiguration, SchemaTable } from "~/lib/studio-types";
+import { StatusMessage } from "~/components/studio/status";
 
 const TABLE_NAME = /^[A-Za-z0-9_-]+$/;
 export const FORMAT_LABELS = { pdf: "PDF", html: "HTML" };
@@ -170,11 +171,11 @@ export function DocumentBuilderDialog({
           <DialogDescription>Generate one styled PDF or HTML document per row, filled with values from that row and the tables it links to.</DialogDescription>
         </DialogHeader>
         {!editing && (
-          <div aria-label="How to lay out the document" className="inline-flex self-start rounded-full border p-1 text-sm" role="tablist">
+          <div aria-label="How to lay out the document" className="inline-flex self-start rounded-xl bg-secondary p-1 text-sm" role="tablist">
             {([["catalog", "Built-in layouts"], ["upload", "Upload your template"]] as const).map(([key, label]) => (
               <button
                 aria-selected={mode === key}
-                className={cn("min-h-9 rounded-full px-4 transition-colors", mode === key ? "bg-primary text-primary-foreground" : "hover:bg-muted")}
+                className={cn("min-h-9 rounded-lg px-4 font-semibold transition-colors", mode === key ? "bg-primary text-primary-foreground" : "hover:bg-card")}
                 key={key}
                 onClick={() => setMode(key)}
                 role="tab"
@@ -197,14 +198,14 @@ export function DocumentBuilderDialog({
           <div className="flex min-w-0 flex-col gap-5">
             <fieldset className="flex flex-col gap-2">
               <legend className="mb-2 text-sm font-medium">1. Document type</legend>
-              {types.isError && <p className="text-xs text-destructive" role="alert">{types.error.message}</p>}
+              {types.isError && <StatusMessage tone="destructive">{types.error.message}</StatusMessage>}
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-3" role="radiogroup" aria-label="Document type">
                 {(types.data ?? []).map((item) => (
                   <button
                     aria-checked={item.key === type}
                     className={cn(
                       "flex min-h-16 flex-col items-start gap-0.5 rounded-xl border px-3 py-2 text-left text-xs transition-colors",
-                      item.key === type ? "border-primary bg-primary/5 ring-1 ring-primary" : "hover:bg-muted",
+                      item.key === type ? "border-foreground bg-selected ring-1 ring-foreground" : "hover:bg-muted",
                     )}
                     key={item.key}
                     onClick={() => chooseType(item.key)}
@@ -266,7 +267,7 @@ export function DocumentBuilderDialog({
                   onChange={(event) => { setName(event.target.value); setNameTouched(true); }}
                   value={nameTouched ? name : build?.table ?? ""}
                 />
-                {nameProblem && <p className="text-xs text-destructive" role="alert">{nameProblem}</p>}
+                {nameProblem && <StatusMessage tone="destructive">{nameProblem}</StatusMessage>}
               </Field>
               <Field>
                 <FieldLabel>Format</FieldLabel>
@@ -283,7 +284,7 @@ export function DocumentBuilderDialog({
               <p className="text-sm font-medium">5. Preview <span className="font-normal text-muted-foreground">with sample values</span></p>
               {loading && <Spinner />}
             </div>
-            {error && <p className="rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive" role="alert">{error}</p>}
+            {error && <StatusMessage tone="destructive">{error}</StatusMessage>}
             {/* Sample values only, but still sandboxed: no scripts, no same-origin access. */}
             <iframe
               className="h-[28rem] w-full rounded-xl border bg-white lg:h-[min(70vh,44rem)]"

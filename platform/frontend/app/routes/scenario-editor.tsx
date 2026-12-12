@@ -142,11 +142,11 @@ export default function ScenarioEditor() {
     <main className="min-h-0 flex-1 overflow-y-auto px-5 py-6 sm:px-8">
       <div className="mx-auto max-w-7xl space-y-5">
         {returnTo ? (
-          <Button disabled={saving || generating} onClick={() => void returnToChat()} size="sm" type="button" variant="ghost">
+          <Button disabled={saving || generating} onClick={() => void returnToChat()} size="sm" type="button" variant="secondary">
             {dirty ? "Save and return to chat" : "Return to chat"}
           </Button>
         ) : (
-          <Link className="text-xs text-muted-foreground hover:underline" to="/scenarios">← All scenarios</Link>
+          <Link className="w-fit text-sm font-semibold text-link underline decoration-[1.5px] underline-offset-3" to="/scenarios">← All scenarios</Link>
         )}
         {error && <Alert variant="destructive"><AlertTitle>Scenario needs attention</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
         {!draft ? <div className="flex items-center gap-2 py-12 text-sm text-muted-foreground">{error ? "" : <><Spinner /> Loading scenario…</>}</div> : <>

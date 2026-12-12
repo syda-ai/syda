@@ -44,7 +44,7 @@ export default function Connections() {
                   </div>
                   <div className="flex shrink-0 gap-1">
                     <Button size="sm" variant="outline" onClick={() => edit(p)}>Load schema</Button>
-                    <Button size="sm" variant="ghost" onClick={() => remove(p.id)}>Remove</Button>
+                    <Button size="sm" variant="destructive" onClick={() => remove(p.id)}>Remove</Button>
                   </div>
                 </li>)}</ul>}
           </CardContent>
@@ -57,7 +57,7 @@ export default function Connections() {
           <CardContent><SchemaExplorer key={source.name} schemas={source.schemas} /></CardContent>
           <CardFooter className="gap-2">
             <Button disabled={!tables} onClick={() => navigate("/app", { state: { schemaSource: source } })}>Use schema in new chat</Button>
-            <Button variant="ghost" onClick={() => setSource(null)}>Clear</Button>
+            <Button variant="secondary" onClick={() => setSource(null)}>Clear</Button>
           </CardFooter>
         </Card>}
       </div>
