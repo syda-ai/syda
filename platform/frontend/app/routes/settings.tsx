@@ -70,12 +70,34 @@ function connectionPayload(connection: Connection, providerId: string, sendHeade
   };
 }
 
+// The address each provider uses when no custom URL is set; shown as the field's placeholder.
+const DEFAULT_URLS: Record<string, string> = {
+  openai: "https://api.openai.com/v1",
+  anthropic: "https://api.anthropic.com",
+  gemini: "https://generativelanguage.googleapis.com",
+  grok: "https://api.x.ai/v1",
+};
+
 function urlLabel(providerId: string) {
-  if (providerId === "azureopenai") return { label: "Azure endpoint", placeholder: "https://your-resource.openai.azure.com" };
-  if (providerId === "openai_compatible") return { label: "API base URL", placeholder: "https://your-provider.example/v1" };
-  if (providerId === "anthropic") return { label: "Gateway URL (optional)", placeholder: "https://ai-gateway.example.com (Anthropic API format)" };
-  if (providerId === "gemini") return { label: "Gateway URL (optional)", placeholder: "https://ai-gateway.example.com (Gemini API format)" };
-  return { label: "Gateway URL (optional)", placeholder: "https://ai-gateway.example.com/v1 (OpenAI API format)" };
+  if (providerId === "azureopenai") return { label: "Endpoint URL", placeholder: "https://your-resource.openai.azure.com", help: "" };
+  if (providerId === "openai_compatible") return { label: "Base URL", placeholder: "https://your-provider.example/v1", help: "" };
+  return {
+    label: "Custom base URL (optional)",
+    placeholder: DEFAULT_URLS[providerId] ?? "https://",
+    help: "Leave empty to connect directly. Fill in to route requests through a proxy or gateway.",
+  };
+}
+
+// "Endpoint URL" -> "endpoint URL", for use inside a sentence.
+function urlName(providerId: string) {
+  const { label } = urlLabel(providerId);
+  return label.charAt(0).toLowerCase() + label.slice(1);
+}
+
+function advancedSummary(providerId: string) {
+  if (providerId === "azureopenai") return "endpoint, API version, headers";
+  if (providerId === "openai_compatible") return "base URL, headers, timeouts";
+  return "custom URL, headers, timeouts";
 }
 
 function ConnectionFields({ providerId, value, onChange, savedHeaderNames, headersOpen, onReplaceHeaders }: {
@@ -91,11 +113,12 @@ function ConnectionFields({ providerId, value, onChange, savedHeaderNames, heade
   const setHeader = (index: number, patch: Partial<HeaderRow>) => set({ headers: value.headers.map((row, i) => (i === index ? { ...row, ...patch } : row)) });
   return <div className="space-y-3">
     <label className="block space-y-1"><span className="text-xs font-medium">{url.label}</span>
-      <input aria-label={url.label} className={`${inputClass} w-full`} onChange={(event) => set({ baseUrl: event.target.value })} placeholder={url.placeholder} type="url" value={value.baseUrl} /></label>
+      <input aria-label={url.label} className={`${inputClass} w-full`} onChange={(event) => set({ baseUrl: event.target.value })} placeholder={url.placeholder} type="url" value={value.baseUrl} />
+      {url.help && <span className="block text-xs text-muted-foreground">{url.help}</span>}</label>
     {providerId === "azureopenai" && <label className="block space-y-1"><span className="text-xs font-medium">API version</span>
       <input aria-label="Azure API version" className={`${inputClass} w-full`} onChange={(event) => set({ apiVersion: event.target.value })} placeholder="2024-10-21" value={value.apiVersion} /></label>}
     <div className="space-y-1.5">
-      <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-xs font-medium">Custom headers</span>
+      <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-xs font-medium">Custom headers (optional)</span>
         {headersOpen && value.headers.length < 10 && <Button onClick={() => set({ headers: [...value.headers, { name: "", value: "" }] })} size="sm" type="button" variant="secondary">Add header</Button>}</div>
       {!headersOpen && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><span>{savedHeaderNames?.length ? `Saved: ${savedHeaderNames.join(", ")}` : "None saved"}</span><Button onClick={onReplaceHeaders} size="sm" type="button" variant="secondary">{savedHeaderNames?.length ? "Replace headers" : "Add headers"}</Button></div>}
       {headersOpen && value.headers.map((row, index) => <div className="flex flex-wrap gap-2" key={index}>
@@ -103,7 +126,7 @@ function ConnectionFields({ providerId, value, onChange, savedHeaderNames, heade
         <input aria-label={`Header ${index + 1} value`} autoComplete="off" className={`${inputClass} w-40 flex-[2]`} onChange={(event) => setHeader(index, { value: event.target.value })} placeholder="Value" type="password" value={row.value} />
         <Button aria-label={`Remove header ${index + 1}`} onClick={() => set({ headers: value.headers.filter((_, i) => i !== index) })} size="sm" type="button" variant="secondary">Remove</Button>
       </div>)}
-      {headersOpen && <p className="text-xs text-muted-foreground">For gateway sign-in or routing. Values are encrypted like keys and never shown again.{savedHeaderNames?.length ? " Saving replaces all saved headers." : ""}</p>}
+      {headersOpen && <p className="text-xs text-muted-foreground">Sent with every request, for example to sign in to a proxy. Values are encrypted and never shown again.{savedHeaderNames?.length ? " Saving replaces all saved headers." : ""}</p>}
     </div>
     <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
       {([["timeout", "Timeout (s)", "default"], ["maxRetries", "Retries", "default"], ["temperature", "Temperature", "default"], ["topP", "Top P", "default"]] as const).map(([field, label, placeholder]) =>
@@ -201,8 +224,8 @@ export default function Settings() {
   // Say what's missing whenever Verify can't be pressed yet.
   const checkHint = canCheck ? undefined
     : !keyReady && keyInput.trim() ? "Enter at least 3 characters of the API key."
-    : !keyReady ? (urlRequired ? `Paste your API key and the ${urlLabel(manualProvider).label} to verify.` : "Paste your API key to verify.")
-    : `Add the ${urlLabel(manualProvider).label.replace(" (optional)", "")} under Advanced options to verify.`;
+    : !keyReady ? (urlRequired ? `Paste your API key and the ${urlName(manualProvider)} to verify.` : "Paste your API key to verify.")
+    : `Add the ${urlName(manualProvider)} under Advanced options to verify.`;
 
   const detectKey = () => run(async () => {
     const body = await send("/api/settings/detect", "POST", { key: keyInput.trim(), provider: manualProvider || undefined, ...connectionPayload(connection, manualProvider, true) });
@@ -291,7 +314,7 @@ export default function Settings() {
                 <input aria-label="API key" autoComplete="off" className={`${inputClass} w-full sm:w-auto sm:flex-1`} onChange={(event) => { setKeyInput(event.target.value); setDetected(undefined); setNeedsProvider(false); setError(undefined); }} placeholder={hasHeaders ? "API key (optional with headers)" : "Paste API key"} type="password" value={keyInput} />
               </div>
               {needsProvider && <p className="text-xs text-muted-foreground">Choose the provider for this key so Syda can verify it with the right service.</p>}
-              <Button aria-expanded={showAdvanced} className="h-auto min-h-9 w-full justify-between whitespace-normal py-1.5 text-left" onClick={() => setShowAdvanced(!showAdvanced)} type="button" variant="secondary"><span>Advanced options <span className="font-normal text-muted-foreground">· gateway URL, headers, Azure</span></span><ChevronDown aria-hidden className={`transition-transform ${showAdvanced ? "rotate-180" : ""}`} /></Button>
+              <Button aria-expanded={showAdvanced} className="h-auto min-h-9 w-full justify-between whitespace-normal py-1.5 text-left" onClick={() => setShowAdvanced(!showAdvanced)} type="button" variant="secondary"><span>Advanced options <span className="font-normal text-muted-foreground">· {advancedSummary(manualProvider || detected?.provider || "")}</span></span><ChevronDown aria-hidden className={`transition-transform ${showAdvanced ? "rotate-180" : ""}`} /></Button>
               {showAdvanced && <div className="rounded-md border bg-background p-3"><ConnectionFields headersOpen onChange={(next) => { setConnection(next); setDetected(undefined); }} providerId={manualProvider || detected?.provider || "openai"} value={connection} /></div>}
               <Button aria-describedby={checkHint ? "verify-hint" : undefined} disabled={!canCheck || detecting || saving} onClick={() => void detectKey()} variant={detected ? "outline" : "default"}>{detecting ? "Checking…" : manualProvider ? "Verify connection" : "Detect provider"}</Button>
               {!detected && checkHint && !detecting && <p className="text-xs text-muted-foreground" id="verify-hint">{checkHint}</p>}
@@ -304,7 +327,7 @@ export default function Settings() {
                 </div>
                 {errorAt("add")}
               </div>}
-              <p className="text-xs text-muted-foreground">Your API key is encrypted by the backend and never displayed again. Known key formats identify OpenAI, Anthropic, Gemini, or xAI. A company AI gateway works with the provider whose API format it speaks; enter its URL and any headers it needs. Studio servers can only reach gateways on addresses they are allowed to use.</p>
+              <p className="text-xs text-muted-foreground">Your API key is encrypted and never shown again.{inRow ? "" : " Leave the provider on “Detect from key” and Syda recognises OpenAI, Anthropic, Gemini and xAI keys."}</p>
             </div>;
   }
 
