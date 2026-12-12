@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ChevronDown } from "lucide-react";
 
 import type { Route } from "./+types/settings";
 import { AppShell } from "~/components/studio/app-shell";
@@ -283,9 +284,9 @@ export default function Settings() {
                 <input aria-label="API key" autoComplete="off" className={`${inputClass} w-full sm:w-auto sm:flex-1`} onChange={(event) => { setKeyInput(event.target.value); setDetected(undefined); setNeedsProvider(false); setError(undefined); }} placeholder={hasHeaders ? "API key (optional with headers)" : "Paste API key"} type="password" value={keyInput} />
               </div>
               {needsProvider && <p className="text-xs text-muted-foreground">Choose the provider for this key so Syda can verify it with the right service.</p>}
-              <Button aria-expanded={showAdvanced} className="h-auto whitespace-normal py-1.5 text-left" onClick={() => setShowAdvanced(!showAdvanced)} size="sm" type="button" variant="ghost">{showAdvanced ? "Hide" : "Show"} advanced: gateway URL, headers, Azure</Button>
+              <Button aria-expanded={showAdvanced} className="h-auto min-h-9 w-full justify-between whitespace-normal py-1.5 text-left" onClick={() => setShowAdvanced(!showAdvanced)} type="button" variant="outline"><span>Advanced options <span className="font-normal text-muted-foreground">· gateway URL, headers, Azure</span></span><ChevronDown aria-hidden className={`transition-transform ${showAdvanced ? "rotate-180" : ""}`} /></Button>
               {showAdvanced && <div className="rounded-md border bg-background p-3"><ConnectionFields headersOpen onChange={(next) => { setConnection(next); setDetected(undefined); }} providerId={manualProvider || detected?.provider || "openai"} value={connection} /></div>}
-              <Button disabled={!canCheck || detecting || saving} onClick={() => void detectKey()} variant="outline">{detecting ? "Checking…" : manualProvider ? "Verify connection" : "Detect provider"}</Button>
+              <Button disabled={!canCheck || detecting || saving} onClick={() => void detectKey()} variant={detected ? "outline" : "default"}>{detecting ? "Checking…" : manualProvider ? "Verify connection" : "Detect provider"}</Button>
               {!detected && errorAt("add")}
               {detected && <div className="space-y-3 rounded-md border border-primary bg-primary/5 p-3">
                 <div><p className="text-sm font-medium">{detected.providerName} connected</p><p className="text-xs text-muted-foreground">{detected.listed ? `Key verified · ${detected.models.length} available text models` : "Reached the service · it doesn't list models, so enter the model or deployment name"}</p></div>
