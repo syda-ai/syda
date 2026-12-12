@@ -195,12 +195,12 @@ export default function Settings() {
 
   const urlRequired = manualProvider === "azureopenai" || manualProvider === "openai_compatible";
   const hasHeaders = connection.headers.some((row) => row.name.trim() && row.value.trim());
-  const keyReady = keyInput.trim().length >= 8 || (hasHeaders && !!manualProvider);
+  const keyReady = keyInput.trim().length >= 3 || (hasHeaders && !!manualProvider);
   const urlReady = !urlRequired || !!connection.baseUrl.trim();
   const canCheck = keyReady && urlReady;
   // Say what's missing whenever Verify can't be pressed yet.
   const checkHint = canCheck ? undefined
-    : !keyReady && keyInput.trim() ? "That key looks too short. Paste the full API key."
+    : !keyReady && keyInput.trim() ? "Enter at least 3 characters of the API key."
     : !keyReady ? (urlRequired ? `Paste your API key and the ${urlLabel(manualProvider).label} to verify.` : "Paste your API key to verify.")
     : `Add the ${urlLabel(manualProvider).label.replace(" (optional)", "")} under Advanced options to verify.`;
 

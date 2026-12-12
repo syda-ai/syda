@@ -113,7 +113,7 @@ def _clean_key(key: str | None, *, optional: bool = False) -> str:
     cleaned = (key or "").strip()
     if not cleaned and optional:
         return ""
-    if not 8 <= len(cleaned) <= 2048 or any(character.isspace() or ord(character) < 32 for character in cleaned):
+    if not 3 <= len(cleaned) <= 2048 or any(character.isspace() or ord(character) < 32 for character in cleaned):
         raise HTTPException(status_code=422, detail="Enter a valid API key.")
     return cleaned
 

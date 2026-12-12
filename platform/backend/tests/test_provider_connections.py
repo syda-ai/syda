@@ -277,3 +277,17 @@ def test_endpoint_check_ends_the_read_transaction_first(monkeypatch):
     order.clear()
     asyncio.run(settings.vetted_provider_endpoint({"base_url": None}, Db()))
     assert order == []
+
+
+def test_keys_of_three_or_more_characters_are_accepted(user, model_lists):
+    client, _ = user
+    routes, seen = model_lists
+    routes["https://api.openai.com/v1/models"] = (200, {"data": [{"id": "gpt-4o-mini"}]})
+
+    too_short = client.post("/api/settings/detect", json={"key": "ab", "provider": "openai"})
+    assert too_short.status_code == 422 and too_short.json()["detail"] == "Enter a valid API key."
+    assert not seen
+
+    detected = client.post("/api/settings/detect", json={"key": "abc", "provider": "openai"})
+    assert detected.status_code == 200, detected.text
+    assert seen[-1].headers["authorization"] == "Bearer abc"
