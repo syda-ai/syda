@@ -3,6 +3,7 @@ import { useNavigate } from "react-router";
 
 import type { Route } from "./+types/connections";
 import { AiProviders } from "~/components/studio/ai-providers";
+import { ExtensionSlot } from "~/lib/extensions";
 import { AppShell } from "~/components/studio/app-shell";
 import { ConnectionDialog, DdlDialog, newProfile, useLiveProfiles, type Profile, type SchemaSource } from "~/components/studio/live-connections";
 import { SchemaExplorer } from "~/components/studio/schema-explorer";
@@ -62,6 +63,7 @@ export default function Connections() {
             <Button variant="secondary" onClick={() => setSource(null)}>Clear</Button>
           </CardFooter>
         </Card>}
+        <ExtensionSlot name="connections.end" />
       </div>
     </main>
     <DdlDialog open={pasting} onOpenChange={setPasting} onLoaded={setSource} />

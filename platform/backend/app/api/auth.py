@@ -14,7 +14,7 @@ from fastapi_users_db_sqlalchemy import SQLAlchemyUserDatabase
 from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import database
+from .. import database, extensions
 from ..database import get_async_db
 from ..models.entities import JobRecord, ScenarioRecord
 from ..models.user import User
@@ -85,6 +85,7 @@ class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
         # Blocking database work runs in a thread, so other requests (and their
         # open transactions) keep moving while it waits for the database.
         await asyncio.to_thread(_adopt_legacy_data_for_first_account, user.id)
+        await asyncio.to_thread(extensions.emit, "user.registered", user=user)
 
 
 def _adopt_legacy_data_for_first_account(user_id: uuid.UUID) -> None:

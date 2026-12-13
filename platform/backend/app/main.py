@@ -56,6 +56,19 @@ app.include_router(generation_router, dependencies=[Depends(require_authenticate
 app.include_router(scenarios_router, dependencies=[Depends(require_authenticated)])
 app.include_router(settings_router, dependencies=[Depends(require_authenticated)])
 
+# Extensions add their own routes under /api (see app/extensions.py).
+from . import extensions
+
+extensions.include_routers(app, require_authenticated)
+
+
+@app.get("/api/features", dependencies=[Depends(require_authenticated)])
+def features():
+    """Features added by installed extensions, so the UI can show or hide them."""
+    loaded = extensions.registry()
+    return {"features": sorted(loaded.features), "extensions": list(loaded.names)}
+
+
 @app.get("/health")
 @app.get("/api/health")
 def health():

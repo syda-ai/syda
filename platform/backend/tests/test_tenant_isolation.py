@@ -67,6 +67,8 @@ ROUTES = {
     ("POST", "/api/document-templates/preview"),
     # Stores an uploaded form under the uploader's own folder; see test_template_import.
     ("POST", "/api/document-templates/import"),
+    # Lists installed extensions; the same for every user.
+    ("GET", "/api/features"),
 }
 PUBLIC = {
     ("GET", "/api/health"), ("POST", "/api/auth/register"), ("POST", "/api/auth/cookie/login"),
@@ -243,7 +245,8 @@ def test_anonymous_requests_are_refused(tenants):
         response = anonymous.request(method, url, json={})
         assert response.status_code == 401, (method, url, response.status_code)
         _never_leaks(response)
-        if not url.startswith("/api/connections") and not url.startswith("/api/auth"):
+        # Newer routes (connections, features, extensions) are served under /api only.
+        if not url.startswith(("/api/connections", "/api/auth", "/api/features")):
             unprefixed = anonymous.request(method, url.removeprefix("/api"), json={})
             assert unprefixed.status_code == 401, (method, url)
 

@@ -138,6 +138,15 @@ def migrate() -> None:
             _bridge_legacy_schema(connection)
             command.stamp(config, BASELINE_REVISION)
         command.upgrade(config, "head")
+        # Extensions keep their own version table, so removing one leaves Studio's intact.
+        from . import extensions
+        for name, directory in extensions.registry().migrations:
+            extension_config = _alembic_config(connection)
+            # One folder per extension; "os" keeps a path with spaces in one piece.
+            extension_config.set_main_option("path_separator", "os")
+            extension_config.set_main_option("version_locations", str(directory))
+            extension_config.attributes["version_table"] = f"alembic_version_{name}"
+            command.upgrade(extension_config, "head")
 
 
 def init_db():

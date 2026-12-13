@@ -1,8 +1,9 @@
 """One task per job. All state changes are fenced by the execution attempt."""
 import logging
 from threading import Event, Thread
-from . import database
+from . import database, extensions
 from .job_queue import DATA_DIR, LEASE_SECONDS, LostLease, claim_job, update_attempt, fail_attempt
+from .models.entities import JobRecord
 from .models.scenario import ScenarioConfiguration
 from .net_guard import HostUnresolvable, vet_url
 from .provider_settings import has_credential, provider_headers, provider_key
@@ -68,3 +69,17 @@ def execute_job(job_id, claimed=None):
     finally:
         stop.set()
         thread.join(timeout=5)
+    _announce_if_finished(job_id, token, user_id)
+
+
+def _announce_if_finished(job_id, token, user_id):
+    """Tell extensions about a run this attempt finished (not one queued for retry)."""
+    try:
+        with database.SessionLocal() as db:
+            job = db.get(JobRecord, job_id)
+            status = job.status if job else None
+            finished_here = job is not None and (job.output_attempt == token or job.attempt_token is None)
+        if status in ("complete", "failed") and finished_here:
+            extensions.emit("job.finished", job_id=job_id, user_id=user_id, status=status)
+    except Exception:
+        logger.exception("Could not announce the end of job %s", job_id)

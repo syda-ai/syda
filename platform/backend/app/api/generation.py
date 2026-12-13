@@ -19,6 +19,7 @@ from syda.schemas import validate_schema
 from syda.scenarios import ScenarioEngine
 
 from .auth import require_authenticated
+from .. import extensions
 from .settings import vetted_provider_endpoint
 from ..database import get_db
 from ..models.entities import JobRecord, ScenarioRecord
@@ -69,9 +70,11 @@ async def start_generation(
         definition = _scenario_definition(req.scenario, schemas)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=scenario_validation_message(error)) from error
+    total_rows = None
     if limit("SYDA_MAX_ROWS_PER_JOB"):
         summary = ScenarioEngine.summarize(definition, req.scenario.record_count)
-        check_rows_per_job(sum(summary.table_row_counts.values()))
+        total_rows = sum(summary.table_row_counts.values())
+        check_rows_per_job(total_rows)
     try:
         selected = resolve_provider(db, user.id)
         await vetted_provider_endpoint(selected, db)
@@ -90,6 +93,8 @@ async def start_generation(
         )
         with admission_lock:
             admit_job(db, user)
+            # Extensions may refuse the run (for example a custom usage rule) by raising.
+            extensions.emit("job.before_create", db=db, user=user, scenario=req.scenario, total_rows=total_rows)
             db.add(new_job)
             db.commit()
     except SQLAlchemyError as error:

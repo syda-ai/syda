@@ -1,0 +1,4 @@
+# Installed extensions only; see platform/EXTENSIONS.md.
+*
+!.gitignore
+!README.md

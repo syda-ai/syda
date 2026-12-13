@@ -285,6 +285,13 @@ revision from `platform/backend` and review it before committing:
 uv run alembic revision --autogenerate -m "describe the change"
 ```
 
+## Extensions
+
+Extensions add API routes, tables, pages, sidebar links and event handlers
+without changing Studio's code; Studio runs the same without them. See
+[EXTENSIONS.md](EXTENSIONS.md) and the example in
+[`examples/extensions/hello`](examples/extensions/hello).
+
 ## Queued dataset generation
 
 Dataset generation runs in a background worker process backed directly by PostgreSQL.

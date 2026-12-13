@@ -19,6 +19,8 @@ def _run(connection) -> None:
         # SQLite can't ALTER most things in place; batch mode copies the table.
         render_as_batch=connection.dialect.name == "sqlite",
         compare_type=True,
+        # Extensions run their own revisions with their own version table.
+        version_table=context.config.attributes.get("version_table", "alembic_version"),
     )
     with context.begin_transaction():
         context.run_migrations()
