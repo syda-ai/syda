@@ -21,9 +21,12 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+from .frame_guard import FrameGuardMiddleware
+
 origins_env = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://localhost:5173")
 allowed_origins = [origin.strip() for origin in origins_env.split(",") if origin.strip()]
 
+app.add_middleware(FrameGuardMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins if allowed_origins != ["*"] else ["*"],

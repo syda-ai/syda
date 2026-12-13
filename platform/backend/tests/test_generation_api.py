@@ -912,7 +912,7 @@ def test_linked_documents_are_generated_previewed_and_downloaded(monkeypatch, tm
 
         inline = client.get(documents[0]["url"])
         assert inline.status_code == 200
-        assert inline.headers["content-security-policy"] == "sandbox"
+        assert inline.headers["content-security-policy"] == "sandbox; frame-ancestors 'self'"
         assert inline.headers["content-disposition"].startswith("inline")
         assert any(name in inline.text for name in parent_names)  # linked to its parent row
         assert client.get(documents[0]["url"] + "?download=true").headers["content-disposition"].startswith("attachment")
