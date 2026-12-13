@@ -107,6 +107,8 @@ export interface SavedConversation extends SavedConversationSummary {
   runs: ChatRunReference[];
   scenarioDraft?: ScenarioConfiguration | null;
   draftVersion: number;
+  /** The saved scenario this chat designs. */
+  scenarioId?: string | null;
 }
 
 export type ReferenceData = Record<string, Record<string, unknown>[]>;

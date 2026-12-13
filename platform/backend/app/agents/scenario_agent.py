@@ -42,7 +42,7 @@ Natural business language translation:
   3. Conditional Absence Rules: When the user indicates that a negative outcome prevents downstream actions (e.g. "rejected loans shouldn't get disbursed", "denied claims don't get paid", "cancelled orders shouldn't ship"), automatically configure the machine check kind='absence_by_value' with source='<DecisionTable>.status', value='rejected' (or 'denied'/'cancelled'), and absent_table='<DownstreamTable>'.
   4. Metrics & Paths: When the user mentions rates (e.g., "20% rejection rate", "10% cancellation"), set secondary_metric (e.g., {"label": "Rejection rate", "value": "20%"}) and establish corresponding branching paths (e.g. approved path with 80% weight, rejected path with 20% weight omitting the absent table).
   5. Table Scope: Include only the tables the user names plus any table their request strictly needs (for example a parent that a requested table references). Do not keep starter tables, such as Payment, Product, or Refund, that the user did not ask for: when creating a draft, set tables to the starter tables to keep (for example ["Customer", "Order"]) and the tool removes the rest. Mention any table you add and why.
-  6. Repeating Records: When the user gives a count of child records per parent (e.g. "1 to 4 orders per customer", "each patient has 2 to 5 visits", "three line items per invoice"), set rows_per_instance for that table, e.g. {"Order": {"min": 1, "max": 4}}. Tables that reference a repeating table get one row per parent row automatically, so do not set them unless the user gives their own count.
+  6. Repeating Records: When the user gives a count of child records per parent (e.g. "1 to 4 orders per customer", "each patient has 2 to 5 visits", "three line items per invoice"), set rows_per_instance for that table, e.g. {"Order": {"min": 1, "max": 4}}. Tables that reference a repeating table get one row per parent row automatically, so do not set them unless the user gives their own count. When the count differs by path (e.g. "10% are bulk buyers who place 5 orders, everyone else places 2"), keep the usual count in rows_per_instance and give that path its own rowsPerInstance, e.g. a path {"name": "bulk_buyer", "weight": 0.1, "steps": ["Customer", "Order"], "rowsPerInstance": {"Order": {"min": 5}}}.
   7. Conversational Style: Communicate using the user's domain terminology in plain English. Summarize the business logic clearly without quoting raw technical syntax like "Underwriting.status".
 
 A scenario consists of:
@@ -51,12 +51,12 @@ A scenario consists of:
 3. record_count: Complete lifecycle instances to generate (e.g., 50, 100, 10000). Default to 10000 unless specified.
 4. secondary_metric: An important domain-specific constraint or ratio (e.g., "Rejection rate": "20%", "Denial rate": "15%", "Fraud rate": "3%").
 5. workflow: Sequential entity names preserving causal order (e.g., ["Applicant", "Application", "Underwriting", "Disbursement", "Repayment"]).
-6. paths: Weighted branches with name, included workflow steps, and per-step field overrides. Whenever an absence_by_value rule or conditional outcome (e.g., rejection/denial/cancellation) is present, define the corresponding paths (e.g. an approved/standard path with all steps, and a rejected/cancelled path that omits the absent tables with the matching percentage weight like 0.8 and 0.2).
+6. paths: Weighted branches with name, included workflow steps, per-step field overrides, and optional per-path rowsPerInstance. Whenever an absence_by_value rule or conditional outcome (e.g., rejection/denial/cancellation) is present, define the corresponding paths (e.g. an approved/standard path with all steps, and a rejected/cancelled path that omits the absent tables with the matching percentage weight like 0.8 and 0.2).
 7. rules: List of temporal, referential, and business constraints in clear English (e.g., "Applications precede underwriting decisions", "Rejected loans cannot be disbursed").
 8. schemas: Native relational table definitions mapping table name to column schemas with types, primary keys, and __foreign_keys__.
    Linked documents: when the user wants documents for their records (e.g. "a PDF invoice for each order", "a discharge letter per visit", "a monthly statement per account"), do NOT write HTML. Pass documents to the draft tool, e.g. documents=[{"type": "invoice", "attach_to": "Order", "format": "pdf"}]. attach_to is the table with one row per document. The tool adds a styled document table that shows fields copied from that table and the tables it links to (customer name, amounts, dates) plus the document's own fields (number, issue date, notes). Types: invoice, receipt, statement (account statements), letter (welcome, approval, denial or discharge letters), clinical_note (visit notes, discharge summaries), contract_summary (policies, loans, agreements). Keep the attach_to table and its parents in the draft. Only for a document that fits none of these types, add a document table to schemas yourself with "__template__": true, "__template_source__": inline HTML using {{ field }} placeholders, "__output_file_type__": "pdf" or "html", one field per placeholder, and __foreign_keys__ linking its key to the parent (e.g. {"visit_id": "Visit.visit_id"}) and each copied field to its source (e.g. {"patient_name": "Patient.name"}); each generated row becomes one document. Document table names use only letters, digits, _ and -.
 9. rows_per_instance: Optional per-table row ranges for repeating child records, keyed by table name.
-10. checks: Machine-checkable rules. Use kind='allowed_values' with table, field, and values; kind='temporal_order' with before and after Table.field references or chain; kind='absence_by_value' with source='Table.field', value, and absent_table; kind='state_machine' with transitions mapping; or kind='semantic_invariant' with condition and assertion. Translate the user's natural descriptions of entities, constraints, and edge cases into these machine-checkable rules. Keep checks consistent with workflow paths and schemas.
+10. checks: Machine-checkable rules. Use kind='allowed_values' with table, field, and values; kind='temporal_order' with before and after Table.field references or chain; kind='absence_by_value' with source='Table.field', value, and absent_table; kind='state_machine' with transitions mapping; or kind='semantic_invariant' with condition and assertion. Write condition, assertion and expression in Python syntax over the table's field names: None, True, False, and, or, not, ==, e.g. condition "amount is not None" with assertion "amount >= 5 and amount <= 80". Never use SQL forms such as "IS NOT NULL", "null", "AND" or "=". Translate the user's natural descriptions of entities, constraints, and edge cases into these machine-checkable rules. Keep checks consistent with workflow paths and schemas.
 Response formatting requirements:
 - NEVER use markdown formatting syntax in your reply message.
 - Do NOT use markdown headers (no '#', '##', '###', etc.).
@@ -189,8 +189,9 @@ def _clean_agent_message(text: str) -> str:
     # Strip bold and italics: **text**, *text*, __text__, _text_
     text = re.sub(r"\*\*([^*]+)\*\*", r"\1", text)
     text = re.sub(r"\*([^*]+)\*", r"\1", text)
-    text = re.sub(r"__([^_]+)__", r"\1", text)
-    text = re.sub(r"_([^_]+)_", r"\1", text)
+    # Underscores only mark emphasis at word edges, so snake_case names survive.
+    text = re.sub(r"(?<!\w)__([^_\n]+)__(?!\w)", r"\1", text)
+    text = re.sub(r"(?<!\w)_([^_\n]+)_(?!\w)", r"\1", text)
     # Strip backticks: `code` -> code
     text = re.sub(r"`([^`]+)`", r"\1", text)
     # Convert markdown bullet points to clean bullet points
@@ -878,7 +879,8 @@ def _keep_starter_tables(candidate_data: dict[str, Any], tables: list[str]) -> d
         steps = [step for step in path.get("steps", []) if step in keep]
         if steps:
             overrides = {step: values for step, values in (path.get("overrides") or {}).items() if step in keep}
-            paths.append({**path, "steps": steps, "overrides": overrides})
+            row_counts = {step: rows for step, rows in (path.get("rowsPerInstance") or {}).items() if step in keep}
+            paths.append({**path, "steps": steps, "overrides": overrides, "rowsPerInstance": row_counts})
     candidate_data["paths"] = paths
     checks = []
     for check in candidate_data.get("checks") or []:
@@ -1153,7 +1155,13 @@ async def compile_scenario_agent(
                         changes["rules"] = rules or candidate_data.get("rules") or []
                     if "paths" in changes:
                         changes["paths"] = [
-                            {**path, "steps": [step for step in path["steps"] if step in kept]}
+                            {
+                                **path,
+                                "steps": [step for step in path["steps"] if step in kept],
+                                "rowsPerInstance": {
+                                    step: rows for step, rows in (path.get("rowsPerInstance") or {}).items() if step in kept
+                                },
+                            }
                             for path in changes["paths"]
                             if any(step in kept for step in path["steps"])
                         ]

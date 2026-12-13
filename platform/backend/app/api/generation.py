@@ -22,7 +22,7 @@ from .auth import require_authenticated
 from .. import extensions
 from .settings import vetted_provider_endpoint
 from ..database import get_db
-from ..models.entities import JobRecord, ScenarioRecord
+from ..models.entities import ChatConversation, JobRecord, ScenarioRecord
 from ..provider_settings import resolve_provider
 from ..job_queue import DATA_DIR, publish_job, output_directory, cancel_job
 from ..limits import admission_lock, admit_job, check_rows_per_job, limit
@@ -96,6 +96,8 @@ async def start_generation(
             # Extensions may refuse the run (for example a custom usage rule) by raising.
             extensions.emit("job.before_create", db=db, user=user, scenario=req.scenario, total_rows=total_rows)
             db.add(new_job)
+            if req.scenario_id:
+                _show_run_in_linked_chats(db, user, req, job_id)
             db.commit()
     except SQLAlchemyError as error:
         db.rollback()
@@ -114,6 +116,25 @@ async def start_generation(
         progress=0,
         current_stage="Waiting for a generation worker",
     )
+
+
+def _show_run_in_linked_chats(db: Session, user: User, req: GenerateRequest, job_id: str) -> None:
+    """List a run started from the scenario editor in the chats that design that scenario."""
+    linked = db.query(ChatConversation).filter(
+        ChatConversation.scenario_id == req.scenario_id, ChatConversation.user_id == user.id
+    ).all()
+    for conversation in linked:
+        runs = list(conversation.runs or [])
+        reply = next((m for m in reversed(conversation.messages or []) if m.get("role") == "assistant"), None)
+        if reply is None or any(run.get("jobId") == job_id for run in runs):
+            continue
+        runs.append({
+            "messageId": reply.get("id"),
+            "jobId": job_id,
+            "scenarioId": req.scenario_id,
+            "scenario": req.scenario.model_dump(by_alias=True),
+        })
+        conversation.runs = runs
 
 
 @router.post("/estimate", response_model=CostEstimate)

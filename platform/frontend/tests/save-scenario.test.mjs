@@ -5,7 +5,10 @@ import { saveScenario } from '../app/lib/save-scenario.ts';
 // In-memory stand-in for /api/scenarios: POST creates, PUT updates or 404s.
 function fakeApi() {
   const records = new Map();
+  const urls = [];
   const fetchImpl = async (url, init) => {
+    urls.push(url);
+    url = url.split('?')[0];
     const scenario = JSON.parse(init.body);
     if (init.method === 'POST') {
       const id = `s${records.size + 1}`;
@@ -17,7 +20,7 @@ function fakeApi() {
     records.set(id, scenario);
     return Response.json({ id });
   };
-  return { records, fetchImpl };
+  return { records, fetchImpl, urls };
 }
 
 test('first save creates, later saves update the same scenario', async () => {
@@ -39,4 +42,11 @@ test('a deleted saved scenario is recreated', async () => {
 test('other save failures surface as errors', async () => {
   const fetchImpl = async () => new Response('nope', { status: 500 });
   await assert.rejects(saveScenario({ title: 'Claims' }, 'x', fetchImpl), /Could not save scenario \(500\)/);
+});
+
+test('a chat links itself to the scenario it saves', async () => {
+  const { fetchImpl, urls } = fakeApi();
+  const id = await saveScenario({ title: 'Claims' }, undefined, fetchImpl, 'chat 1');
+  await saveScenario({ title: 'Claims (edited)' }, id, fetchImpl, 'chat 1');
+  assert.deepEqual(urls, ['/api/scenarios?conversationId=chat%201', `/api/scenarios/${id}?conversationId=chat%201`]);
 });

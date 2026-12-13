@@ -1043,8 +1043,12 @@ def _sample_value(name: str, definition: Any, index: int = 0) -> Any:
         return "Dr. Ana Ruiz, MD"
     if re.search(r"sender_name|signatory|prepared", lower):
         return "Morgan Patel"
-    if "title" in lower:
+    if re.search(r"job_title|position|role|(sender|signatory|contact|author)_title", lower):
         return "Customer Relations Manager"
+    if re.search(r"book|novel", lower) and "title" in lower:
+        return "The Midnight Garden"
+    if "title" in lower:
+        return f"Sample {humanize(name).lower()}"
     if re.search(r"name$", lower):
         return "Jordan Lee"
     if re.search(r"status", lower):

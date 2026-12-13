@@ -133,6 +133,8 @@ class ChatConversation(Base):
     runs: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
     scenario_draft: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     draft_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # The saved scenario this chat designs; editor saves flow back into scenario_draft.
+    scenario_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, index=True)
 
@@ -140,6 +142,7 @@ class ChatConversation(Base):
         payload: dict[str, Any] = {
             "id": self.id,
             "title": self.title,
+            "scenarioId": self.scenario_id,
             "createdAt": self.created_at.isoformat() if self.created_at else None,
             "updatedAt": self.updated_at.isoformat() if self.updated_at else None,
             "messageCount": len(self.messages) if isinstance(self.messages, (list, tuple)) else 0,

@@ -247,6 +247,8 @@ function PromptComposer({
   onSubmit,
   onStop,
   referenceFileName,
+  schemaSourceLabel,
+  onClearSchemaSource,
   compact = false,
   disabled = false,
   isLoading = false,
@@ -257,6 +259,9 @@ function PromptComposer({
   onSubmit: () => void;
   onStop: () => void;
   referenceFileName?: string;
+  /** A database schema sent with each message, e.g. "Pasted PostgreSQL schema · 2 tables". */
+  schemaSourceLabel?: string;
+  onClearSchemaSource?: () => void;
   compact?: boolean;
   disabled?: boolean;
   isLoading?: boolean;
@@ -328,6 +333,12 @@ function PromptComposer({
           <label className="inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border-[1.5px] border-foreground bg-card px-3 text-sm font-semibold hover:bg-secondary focus-within:ring-3 focus-within:ring-ring/40">
             Attach<input className="sr-only" aria-label="Attach schema or sample" disabled={disabled || isLoading} type="file" accept=".csv,.json,.txt" onChange={e => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void handleAttachment(file); }} />
           </label>
+          {schemaSourceLabel && (
+            <span className="inline-flex min-h-9 min-w-0 max-w-full items-center gap-1 rounded-lg bg-secondary pl-3 pr-1 text-xs font-medium" title="Sent with your messages as table structure only">
+              <span className="truncate">Schema: {schemaSourceLabel}</span>
+              {onClearSchemaSource && <Button aria-label="Remove attached schema" className="size-7 shrink-0" disabled={isLoading} onClick={onClearSchemaSource} size="icon" type="button" variant="ghost">×</Button>}
+            </span>
+          )}
           <ModelMenu disabled={isLoading} onError={(message) => setModelError(message)} />
           <Button aria-label={isLoading ? "Stop response" : "Send prompt"} title={isLoading ? "Stop response" : "Send prompt"} className="ml-auto shrink-0" disabled={!isLoading && (!value.trim() || disabled)} size="icon" type={isLoading ? "button" : "submit"} onClick={isLoading ? onStop : undefined}>
           {isLoading ? (
@@ -598,6 +609,7 @@ export default function Home() {
   const [loadedConversationId, setLoadedConversationId] = useState<string>();
   const [conversationLoading, setConversationLoading] = useState(false);
   const [conversationError, setConversationError] = useState<string>();
+  const [linkedScenarioId, setLinkedScenarioId] = useState<string>();
   const skipConversationLoadRef = useRef<string | undefined>(undefined);
   const editorReturnRef = useRef<{
     editedScenario?: ScenarioConfiguration;
@@ -694,6 +706,7 @@ export default function Home() {
       setConversationLoading(false);
       setConversationTitle("");
       setLoadedConversationId(undefined);
+      setLinkedScenarioId(undefined);
       conversationIdRef.current = undefined;
       persistedSnapshotRef.current = "";
 
@@ -739,6 +752,7 @@ export default function Home() {
 
     setConversationLoading(true);
     setLoadedConversationId(undefined);
+    setLinkedScenarioId(undefined);
     void fetch(`/api/conversations/${conversationId}`)
       .then(async (response) => {
         if (!response.ok) throw new Error(response.status === 404 ? "Chat not found." : `Could not load chat (${response.status}).`);
@@ -768,6 +782,7 @@ export default function Home() {
           else restoredMessages.push(restoredAssistant);
         }
         const restoredRuns = conversation.runs ?? [];
+        setLinkedScenarioId(conversation.scenarioId ?? undefined);
         setConversationTitle(conversation.title);
         setMessages(restoredMessages);
         setChatRuns(restoredRuns);
@@ -916,6 +931,7 @@ export default function Home() {
     setChatRuns([]);
     setConversationTitle("");
     setLoadedConversationId(undefined);
+    setLinkedScenarioId(undefined);
     setConversationError(undefined);
     conversationIdRef.current = undefined;
     persistedSnapshotRef.current = "";
@@ -923,8 +939,12 @@ export default function Home() {
   };
 
   const saveMessageScenario = async (scenario: ScenarioConfiguration, messageId: string) => {
-    const savedId = messages.find((message) => message.id === messageId)?.metadata?.scenarioId;
-    const id = await saveScenario(scenario, savedId);
+    // Later replies in the same chat update the scenario it already saved instead of making a copy.
+    const savedId = messages.find((message) => message.id === messageId)?.metadata?.scenarioId
+      ?? linkedScenarioId
+      ?? messages.map((message) => message.metadata?.scenarioId).filter(Boolean).at(-1);
+    const id = await saveScenario(scenario, savedId, fetch, conversationIdRef.current);
+    setLinkedScenarioId(id);
     window.dispatchEvent(new Event("syda:scenarios-changed"));
     if (id !== savedId) {
       setMessages((currentMessages) => currentMessages.map((message) => message.id === messageId
@@ -992,7 +1012,7 @@ export default function Home() {
               <p className="mb-8 mt-3 max-w-md text-center text-sm leading-6 text-muted-foreground">
                 Describe the entities, relationships, constraints, and edge cases. Syda will turn them into a testable scenario.
               </p>
-              <PromptComposer disabled={isThinking || conversationLoading || (!!conversationId && loadedConversationId !== conversationId)} isLoading={isThinking} onChange={setPrompt} onReferenceAttachment={setReferenceAttachment} onSubmit={submitPrompt} onStop={() => { stop(); setIsAwaitingResponse(false); }} referenceFileName={referenceAttachment?.fileName} value={prompt} />
+              <PromptComposer disabled={isThinking || conversationLoading || (!!conversationId && loadedConversationId !== conversationId)} isLoading={isThinking} onChange={setPrompt} onReferenceAttachment={setReferenceAttachment} onSubmit={submitPrompt} onStop={() => { stop(); setIsAwaitingResponse(false); }} referenceFileName={referenceAttachment?.fileName} schemaSourceLabel={source ? `${source.name} · ${Object.keys(source.schemas).length} ${Object.keys(source.schemas).length === 1 ? "table" : "tables"}` : undefined} onClearSchemaSource={() => setSource(null)} value={prompt} />
               <div className="mt-5 flex flex-wrap justify-center gap-2">
                 {promptSuggestions.map((suggestion) => (
                   <Button key={suggestion.label} onClick={() => setPrompt(suggestion.prompt)} size="sm" type="button" variant="outline">
@@ -1090,7 +1110,7 @@ export default function Home() {
             <div className="shrink-0 border-t bg-background px-5 py-4">
               <div className="mx-auto w-full max-w-3xl">
                 <div className="flex items-end gap-2">
-                  <PromptComposer compact disabled={isThinking || conversationLoading || (!!conversationId && loadedConversationId !== conversationId)} isLoading={isThinking} onChange={setPrompt} onReferenceAttachment={setReferenceAttachment} onSubmit={submitPrompt} onStop={() => { stop(); setIsAwaitingResponse(false); }} referenceFileName={referenceAttachment?.fileName} value={prompt} />
+                  <PromptComposer compact disabled={isThinking || conversationLoading || (!!conversationId && loadedConversationId !== conversationId)} isLoading={isThinking} onChange={setPrompt} onReferenceAttachment={setReferenceAttachment} onSubmit={submitPrompt} onStop={() => { stop(); setIsAwaitingResponse(false); }} referenceFileName={referenceAttachment?.fileName} schemaSourceLabel={source ? `${source.name} · ${Object.keys(source.schemas).length} ${Object.keys(source.schemas).length === 1 ? "table" : "tables"}` : undefined} onClearSchemaSource={() => setSource(null)} value={prompt} />
                 </div>
                 {error && <p className="mt-2 text-xs text-destructive">{error.message}</p>}
               </div>

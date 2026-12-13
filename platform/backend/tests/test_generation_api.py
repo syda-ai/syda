@@ -1169,3 +1169,62 @@ def test_claims_evaluation_reports_integrate_all_metrics(
         else:
             assert status["status"] == "failed"
             assert client.get(f"/api/download/{job_id}").status_code == 409
+
+
+def test_validation_accepts_sql_style_rules_and_rejects_unknown_fields(monkeypatch, tmp_path):
+    scenario = _scenario()
+    scenario["schemas"]["Parent"]["amount"] = "float"
+    scenario["checks"] = [{
+        "name": "amount_in_range", "kind": "semantic_invariant", "table": "Parent",
+        "condition": "amount is not null", "assertion": "amount >= 5 and amount <= 80",
+    }]
+    with _client(monkeypatch, tmp_path) as client:
+        assert client.post("/api/validate", json={"scenario": scenario}).json()["valid"] is True
+        scenario["checks"][0]["assertion"] = "price >= 5"
+        result = client.post("/api/validate", json={"scenario": scenario}).json()
+        assert result["valid"] is False
+        assert "names 'price', which isn't a field or table" in " ".join(result["schema_errors"])
+        # Generation refuses it too, before any model call.
+        refused = client.post("/api/generate", json={"scenario": scenario})
+        assert refused.status_code == 422
+
+
+def test_a_path_can_give_its_instances_a_different_row_count(monkeypatch, tmp_path):
+    scenario = _scenario(record_count=11, paths=[
+        {"name": "standard", "steps": ["Parent", "Child"], "weight": 10},
+        {"name": "bulk", "steps": ["Parent", "Child"], "weight": 1, "rowsPerInstance": {"Child": {"min": 3}}},
+    ])
+    with _client(monkeypatch, tmp_path) as client:
+        job_id = client.post("/api/generate", json={"scenario": scenario}).json()["jobId"]
+        stats = client.get(f"/api/status/{job_id}").json()["stats"]
+        assert stats["pathCounts"] == {"standard": 10, "bulk": 1}
+        assert stats["tableRowCounts"] == {"Parent": 11, "Child": 13}
+
+
+def test_chat_follows_editor_changes_to_the_scenario_it_saved(monkeypatch, tmp_path):
+    with _client(monkeypatch, tmp_path) as client:
+        chat = client.post("/api/conversations", json={"title": "Orders"}).json()
+        client.put(f"/api/conversations/{chat['id']}", json={"messages": [
+            {"id": "u1", "role": "user", "parts": [{"type": "text", "text": "orders"}]},
+            {"id": "a1", "role": "assistant", "parts": [{"type": "text", "text": "Done."}]},
+        ]})
+        # The chat saves its draft: the conversation now points at that scenario.
+        saved = client.post(f"/api/scenarios?conversationId={chat['id']}", json=_scenario()).json()
+        linked = client.get(f"/api/conversations/{chat['id']}").json()
+        assert linked["scenarioId"] == saved["id"]
+        version = linked["draftVersion"]
+
+        # An edit in the scenario editor (no conversationId) flows back into the chat's draft.
+        edited = {**_scenario(), "title": "Orders (edited in editor)"}
+        client.put(f"/api/scenarios/{saved['id']}", json=edited)
+        after = client.get(f"/api/conversations/{chat['id']}").json()
+        assert after["scenarioDraft"]["title"] == "Orders (edited in editor)"
+        assert after["draftVersion"] == version + 1
+
+        # A run started from the editor shows up in the chat, under its latest reply.
+        job_id = client.post("/api/generate", json={"scenario": edited, "scenarioId": saved["id"]}).json()["jobId"]
+        runs = client.get(f"/api/conversations/{chat['id']}").json()["runs"]
+        assert [(run["jobId"], run["messageId"]) for run in runs] == [(job_id, "a1")]
+
+        # Linking someone else's (or a missing) chat is refused.
+        assert client.post("/api/scenarios?conversationId=missing", json=_scenario()).status_code == 404

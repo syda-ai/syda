@@ -85,6 +85,49 @@ def _statements(ddl: str, read: str):
             continue  # ponytail: silently skip non-table DDL; report skipped count if users get confused
 
 
+_FLIPPED = {exp.GT: exp.LT, exp.GTE: exp.LTE, exp.LT: exp.GT, exp.LTE: exp.GTE}
+
+
+def _check_bounds(check: exp.Expression) -> dict[str, dict[str, tuple[float, bool]]]:
+    """Numeric bounds from a CHECK like `price > 0`, `qty BETWEEN 1 AND 9` or `a >= 1 AND a <= 5`.
+
+    Returns {lower column: {"min"|"max": (value, strict)}}. Checks with OR are skipped: they aren't a range.
+    """
+    if check.find(exp.Or):
+        return {}
+    bounds: dict[str, dict[str, tuple[float, bool]]] = {}
+
+    def number(node: exp.Expression) -> float | None:
+        negative = isinstance(node, exp.Neg)
+        node = node.this if negative else node
+        if not isinstance(node, exp.Literal) or node.is_string:
+            return None
+        try:
+            value = float(node.this)
+        except ValueError:
+            return None
+        return -value if negative else value
+
+    for node in check.find_all(exp.Between, exp.GT, exp.GTE, exp.LT, exp.LTE):
+        if isinstance(node, exp.Between) and isinstance(node.this, exp.Column):
+            low, high = number(node.args["low"]), number(node.args["high"])
+            column = bounds.setdefault(node.this.name.lower(), {})
+            if low is not None:
+                column["min"] = (low, False)
+            if high is not None:
+                column["max"] = (high, False)
+            continue
+        kind, left, right = type(node), node.this, node.expression
+        if isinstance(right, exp.Column) and not isinstance(left, exp.Column):
+            kind, left, right = _FLIPPED.get(kind, kind), right, left
+        value = number(right) if isinstance(left, exp.Column) else None
+        if kind not in _FLIPPED or value is None:
+            continue
+        side = "min" if kind in (exp.GT, exp.GTE) else "max"
+        bounds.setdefault(left.name.lower(), {})[side] = (value, kind in (exp.GT, exp.LT))
+    return bounds
+
+
 def _names(node: exp.Expression) -> list[str]:
     return [i.name for e in node.expressions if (i := e.find(exp.Identifier))]
 
@@ -96,6 +139,8 @@ def schemas_from_ddl(ddl: str, dialect: str) -> dict[str, dict]:
     pk, unique, not_null = set(), set(), set()  # {(lower table, lower column)}
     fks: dict[tuple, tuple[str, str | None]] = {}
     enums: dict[tuple, list[str]] = {}
+    bounds: dict[tuple, dict[str, tuple[float, bool]]] = {}
+    steps: dict[tuple, float] = {}  # smallest step of a numeric column, to turn `> 0` into a minimum
 
     for statement in _statements(ddl, read):
         if isinstance(statement, exp.Create) and statement.args.get("kind") == "TABLE" and isinstance(statement.this, exp.Schema):
@@ -106,6 +151,9 @@ def schemas_from_ddl(ddl: str, dialect: str) -> dict[str, dict]:
                     continue
                 key = (table.lower(), col.name.lower())
                 columns[col.name] = _column_type(col.kind, read)
+                params = [p.name for p in col.kind.expressions] if col.kind is not None else []
+                if columns[col.name] == "float":
+                    steps[key] = 10 ** -int(params[1]) if len(params) == 2 and params[1].isdigit() else 0.01
                 if col.kind is not None and col.kind.this == T.ENUM:
                     enums[key] = [lit.this for lit in col.kind.find_all(exp.Literal) if lit.is_string]
                 for constraint in col.constraints:
@@ -149,11 +197,14 @@ def schemas_from_ddl(ddl: str, dialect: str) -> dict[str, dict]:
                     pk.update((t, col) for col in cols)
                 elif exp.UniqueColumnConstraint in siblings and len(cols) == 1:
                     unique.add((t, cols[0]))
-            elif node.find(exp.In, exp.Any) and (column := node.find(exp.Column)):
-                # col IN ('a','b') or PostgreSQL's col = ANY (ARRAY['a'::text, ...])
-                values = [lit.this for lit in node.find_all(exp.Literal) if lit.is_string]
-                if values:
-                    enums[(t, column.name.lower())] = values
+            else:  # CHECK
+                for column, found in _check_bounds(node.this).items():
+                    bounds.setdefault((t, column), {}).update(found)
+                if node.find(exp.In, exp.Any) and (column := node.find(exp.Column)):
+                    # col IN ('a','b') or PostgreSQL's col = ANY (ARRAY['a'::text, ...])
+                    values = [lit.this for lit in node.find_all(exp.Literal) if lit.is_string]
+                    if values:
+                        enums[(t, column.name.lower())] = values
 
     result = {}
     for t, (table, columns) in tables.items():
@@ -178,6 +229,12 @@ def schemas_from_ddl(ddl: str, dialect: str) -> dict[str, dict]:
                     col_def["not_null"] = True
                 if key in enums:
                     col_def["enum"] = enums[key]
+                if key in bounds and kind in ("integer", "float"):
+                    step = 1 if kind == "integer" else steps.get(key, 0.01)
+                    for side, (value, strict) in bounds[key].items():
+                        if strict:
+                            value = value + step if side == "min" else value - step
+                        col_def[side] = int(value) if kind == "integer" else round(value, 10)
             schema[column] = col_def
         result[table] = schema
     return result

@@ -1469,3 +1469,46 @@ def test_rejects_repeat_with_a_later_step():
                 ScenarioStep(name="b", table="B"),
             ],
         )
+
+
+def test_path_row_counts_replace_the_step_count_for_that_path():
+    definition = _order_definition(recordsPerInstance=2)
+    definition = definition.model_copy(update={"paths": [
+        ScenarioPath(name="standard", steps=["customer", "order", "payment"], weight=9),
+        ScenarioPath(
+            name="bulk_buyer",
+            steps=["customer", "order", "payment"],
+            weight=1,
+            recordsPerInstance={"order": {"min": 5}},
+        ),
+    ]})
+    engine = ScenarioEngine(FakeTableGenerator())
+
+    plan = engine.plan(definition, instance_count=20)
+
+    orders = plan.tables["Order"]
+    per_customer = orders.groupby(["scenario_path", "scenario_instance_id"]).size()
+    assert set(per_customer["standard"]) == {2}
+    assert set(per_customer["bulk_buyer"]) == {5}
+    assert len(orders) == 18 * 2 + 2 * 5
+    # Payments repeat with orders, so they follow the path's count too.
+    assert len(plan.tables["Payment"]) == len(orders)
+    summary = ScenarioEngine.summarize(definition, 20)
+    assert summary.table_row_counts["Order"] == len(orders)
+    assert summary.path_table_row_counts["bulk_buyer"]["Order"] == 10
+
+
+@pytest.mark.parametrize(
+    ("path_kwargs", "message"),
+    [
+        ({"steps": ["customer"], "recordsPerInstance": {"order": {"min": 2}}}, "excluded step 'order'"),
+        ({"steps": ["customer", "order", "payment"], "recordsPerInstance": {"payment": {"min": 2}}}, "repeats with another step"),
+    ],
+)
+def test_rejects_path_row_counts_for_excluded_or_repeating_steps(path_kwargs, message):
+    definition = _order_definition()
+    with pytest.raises(ValidationError, match=message):
+        ScenarioDefinition(**{
+            **definition.model_dump(by_alias=True),
+            "paths": [{"name": "edge", "weight": 1, **path_kwargs}],
+        })

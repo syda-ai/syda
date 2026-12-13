@@ -566,7 +566,7 @@ def test_restricted_expression_evaluator_prevents_code_execution(tmp_path):
     )
 
     schemas = _base_schemas()
-    definition = ScenarioDefinition(
+    fields = dict(
         name="SecurityExploitTest",
         schemas=schemas,
         steps=[ScenarioStep(name="Claim", table="Claim")],
@@ -579,6 +579,11 @@ def test_restricted_expression_evaluator_prevents_code_execution(tmp_path):
             )
         ],
     )
+    # Validation refuses the rule before anything runs...
+    with pytest.raises(ValueError, match="can't"):
+        ScenarioDefinition(**fields)
+    # ...and the evaluator still blocks it if validation is bypassed.
+    definition = ScenarioDefinition.model_construct(**fields)
     df = pd.DataFrame([{"scenario_instance_id": "c1", "status": "paid", "payment_amount": 100.0}])
     results, violations = ScenarioEngine.validate_causal_workflow(definition, {"Claim": df})
 
@@ -639,7 +644,7 @@ def test_temporal_chain_catches_out_of_order_earlier_max_vs_later_min():
 def test_invalid_semantic_condition_fails_validation_and_resolves_table_prefix():
     """Verify that table-prefixed fields resolve properly, and invalid conditions record violations instead of being silently skipped."""
     schemas = _base_schemas()
-    definition = ScenarioDefinition(
+    fields = dict(
         name="PrefixAndSyntaxTest",
         schemas=schemas,
         steps=[ScenarioStep(name="Claim", table="Claim")],
@@ -662,6 +667,11 @@ def test_invalid_semantic_condition_fails_validation_and_resolves_table_prefix()
             ),
         ],
     )
+    # An unknown field is refused when the scenario is defined...
+    with pytest.raises(ValueError, match="names 'non_existent_column'"):
+        ScenarioDefinition(**fields)
+    # ...and still reported as a violation if validation is bypassed.
+    definition = ScenarioDefinition.model_construct(**fields)
 
     df = pd.DataFrame([
         {"scenario_instance_id": "c1", "status": "paid", "payment_amount": 50.0},
@@ -1468,3 +1478,63 @@ def test_evaluator_safe_methods_and_null_resilience():
     assert evaluator.eval("'orange' not in items") is True
     assert evaluator.eval("null_val in [1, 2]") is False
     assert evaluator.eval("5 in null_val") is False  # Does not crash when RHS is None or not iterable
+
+
+def test_sql_style_rule_conditions_are_understood():
+    """Models often write SQL (IS NOT NULL, AND, =); rules still check the data, not fail every row."""
+    definition = ScenarioDefinition(
+        name="SqlStyleRules",
+        schemas=_base_schemas(),
+        steps=[ScenarioStep(name="Claim", table="Claim")],
+        checks=[
+            ScenarioCheck(
+                name="paid_amount_in_range",
+                kind="semantic_invariant",
+                table="Claim",
+                condition="payment_amount IS NOT NULL AND status = 'paid'",
+                assertion="payment_amount >= 5 AND payment_amount <= 80",
+            ),
+            ScenarioCheck(
+                name="status_known",
+                kind="semantic_invariant",
+                table="Claim",
+                condition="status is not null",
+                assertion="status <> 'unknown = yes'",
+            ),
+        ],
+    )
+    frame = pd.DataFrame([
+        {"scenario_instance_id": "ok", "status": "paid", "payment_amount": 40.0},
+        {"scenario_instance_id": "denied", "status": "denied", "payment_amount": 0.0},
+        {"scenario_instance_id": "too-high", "status": "paid", "payment_amount": 95.0},
+    ])
+    _, violations = ScenarioEngine.validate_causal_workflow(definition, {"Claim": frame})
+    assert [(v.row, v.rule) for v in violations] == [("too-high", "paid_amount_in_range")]
+    assert "Failed to evaluate" not in violations[0].error
+
+
+def test_normalize_keeps_string_literals_and_keyword_arguments():
+    from syda.scenarios.engine import normalize_rule_expression
+
+    assert normalize_rule_expression("a IS NULL OR b = 'x = y AND z'") == "a is None or b == 'x = y AND z'"
+    assert normalize_rule_expression("round(amount, n=2) >= 1") == "round(amount, n=2) >= 1"
+
+
+@pytest.mark.parametrize(
+    ("expression", "message"),
+    [
+        ("amount > 0", "names 'amount'"),
+        ("payment_amount >", "Syntax error"),
+        ("eval('1')", "calls 'eval'"),
+        ("[x for x in status]", "syntax rules can't contain"),
+        ("status.format()", r"calls '\.format\(\)'"),
+    ],
+)
+def test_unreadable_rules_fail_validation(expression, message):
+    with pytest.raises(ValueError, match=message):
+        ScenarioDefinition(
+            name="BadRule",
+            schemas=_base_schemas(),
+            steps=[ScenarioStep(name="Claim", table="Claim")],
+            checks=[ScenarioCheck(name="bad", kind="semantic_invariant", table="Claim", expression=expression)],
+        )

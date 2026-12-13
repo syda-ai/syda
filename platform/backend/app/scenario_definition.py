@@ -109,8 +109,17 @@ def scenario_definition(
     ordered_tables.extend(table for table in schemas if table not in ordered_tables)
 
     unknown = sorted(set(scenario.rows_per_instance) - set(ordered_tables))
+    for path in scenario.paths:
+        unknown = sorted(set(unknown) | (set(path.rows_per_instance) - set(ordered_tables)))
     if unknown:
         raise ValueError(f"rowsPerInstance names unknown tables: {', '.join(unknown)}.")
+    # A table repeats when any path can give an instance more than one row of it.
+    path_repeating = {
+        table
+        for path in scenario.paths
+        for table, row_range in path.rows_per_instance.items()
+        if max(row_range.min, row_range.max or 0) > 1
+    }
     repeating: set[str] = set()
 
     steps = []
@@ -123,6 +132,8 @@ def scenario_definition(
                 counts["maxRecordsPerInstance"] = row_range.max
             if max(row_range.min, row_range.max or 0) > 1:
                 repeating.add(table)
+        elif table in path_repeating:
+            repeating.add(table)
         else:
             # A child of a repeating table gets one row per parent row, e.g.
             # one payment per order. The nearest such parent in the workflow wins.
@@ -178,6 +189,10 @@ def scenario_definition(
                 steps=path.steps,
                 weight=path.weight,
                 overrides=path.overrides,
+                recordsPerInstance={
+                    table: {"min": row_range.min, "max": row_range.max}
+                    for table, row_range in path.rows_per_instance.items()
+                },
             )
             for path in scenario.paths
         ],

@@ -10,6 +10,7 @@ from .models import (
     ScenarioPlan,
     ScenarioPlanSummary,
     ScenarioStep,
+    RecordRange,
     ViolationReport,
 )
 
@@ -24,6 +25,7 @@ __all__ = [
     "ScenarioPlan",
     "ScenarioPlanSummary",
     "ScenarioStep",
+    "RecordRange",
     "TableGenerator",
     "ViolationReport",
 ]

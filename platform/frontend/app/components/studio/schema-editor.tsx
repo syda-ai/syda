@@ -262,8 +262,10 @@ export function SchemaEditor({
                           <Field>
                             <FieldLabel className="sr-only" htmlFor={`${tableName}-${name}`}>Field name</FieldLabel>
                             <Input
+                              className="min-w-44"
                               defaultValue={name}
                               id={`${tableName}-${name}`}
+                              title={name}
                               onBlur={(event) => renameField(tableName, name, event.target.value)}
                             />
                           </Field>

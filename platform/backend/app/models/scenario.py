@@ -7,16 +7,6 @@ class SecondaryMetric(BaseModel):
     value: str
 
 
-class ScenarioPathConfiguration(BaseModel):
-    name: str = Field(description="Stable name for a normal, edge, or failure path")
-    steps: List[str] = Field(description="Workflow steps included in this path")
-    weight: float = Field(default=1.0, gt=0, description="Relative batch frequency")
-    overrides: Dict[str, Dict[str, Any]] = Field(
-        default_factory=dict,
-        description="Per-step field values enforced for this path",
-    )
-
-
 class RowRange(BaseModel):
     min: int = Field(default=1, ge=1, le=1000, description="Fewest rows for one lifecycle instance")
     max: Optional[int] = Field(default=None, ge=1, le=1000, description="Most rows for one lifecycle instance; omit for exactly min")
@@ -26,6 +16,26 @@ class RowRange(BaseModel):
         if self.max is not None and self.max < self.min:
             raise ValueError("rowsPerInstance max must be at least min.")
         return self
+
+
+class ScenarioPathConfiguration(BaseModel):
+    name: str = Field(description="Stable name for a normal, edge, or failure path")
+    steps: List[str] = Field(description="Workflow steps included in this path")
+    weight: float = Field(default=1.0, gt=0, description="Relative batch frequency")
+    overrides: Dict[str, Dict[str, Any]] = Field(
+        default_factory=dict,
+        description="Per-step field values enforced for this path",
+    )
+    rows_per_instance: Dict[str, RowRange] = Field(
+        default_factory=dict,
+        alias="rowsPerInstance",
+        description=(
+            "Row counts for this path only, replacing the scenario's rowsPerInstance for those tables, "
+            "e.g. {'Order': {'min': 5}} for bulk buyers who place five orders."
+        ),
+    )
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
 
 
 class ScenarioConfiguration(BaseModel):

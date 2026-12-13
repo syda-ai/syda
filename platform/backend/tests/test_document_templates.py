@@ -274,3 +274,10 @@ def test_document_template_endpoints(monkeypatch, tmp_path):
         refused = client.post("/api/document-templates/preview", json={"table": "Invoice", "schema": broken})
         assert refused.status_code == 422
         assert refused.json()["detail"] == "The Invoice template uses {{ total }} but the table has no 'total' field."
+
+
+def test_sample_titles_match_what_the_title_is_of():
+    row = sample_row({"book_title": "text", "job_title": "text", "course_title": "text"})
+    assert row["book_title"] == "The Midnight Garden"
+    assert row["job_title"] == "Customer Relations Manager"
+    assert row["course_title"] == "Sample course title"

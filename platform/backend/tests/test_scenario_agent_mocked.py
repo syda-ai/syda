@@ -362,3 +362,10 @@ def test_document_requests_for_missing_tables_explain_the_choices():
     assert errors == [f"documents: attach_to 'Shipment' is not a table in the draft. Use one of: {', '.join(draft['schemas'])}."]
     assert _apply_document_requests(draft, [{"type": "receipt", "attach_to": "payments"}]) == []
     assert draft["schemas"]["Receipt"]["__foreign_keys__"]["payment_id"] == "Payment.payment_id"
+
+
+def test_reply_cleanup_keeps_snake_case_names():
+    from app.agents.scenario_agent import _clean_agent_message
+
+    text = "1. Customer: id, signup_date.\n2. Order: id, customer_id, book_title, _italic_ and __bold__."
+    assert _clean_agent_message(text) == "1. Customer: id, signup_date.\n2. Order: id, customer_id, book_title, italic and bold."

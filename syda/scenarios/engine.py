@@ -121,11 +121,7 @@ class _RestrictedExpressionEvaluator(ast.NodeVisitor):
         self.table_name = table_name
 
     def eval(self, expr: str) -> Any:
-        try:
-            tree = ast.parse(expr.strip(), mode="eval")
-        except SyntaxError as e:
-            raise ValueError(f"Syntax error in expression '{expr}': {e}")
-        return self.visit(tree.body)
+        return self.visit(_parse_rule_expression(expr).body)
 
     def visit_Constant(self, node: ast.Constant) -> Any:
         return node.value
@@ -136,8 +132,8 @@ class _RestrictedExpressionEvaluator(ast.NodeVisitor):
             return self.scope[name]
         if name in self.ALLOWED_BUILTINS:
             return self.ALLOWED_BUILTINS[name]
-        if name in ("None", "True", "False"):
-            return {"None": None, "True": True, "False": False}[name]
+        if name.lower() in _RULE_CONSTANTS:
+            return _RULE_CONSTANTS[name.lower()]
         raise NameError(f"Field or identifier '{name}' is not defined")
 
     def visit_Attribute(self, node: ast.Attribute) -> Any:
@@ -371,27 +367,100 @@ class _RestrictedExpressionEvaluator(ast.NodeVisitor):
         raise ValueError(f"Disallowed expression syntax in rule: {type(node).__name__}")
 
 
+_RULE_CONSTANTS: Dict[str, Any] = {
+    "none": None, "null": None, "true": True, "false": False,
+}
+
+# Rule text outside string literals; SQL habits such as ``amount IS NOT NULL``,
+# ``AND`` or ``<>`` are rewritten to the Python forms the evaluator reads.
+_STRING_LITERAL = re.compile(r"""('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")""")
+_SQL_REWRITES = (
+    (re.compile(r"\bIS\s+NOT\s+NULL\b", re.IGNORECASE), "is not None"),
+    (re.compile(r"\bIS\s+NULL\b", re.IGNORECASE), "is None"),
+    (re.compile(r"\b(AND|OR|NOT|IS|IN)\b"), lambda match: match.group(1).lower()),
+    (re.compile(r"<>"), "!="),
+    # A spaced single "=" is SQL equality; "n=2" stays a keyword argument.
+    (re.compile(r"(?<=\s)=(?!=)"), "=="),
+)
+
+
+def normalize_rule_expression(expression: str) -> str:
+    """Rewrite common SQL spellings in a rule expression to Python syntax."""
+    parts = _STRING_LITERAL.split(expression.strip())
+    for index in range(0, len(parts), 2):
+        for pattern, replacement in _SQL_REWRITES:
+            parts[index] = pattern.sub(replacement, parts[index])
+    return "".join(parts)
+
+
+def _parse_rule_expression(expression: str) -> ast.Expression:
+    try:
+        return ast.parse(normalize_rule_expression(expression), mode="eval")
+    except SyntaxError as error:
+        raise ValueError(f"Syntax error in expression '{expression}': {error.msg}") from None
+
+
+def check_rule_expression(expression: str, schemas: Dict[str, Dict[str, Any]]) -> None:
+    """Raise ``ValueError`` if a rule expression can't be evaluated.
+
+    Catches syntax errors, unsupported syntax, functions that aren't allowed
+    and names that are neither a field, a table nor a constant, so a scenario
+    fails validation instead of every generated row failing the rule.
+    """
+    tree = _parse_rule_expression(expression)
+    known = set(_RULE_CONSTANTS) | set(_RestrictedExpressionEvaluator.ALLOWED_BUILTINS)
+    for table, schema in schemas.items():
+        known.update({table, table.lower()})
+        for field in _schema_fields(schema):
+            known.update({field, f"{field}_{table}", f"{field}_{table.lower()}"})
+    for node in ast.walk(tree):
+        handler = getattr(_RestrictedExpressionEvaluator, f"visit_{type(node).__name__}", None)
+        allowed_part = isinstance(
+            node, (ast.expr_context, ast.operator, ast.unaryop, ast.boolop, ast.cmpop, ast.keyword, ast.Expression)
+        )
+        if handler is None and not allowed_part:
+            raise ValueError(f"'{expression}' uses syntax rules can't contain ({type(node).__name__})")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id not in _RestrictedExpressionEvaluator.ALLOWED_BUILTINS:
+                raise ValueError(f"'{expression}' calls '{node.func.id}', which rules can't use")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr not in _RestrictedExpressionEvaluator.SAFE_METHODS:
+                raise ValueError(f"'{expression}' calls '.{node.func.attr}()', which rules can't use")
+        if isinstance(node, ast.Name) and node.id not in known and node.id.lower() not in _RULE_CONSTANTS:
+            raise ValueError(f"'{expression}' names '{node.id}', which isn't a field or table")
+
+
 def _instance_record_counts(
     definition: ScenarioDefinition,
-    instance_count: int,
+    assignments: List[ScenarioPath],
 ) -> Dict[str, List[int]]:
     """Rows each instance gets for each step, keyed by step name.
 
-    Ranged steps draw from a generator seeded by the scenario and step names,
-    so ``plan`` and ``summarize`` agree and a plan is reproducible.
+    A path's ``records_per_instance`` replaces the step's own count for
+    instances on that path. Ranged counts draw from a generator seeded by the
+    scenario and step names, so ``plan`` and ``summarize`` agree and a plan is
+    reproducible.
     """
     counts: Dict[str, List[int]] = {}
     for step in definition.steps:
         if step.repeat_with is not None:
             counts[step.name] = list(counts[step.repeat_with])
             continue
-        low = step.records_per_instance
-        high = step.max_records_per_instance or low
-        if high == low:
-            counts[step.name] = [low] * instance_count
+        default = (
+            step.records_per_instance,
+            step.max_records_per_instance or step.records_per_instance,
+        )
+        ranges = []
+        for path in assignments:
+            custom = path.records_per_instance.get(step.name)
+            ranges.append((custom.min, custom.max or custom.min) if custom else default)
+        if all(low == high for low, high in ranges):
+            counts[step.name] = [low for low, _ in ranges]
             continue
         rng = random.Random(f"{definition.name}|{step.name}|records")
-        counts[step.name] = [rng.randint(low, high) for _ in range(instance_count)]
+        counts[step.name] = [
+            rng.randint(low, high) if high != low else low for low, high in ranges
+        ]
     return counts
 
 
@@ -600,7 +669,7 @@ class ScenarioEngine:
         row_plans: Dict[str, List[Tuple[int, ScenarioPath, int]]] = {
             step.table: [] for step in definition.steps
         }
-        record_counts = _instance_record_counts(definition, instance_count)
+        record_counts = _instance_record_counts(definition, assignments)
         for instance_index, path in enumerate(assignments):
             for step_name in path.steps:
                 step = steps_by_name[step_name]
@@ -677,8 +746,8 @@ class ScenarioEngine:
                 table, field = _split_reference(target)
                 binding_targets.setdefault(table, set()).add(field)
 
-        record_counts = _instance_record_counts(definition, instance_count)
         assignments = _build_assignments(paths, path_counts)
+        record_counts = _instance_record_counts(definition, assignments)
         path_table_row_counts: Dict[str, Dict[str, int]] = {
             path.name: {} for path in paths
         }

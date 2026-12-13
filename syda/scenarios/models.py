@@ -86,6 +86,22 @@ class ScenarioStep(BaseModel):
         )
 
 
+class RecordRange(BaseModel):
+    """Rows per scenario instance: exactly ``min``, or between ``min`` and ``max``."""
+
+    min: int = Field(ge=1)
+    max: Optional[int] = Field(default=None, ge=1)
+
+    model_config = _SCENARIO_MODEL_CONFIG
+
+    @model_validator(mode="after")
+    def validate_bounds(self) -> "RecordRange":
+        """Reject a maximum below the minimum."""
+        if self.max is not None and self.max < self.min:
+            raise ValueError("Record range max must be at least min.")
+        return self
+
+
 class ScenarioPath(BaseModel):
     """A weighted workflow branch, such as approved or denied claims.
 
@@ -94,12 +110,18 @@ class ScenarioPath(BaseModel):
         steps: Ordered step names included in the path.
         weight: Relative allocation weight for this path.
         overrides: Per-step field values that override step defaults.
+        records_per_instance: Per-step row counts that replace the step's own
+            count for instances on this path, such as five orders for bulk
+            buyers while other customers place two.
     """
 
     name: str = Field(min_length=1)
     steps: List[str] = Field(min_length=1)
     weight: float = Field(default=1.0, gt=0)
     overrides: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+    records_per_instance: Dict[str, RecordRange] = Field(
+        default_factory=dict, alias="recordsPerInstance"
+    )
 
     model_config = _SCENARIO_MODEL_CONFIG
 
@@ -292,6 +314,11 @@ class ScenarioCheck(BaseModel):
             real_tbl = self.table if (self.table and self.table in schemas) else next((t for t in schemas if t.lower() == (self.table or "").lower()), None)
             if real_tbl is None:
                 raise ValueError(f"unknown table '{self.table}'")
+            for expression in (self.expression, self.condition, self.assertion):
+                if expression:
+                    from .engine import check_rule_expression
+
+                    check_rule_expression(expression, schemas)
 
 
 class ScenarioDefinition(BaseModel):
@@ -477,6 +504,18 @@ class ScenarioDefinition(BaseModel):
                             f"Scenario step '{step_name}' depends on later step "
                             f"'{parent_step}'."
                         )
+
+            for counted_step in path.records_per_instance:
+                if counted_step not in included:
+                    raise ValueError(
+                        f"Scenario path '{path.name}' sets row counts for excluded "
+                        f"step '{counted_step}'."
+                    )
+                if self.steps[step_position[counted_step]].repeat_with is not None:
+                    raise ValueError(
+                        f"Scenario path '{path.name}' sets row counts for "
+                        f"'{counted_step}', which repeats with another step."
+                    )
 
             for override_step, values in path.overrides.items():
                 if override_step not in included:

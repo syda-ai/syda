@@ -284,3 +284,12 @@ def test_sql_server_engine_uses_pymssql_with_timeouts():
  assert url.drivername == 'mssql+pymssql' and url.database == 'shop'
  assert url.host == '10.0.0.9'  # connects to the vetted address, not a fresh DNS answer
  assert create.call_args.kwargs['connect_args'] == {'login_timeout': 10, 'timeout': 15}
+
+def test_ddl_check_constraints_become_numeric_bounds():
+ s = c.parse_ddl(c.DdlRequest(dialect='PostgreSQL', ddl="""CREATE TABLE books (id INT PRIMARY KEY,
+  price NUMERIC(6,2) CHECK (price > 0), rating INT CHECK (rating BETWEEN 1 AND 5), qty INT, discount NUMERIC(4,3),
+  CONSTRAINT q CHECK (qty >= 1 AND qty < 10), CONSTRAINT d CHECK (0 <= discount), CONSTRAINT o CHECK (qty > 2 OR qty IS NULL));"""))['schemas']['books']
+ assert s['price'] == {'type': 'float', 'min': 0.01}
+ assert s['rating'] == {'type': 'integer', 'min': 1, 'max': 5}
+ assert s['qty'] == {'type': 'integer', 'min': 1, 'max': 9}  # the OR check isn't a range
+ assert s['discount'] == {'type': 'float', 'min': 0}
