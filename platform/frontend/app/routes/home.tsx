@@ -6,6 +6,7 @@ import { createChatFetch } from "~/lib/chat-fetch";
 import { saveScenario } from "~/lib/save-scenario";
 import {
   lazy,
+  useCallback,
   Suspense,
   useEffect,
   useLayoutEffect,
@@ -239,6 +240,26 @@ function createMigratedConversation(title: string) {
     return await response.json() as SavedConversation;
   }).finally(() => { legacyChatMigration = undefined; });
   return legacyChatMigration;
+}
+
+// Tables picked for a chat that has no messages yet; kept for the tab so a reload or a visit
+// to another page doesn't drop them. Saved chats keep theirs on the server (schemaSource).
+const NEW_CHAT_SCHEMA_KEY = "syda:new-chat-schema";
+function readNewChatSchema(): SchemaSource | null {
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(NEW_CHAT_SCHEMA_KEY) ?? "null");
+    return stored && typeof stored.name === "string" && stored.schemas && typeof stored.schemas === "object" ? stored as SchemaSource : null;
+  } catch {
+    return null;
+  }
+}
+function writeNewChatSchema(source: SchemaSource | null) {
+  try {
+    if (source) sessionStorage.setItem(NEW_CHAT_SCHEMA_KEY, JSON.stringify(source));
+    else sessionStorage.removeItem(NEW_CHAT_SCHEMA_KEY);
+  } catch {
+    // Storage can be full or blocked; the tables then last until the page is left.
+  }
 }
 
 function PromptComposer({
@@ -610,6 +631,11 @@ export default function Home() {
   conversationIdRef.current = conversationId;
   const [prompt, setPrompt] = useState("");
   const [source, setSource] = useState<SchemaSource | null>(null);
+  // Attach or detach tables. A chat without an id yet keeps them in the tab; a saved chat saves them with its history.
+  const attachSource = useCallback((next: SchemaSource | null) => {
+    setSource(next);
+    if (!conversationIdRef.current) writeNewChatSchema(next);
+  }, []);
   const [referenceAttachment, setReferenceAttachment] = useState<ReferenceAttachment>();
   const [chatRuns, setChatRuns] = useState<ChatRun[]>([]);
   const [conversationTitle, setConversationTitle] = useState("");
@@ -662,14 +688,14 @@ export default function Home() {
       referenceAttachment?: ReferenceAttachment;
     } | null;
     if (returnState?.schemaSource) {
-      setSource(returnState.schemaSource);
+      attachSource(returnState.schemaSource);
       navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
       return;
     }
     if (!returnState?.messageId || (!returnState.editedScenario && !returnState.generatedRun)) return;
     editorReturnRef.current = { ...returnState, messageId: returnState.messageId };
     navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
-  }, [location.key, location.pathname, location.search, location.state, navigate]);
+  }, [attachSource, location.key, location.pathname, location.search, location.state, navigate]);
 
   useEffect(() => {
     const returnState = editorReturnRef.current;
@@ -716,6 +742,7 @@ export default function Home() {
       setLinkedScenarioId(undefined);
       conversationIdRef.current = undefined;
       persistedSnapshotRef.current = "";
+      setSource(readNewChatSchema());
 
       // Bring forward the last tab-local transcript once so the new durable
       // history feature does not discard an in-progress pre-history chat.
@@ -741,7 +768,7 @@ export default function Home() {
           setMessages(legacyMessages);
           setLoadedConversationId(conversation.id);
           conversationIdRef.current = conversation.id;
-          persistedSnapshotRef.current = JSON.stringify({ title: conversation.title, messages: [], runs: [], scenarioDraft: undefined });
+          persistedSnapshotRef.current = JSON.stringify({ title: conversation.title, messages: [], runs: [], scenarioDraft: undefined, schemaSource: null });
           sessionStorage.setItem("syda:legacy-chat-migrated", "true");
           sessionStorage.removeItem("syda:chat-messages");
           sessionStorage.removeItem("syda:chat-runs");
@@ -760,6 +787,7 @@ export default function Home() {
     setConversationLoading(true);
     setLoadedConversationId(undefined);
     setLinkedScenarioId(undefined);
+    setSource(null);
     void fetch(`/api/conversations/${conversationId}`)
       .then(async (response) => {
         if (!response.ok) throw new Error(response.status === 404 ? "Chat not found." : `Could not load chat (${response.status}).`);
@@ -790,6 +818,7 @@ export default function Home() {
         }
         const restoredRuns = conversation.runs ?? [];
         setLinkedScenarioId(conversation.scenarioId ?? undefined);
+        setSource(conversation.schemaSource ?? null);
         setConversationTitle(conversation.title);
         setMessages(restoredMessages);
         setChatRuns(restoredRuns);
@@ -800,6 +829,7 @@ export default function Home() {
           messages: restoredMessages,
           runs: restoredRuns,
           scenarioDraft: conversation.scenarioDraft ?? undefined,
+          schemaSource: conversation.schemaSource ?? null,
         });
       })
       .catch((loadError) => {
@@ -847,6 +877,7 @@ export default function Home() {
               messages: restoredMessages,
               runs: conversation.runs ?? [],
               scenarioDraft: conversation.scenarioDraft ?? undefined,
+              schemaSource: conversation.schemaSource ?? null,
             });
             window.dispatchEvent(new Event("syda:conversations-changed"));
           }
@@ -861,7 +892,7 @@ export default function Home() {
 
   useEffect(() => {
     if (!conversationId || loadedConversationId !== conversationId || status === "streaming") return;
-    const payload = { title: conversationTitle, messages, runs: chatRuns, scenarioDraft: latestScenario };
+    const payload = { title: conversationTitle, messages, runs: chatRuns, scenarioDraft: latestScenario, schemaSource: source };
     const snapshot = JSON.stringify(payload);
     if (snapshot === persistedSnapshotRef.current) return;
     saveQueueRef.current = saveQueueRef.current
@@ -880,7 +911,7 @@ export default function Home() {
       .catch((saveError) => {
         setConversationError(saveError instanceof Error ? saveError.message : "Could not save chat history.");
       });
-  }, [chatRuns, conversationId, conversationTitle, latestScenario, loadedConversationId, messages, status]);
+  }, [chatRuns, conversationId, conversationTitle, latestScenario, loadedConversationId, messages, source, status]);
 
   useEffect(() => () => {
     stop();
@@ -906,7 +937,9 @@ export default function Home() {
         setConversationTitle(conversation.title);
         setChatRuns([]);
         setLoadedConversationId(conversation.id);
-        persistedSnapshotRef.current = JSON.stringify({ title: conversation.title, messages: [], runs: [], scenarioDraft: undefined });
+        persistedSnapshotRef.current = JSON.stringify({ title: conversation.title, messages: [], runs: [], scenarioDraft: undefined, schemaSource: null });
+        // The chat now saves its tables on the server.
+        writeNewChatSchema(null);
         window.dispatchEvent(new Event("syda:conversations-changed"));
         navigate(`/app/${conversation.id}`, { replace: true });
       } catch (createError) {
@@ -930,6 +963,7 @@ export default function Home() {
 
   const startNewScenario = () => {
     setSource(null);
+    writeNewChatSchema(null);
     setReferenceAttachment(undefined);
     stop();
     setIsAwaitingResponse(false);
@@ -1019,7 +1053,7 @@ export default function Home() {
               <p className="mb-8 mt-3 max-w-md text-center text-sm leading-6 text-muted-foreground">
                 Describe the entities, relationships, constraints, and edge cases. Syda will turn them into a testable scenario.
               </p>
-              <PromptComposer disabled={isThinking || conversationLoading || (!!conversationId && loadedConversationId !== conversationId)} isLoading={isThinking} onChange={setPrompt} onReferenceAttachment={setReferenceAttachment} onSubmit={submitPrompt} onStop={() => { stop(); setIsAwaitingResponse(false); }} referenceFileName={referenceAttachment?.fileName} schemaSourceLabel={source ? `${source.name} · ${Object.keys(source.schemas).length} ${Object.keys(source.schemas).length === 1 ? "table" : "tables"}` : undefined} onClearSchemaSource={() => setSource(null)} onSchemaSource={setSource} value={prompt} />
+              <PromptComposer disabled={isThinking || conversationLoading || (!!conversationId && loadedConversationId !== conversationId)} isLoading={isThinking} onChange={setPrompt} onReferenceAttachment={setReferenceAttachment} onSubmit={submitPrompt} onStop={() => { stop(); setIsAwaitingResponse(false); }} referenceFileName={referenceAttachment?.fileName} schemaSourceLabel={source ? `${source.name} · ${Object.keys(source.schemas).length} ${Object.keys(source.schemas).length === 1 ? "table" : "tables"}` : undefined} onClearSchemaSource={() => attachSource(null)} onSchemaSource={attachSource} value={prompt} />
               <div className="mt-5 flex flex-wrap justify-center gap-2">
                 {promptSuggestions.map((suggestion) => (
                   <Button key={suggestion.label} onClick={() => setPrompt(suggestion.prompt)} size="sm" type="button" variant="outline">
@@ -1117,7 +1151,7 @@ export default function Home() {
             <div className="shrink-0 border-t bg-background px-5 py-4">
               <div className="mx-auto w-full max-w-3xl">
                 <div className="flex items-end gap-2">
-                  <PromptComposer compact disabled={isThinking || conversationLoading || (!!conversationId && loadedConversationId !== conversationId)} isLoading={isThinking} onChange={setPrompt} onReferenceAttachment={setReferenceAttachment} onSubmit={submitPrompt} onStop={() => { stop(); setIsAwaitingResponse(false); }} referenceFileName={referenceAttachment?.fileName} schemaSourceLabel={source ? `${source.name} · ${Object.keys(source.schemas).length} ${Object.keys(source.schemas).length === 1 ? "table" : "tables"}` : undefined} onClearSchemaSource={() => setSource(null)} onSchemaSource={setSource} value={prompt} />
+                  <PromptComposer compact disabled={isThinking || conversationLoading || (!!conversationId && loadedConversationId !== conversationId)} isLoading={isThinking} onChange={setPrompt} onReferenceAttachment={setReferenceAttachment} onSubmit={submitPrompt} onStop={() => { stop(); setIsAwaitingResponse(false); }} referenceFileName={referenceAttachment?.fileName} schemaSourceLabel={source ? `${source.name} · ${Object.keys(source.schemas).length} ${Object.keys(source.schemas).length === 1 ? "table" : "tables"}` : undefined} onClearSchemaSource={() => attachSource(null)} onSchemaSource={attachSource} value={prompt} />
                 </div>
                 {error && <p className="mt-2 text-xs text-destructive">{error.message}</p>}
               </div>

@@ -1,5 +1,6 @@
 """Per-user conversation history for AI-assisted scenario design."""
 
+import json
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -21,11 +22,23 @@ class ConversationCreate(BaseModel):
     title: str = Field(min_length=1, max_length=160)
 
 
+MAX_SCHEMA_SOURCE_BYTES = 2_000_000
+
+
+class SchemaSource(BaseModel):
+    """Table structure attached in the chat box (a saved connection or pasted DDL)."""
+
+    name: str = Field(min_length=1, max_length=160)
+    schemas: dict[str, dict[str, Any]] = Field(max_length=200)
+
+
 class ConversationUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=160)
     messages: list[dict[str, Any]] | None = None
     runs: list[dict[str, Any]] | None = None
     scenario_draft: ScenarioConfiguration | None = Field(default=None, alias="scenarioDraft")
+    # Sent as null to detach the tables; left out to keep them.
+    schema_source: SchemaSource | None = Field(default=None, alias="schemaSource")
 
 
 def _owned_conversation(db: Session, conversation_id: str, user: User) -> ChatConversation:
@@ -105,6 +118,11 @@ def update_conversation(
         if conversation.scenario_draft != draft:
             conversation.scenario_draft = draft
             conversation.draft_version = (conversation.draft_version or 0) + 1
+    if "schema_source" in request.model_fields_set:
+        source = request.schema_source.model_dump() if request.schema_source else None
+        if source and len(json.dumps(source)) > MAX_SCHEMA_SOURCE_BYTES:
+            raise HTTPException(status_code=413, detail="These tables are too large to keep with the chat. Attach fewer tables.")
+        conversation.schema_source = source
     conversation.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(conversation)

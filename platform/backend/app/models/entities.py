@@ -135,6 +135,8 @@ class ChatConversation(Base):
     draft_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # The saved scenario this chat designs; editor saves flow back into scenario_draft.
     scenario_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    # Database tables attached in the chat box ({name, schemas}; structure only, no rows), kept across reloads.
+    schema_source: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, index=True)
 
@@ -152,6 +154,7 @@ class ChatConversation(Base):
             payload["runs"] = self.runs or []
             payload["scenarioDraft"] = self.scenario_draft
             payload["draftVersion"] = self.draft_version or 0
+            payload["schemaSource"] = self.schema_source
         return payload
 
 

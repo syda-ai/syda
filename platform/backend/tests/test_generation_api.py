@@ -865,6 +865,21 @@ def test_deleting_chat_removes_its_draft_and_preserves_saved_scenario(monkeypatc
         assert client.get(f"/api/scenarios/{scenario_id}").status_code == 200
 
 
+def test_chat_keeps_its_attached_database_tables(monkeypatch, tmp_path):
+    with _client(monkeypatch, tmp_path) as client:
+        chat = client.post("/api/conversations", json={"title": "Orders"}).json()
+        source = {"name": "syda_test", "schemas": {"orders": {"id": {"type": "integer", "primary_key": True}}}}
+        assert client.put(f"/api/conversations/{chat['id']}", json={"schemaSource": source}).status_code == 200
+        assert client.get(f"/api/conversations/{chat['id']}").json()["schemaSource"] == source
+        # Saving other changes keeps the tables; null detaches them.
+        client.put(f"/api/conversations/{chat['id']}", json={"title": "Orders 2"})
+        assert client.get(f"/api/conversations/{chat['id']}").json()["schemaSource"] == source
+        client.put(f"/api/conversations/{chat['id']}", json={"schemaSource": None})
+        assert client.get(f"/api/conversations/{chat['id']}").json()["schemaSource"] is None
+        too_many = {"name": "big", "schemas": {f"t{i}": {} for i in range(201)}}
+        assert client.put(f"/api/conversations/{chat['id']}", json={"schemaSource": too_many}).status_code == 422
+
+
 def test_cancel_generation_job(monkeypatch, tmp_path):
     with _client(monkeypatch, tmp_path) as client:
         # Do not run synchronously, leave in queued state
