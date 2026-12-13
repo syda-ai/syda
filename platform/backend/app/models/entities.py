@@ -1,5 +1,5 @@
 import uuid
-from typing import Any
+from typing import Any, Optional
 from datetime import datetime, timezone
 from sqlalchemy import Boolean, String, Integer, Text, JSON, DateTime, ForeignKey, Uuid, false
 from sqlalchemy.orm import Mapped, mapped_column
@@ -156,7 +156,7 @@ class ChatConversation(Base):
 
 
 class ConnectionProfile(Base):
-    """A user's saved database connection details. Passwords are never stored."""
+    """A user's saved database connection. The password, when saved, is encrypted and never returned."""
 
     __tablename__ = "connection_profiles"
 
@@ -168,6 +168,7 @@ class ConnectionProfile(Base):
     port: Mapped[int] = mapped_column(Integer, nullable=False)
     database: Mapped[str] = mapped_column(String(128), nullable=False)
     username: Mapped[str] = mapped_column(String(128), nullable=False)
+    encrypted_password: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
@@ -175,6 +176,7 @@ class ConnectionProfile(Base):
         return {
             "id": self.id, "name": self.name, "dialect": self.dialect, "host": self.host,
             "port": self.port, "database": self.database, "username": self.username,
+            "hasPassword": bool(self.encrypted_password),
             "updatedAt": self.updated_at.isoformat() if self.updated_at else None,
         }
 

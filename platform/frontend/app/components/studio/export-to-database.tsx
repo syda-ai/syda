@@ -24,7 +24,7 @@ export function ExportToDatabase({ jobId }: { jobId: string }) {
     if (!profile) return;
     setBusy(true); setError(""); setResult(undefined);
     try {
-      const response = await fetch("/api/connections/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...profile, port: Number(profile.port), password, jobId, ifExists }), signal: AbortSignal.timeout(300000) });
+      const response = await fetch("/api/connections/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...profile, port: Number(profile.port), password, profileId: profile.id, jobId, ifExists }), signal: AbortSignal.timeout(300000) });
       const body = await response.json().catch(() => ({ detail: "The export service is unavailable. Check that the backend is running, then retry." }));
       if (!response.ok) throw new Error(typeof body.detail === "string" ? body.detail : `Export failed (${response.status}).`);
       setResult(body);
@@ -39,11 +39,11 @@ export function ExportToDatabase({ jobId }: { jobId: string }) {
       <DialogHeader><DialogTitle>Export to database</DialogTitle><DialogDescription>Write every generated table into a saved connection, parents before children.</DialogDescription></DialogHeader>
       {!profiles.length ? <p className="text-sm text-muted-foreground">No saved connections yet. <Link className="font-semibold text-link underline decoration-[1.5px] underline-offset-3" to="/connections">Add one on the Connections page</Link>, then come back.</p> : <div className="grid gap-3">
         <label className="flex flex-col gap-1 text-xs">Connection<select className="h-9 rounded-xl border bg-background px-3" disabled={busy} value={profile?.id} onChange={e => setProfileId(e.target.value)}>{profiles.map(p => <option key={p.id} value={p.id}>{p.name} — {p.dialect} · {p.host}/{p.database}</option>)}</select></label>
-        <label className="flex flex-col gap-1 text-xs">Password for {profile?.username}<Input type="password" autoComplete="off" disabled={busy} value={password} onChange={e => setPassword(e.target.value)} /></label>
+        <label className="flex flex-col gap-1 text-xs">Password for {profile?.username}<Input type="password" autoComplete="off" disabled={busy} value={password} placeholder={profile?.hasPassword ? "Saved · leave blank to use it" : undefined} onChange={e => setPassword(e.target.value)} /></label>
         <label className="flex flex-col gap-1 text-xs">If a table already exists<select className="h-9 rounded-xl border bg-background px-3" disabled={busy} value={ifExists} onChange={e => setIfExists(e.target.value as typeof ifExists)}><option value="append">Append rows</option><option value="replace">Replace table (drops existing data)</option><option value="fail">Stop without writing</option></select></label>
         {error && <StatusMessage tone="destructive">{error}</StatusMessage>}
         {result && <p role="status" className="text-sm">Exported {result.totalRows.toLocaleString()} rows to {result.tablesExported.join(", ")}.</p>}
-        <Button disabled={busy || !password} onClick={() => void exportData()}>{busy ? "Exporting…" : "Export"}</Button>
+        <Button disabled={busy || !(password || profile?.hasPassword)} onClick={() => void exportData()}>{busy ? "Exporting…" : "Export"}</Button>
       </div>}
     </DialogContent></Dialog>
   </>;

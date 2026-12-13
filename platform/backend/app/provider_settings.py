@@ -58,6 +58,19 @@ def _fernet() -> Fernet:
     return Fernet(key)
 
 
+def encrypt_secret(value: str) -> str:
+    """Encrypt a user secret (for example a saved database password) with the provider key."""
+    return _fernet().encrypt(value.encode()).decode()
+
+
+def decrypt_secret(token: str) -> str:
+    """Raises RuntimeError when the token can't be read, e.g. after the encryption key changed."""
+    try:
+        return _fernet().decrypt(token.encode()).decode()
+    except (InvalidToken, UnicodeDecodeError) as error:
+        raise RuntimeError("Could not decrypt a saved secret. Check PROVIDER_ENCRYPTION_KEY.") from error
+
+
 def model_max_tokens() -> int:
     """Output token limit for model calls.
 

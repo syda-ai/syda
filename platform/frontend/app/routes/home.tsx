@@ -1,5 +1,6 @@
 import type { SchemaSource } from "~/components/studio/live-connections";
 import { SchemaExplorer } from "~/components/studio/schema-explorer";
+import { DatabaseMenu } from "~/components/studio/database-menu";
 import { RunQualitySummary } from "~/components/studio/run-quality-summary";
 import { createChatFetch } from "~/lib/chat-fetch";
 import { saveScenario } from "~/lib/save-scenario";
@@ -249,6 +250,7 @@ function PromptComposer({
   referenceFileName,
   schemaSourceLabel,
   onClearSchemaSource,
+  onSchemaSource,
   compact = false,
   disabled = false,
   isLoading = false,
@@ -262,12 +264,15 @@ function PromptComposer({
   /** A database schema sent with each message, e.g. "Pasted PostgreSQL schema · 2 tables". */
   schemaSourceLabel?: string;
   onClearSchemaSource?: () => void;
+  /** Called with the tables of a saved database connection picked in the composer. */
+  onSchemaSource?: (source: SchemaSource) => void;
   compact?: boolean;
   disabled?: boolean;
   isLoading?: boolean;
 }) {
   const [attachmentError, setAttachmentError] = useState("");
   const [modelError, setModelError] = useState("");
+  const [databaseError, setDatabaseError] = useState("");
   // The server renders this box before the page's scripts load. Keep anything
   // typed in that window instead of resetting it to the empty initial state.
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -333,6 +338,7 @@ function PromptComposer({
           <label className="inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border-[1.5px] border-foreground bg-card px-3 text-sm font-semibold hover:bg-secondary focus-within:ring-3 focus-within:ring-ring/40">
             Attach<input className="sr-only" aria-label="Attach schema or sample" disabled={disabled || isLoading} type="file" accept=".csv,.json,.txt" onChange={e => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void handleAttachment(file); }} />
           </label>
+          {onSchemaSource && !schemaSourceLabel && <DatabaseMenu disabled={disabled || isLoading} onError={setDatabaseError} onSchema={onSchemaSource} />}
           {schemaSourceLabel && (
             <span className="inline-flex min-h-9 min-w-0 max-w-full items-center gap-1 rounded-lg bg-secondary pl-3 pr-1 text-xs font-medium" title="Sent with your messages as table structure only">
               <span className="truncate">Schema: {schemaSourceLabel}</span>
@@ -351,6 +357,7 @@ function PromptComposer({
       </div>
       {attachmentError && <StatusMessage tone="destructive" className="mt-2">{attachmentError}</StatusMessage>}
       {modelError && <StatusMessage tone="destructive" className="mt-2">{modelError}</StatusMessage>}
+      {databaseError && <StatusMessage tone="destructive" className="mt-2">{databaseError}</StatusMessage>}
       {referenceFileName && !attachmentError && <p role="status" className="mt-2 text-xs text-muted-foreground">Reference ready: {referenceFileName}</p>}
       {!compact && (
         <p className="mt-3 text-center text-xs text-muted-foreground">
@@ -1012,7 +1019,7 @@ export default function Home() {
               <p className="mb-8 mt-3 max-w-md text-center text-sm leading-6 text-muted-foreground">
                 Describe the entities, relationships, constraints, and edge cases. Syda will turn them into a testable scenario.
               </p>
-              <PromptComposer disabled={isThinking || conversationLoading || (!!conversationId && loadedConversationId !== conversationId)} isLoading={isThinking} onChange={setPrompt} onReferenceAttachment={setReferenceAttachment} onSubmit={submitPrompt} onStop={() => { stop(); setIsAwaitingResponse(false); }} referenceFileName={referenceAttachment?.fileName} schemaSourceLabel={source ? `${source.name} · ${Object.keys(source.schemas).length} ${Object.keys(source.schemas).length === 1 ? "table" : "tables"}` : undefined} onClearSchemaSource={() => setSource(null)} value={prompt} />
+              <PromptComposer disabled={isThinking || conversationLoading || (!!conversationId && loadedConversationId !== conversationId)} isLoading={isThinking} onChange={setPrompt} onReferenceAttachment={setReferenceAttachment} onSubmit={submitPrompt} onStop={() => { stop(); setIsAwaitingResponse(false); }} referenceFileName={referenceAttachment?.fileName} schemaSourceLabel={source ? `${source.name} · ${Object.keys(source.schemas).length} ${Object.keys(source.schemas).length === 1 ? "table" : "tables"}` : undefined} onClearSchemaSource={() => setSource(null)} onSchemaSource={setSource} value={prompt} />
               <div className="mt-5 flex flex-wrap justify-center gap-2">
                 {promptSuggestions.map((suggestion) => (
                   <Button key={suggestion.label} onClick={() => setPrompt(suggestion.prompt)} size="sm" type="button" variant="outline">
@@ -1110,7 +1117,7 @@ export default function Home() {
             <div className="shrink-0 border-t bg-background px-5 py-4">
               <div className="mx-auto w-full max-w-3xl">
                 <div className="flex items-end gap-2">
-                  <PromptComposer compact disabled={isThinking || conversationLoading || (!!conversationId && loadedConversationId !== conversationId)} isLoading={isThinking} onChange={setPrompt} onReferenceAttachment={setReferenceAttachment} onSubmit={submitPrompt} onStop={() => { stop(); setIsAwaitingResponse(false); }} referenceFileName={referenceAttachment?.fileName} schemaSourceLabel={source ? `${source.name} · ${Object.keys(source.schemas).length} ${Object.keys(source.schemas).length === 1 ? "table" : "tables"}` : undefined} onClearSchemaSource={() => setSource(null)} value={prompt} />
+                  <PromptComposer compact disabled={isThinking || conversationLoading || (!!conversationId && loadedConversationId !== conversationId)} isLoading={isThinking} onChange={setPrompt} onReferenceAttachment={setReferenceAttachment} onSubmit={submitPrompt} onStop={() => { stop(); setIsAwaitingResponse(false); }} referenceFileName={referenceAttachment?.fileName} schemaSourceLabel={source ? `${source.name} · ${Object.keys(source.schemas).length} ${Object.keys(source.schemas).length === 1 ? "table" : "tables"}` : undefined} onClearSchemaSource={() => setSource(null)} onSchemaSource={setSource} value={prompt} />
                 </div>
                 {error && <p className="mt-2 text-xs text-destructive">{error.message}</p>}
               </div>

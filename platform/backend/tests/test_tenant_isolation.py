@@ -55,7 +55,8 @@ ROUTES = {
     ("GET", "/api/jobs/{job_id}/evaluation-report"), ("GET", "/api/evaluation/{job_id}/report"),
     ("GET", "/api/download/{job_id}"),
     ("GET", "/api/connections/profiles"), ("PUT", "/api/connections/profiles/{profile_id}"),
-    ("DELETE", "/api/connections/profiles/{profile_id}"), ("POST", "/api/connections/inspect"),
+    ("DELETE", "/api/connections/profiles/{profile_id}"), ("POST", "/api/connections/profiles/{profile_id}/schema"),
+    ("POST", "/api/connections/inspect"),
     ("POST", "/api/connections/ddl"), ("POST", "/api/connections/export"),
     ("GET", "/api/settings"), ("PUT", "/api/settings"), ("POST", "/api/settings/detect"),
     ("POST", "/api/settings/credentials"), ("DELETE", "/api/settings/credentials/{provider}"),
@@ -172,6 +173,7 @@ def test_other_users_records_are_not_found(tenants):
             "name": "Taken over", "dialect": "PostgreSQL", "host": "127.0.0.1", "port": 5432, "database": "d", "username": "bob",
         }),
         bob.delete(f"/api/connections/profiles/{t['profile']}"),
+        bob.post(f"/api/connections/profiles/{t['profile']}/schema"),
         bob.post("/api/connections/export", json={
             "jobId": t["complete"], "dialect": "PostgreSQL", "host": "127.0.0.1", "port": 5432,
             "database": "d", "username": "bob", "password": "pw",

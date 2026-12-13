@@ -1,4 +1,6 @@
-"""Authenticated saved profiles, schema inspection and direct dataset export. Passwords are never persisted."""
+"""Authenticated saved profiles, schema inspection and direct dataset export.
+
+A saved profile may keep its password, encrypted; it is never returned to the browser."""
 import uuid
 from typing import Literal, Optional, List
 import pandas as pd
@@ -17,6 +19,7 @@ from ..models.entities import ConnectionProfile, JobRecord
 from ..models.user import User
 from ..job_queue import DATA_DIR, output_directory
 from ..net_guard import AddressNotAllowed, HostUnresolvable, vet_host
+from ..provider_settings import decrypt_secret, encrypt_secret
 from ..services.ddl_schema import schemas_from_ddl
 
 router = APIRouter(prefix="/connections", tags=["Connections"], dependencies=[Depends(require_authenticated)])
@@ -37,8 +40,13 @@ class ConnectionRequest(ConnectionFields):
 
 class ConnectionProfileRequest(ConnectionFields):
     name: str = Field(min_length=1, max_length=120)
+    # Given: test the connection with it, then save it encrypted. Omitted: keep the saved one.
+    password: Optional[SecretStr] = None
 
 class ConnectionExportRequest(ConnectionRequest):
+    # With a saved profile the password may be left empty: the saved one is used.
+    password: SecretStr = SecretStr("")
+    profile_id: Optional[uuid.UUID] = Field(default=None, alias="profileId")
     job_id: str = Field(alias="jobId")
     if_exists: Literal["append", "replace", "fail"] = Field(default="append", alias="ifExists")
     table_filter: Optional[List[str]] = Field(default=None, alias="tableFilter")
@@ -48,25 +56,77 @@ def list_profiles(db: Session = Depends(get_db), user: User = Depends(require_au
     rows = db.query(ConnectionProfile).filter(ConnectionProfile.user_id == user.id).order_by(ConnectionProfile.created_at).all()
     return [row.to_dict() for row in rows]
 
+def _owned_profile(db: Session, user: User, profile_id: uuid.UUID) -> ConnectionProfile:
+    row = db.get(ConnectionProfile, str(profile_id))
+    if not row or row.user_id != user.id:
+        raise HTTPException(404, "Connection not found")
+    return row
+
+def _saved_password(row: ConnectionProfile) -> SecretStr:
+    if not row.encrypted_password:
+        raise HTTPException(409, "This connection has no saved password. Open it on the Connections page, enter the password, and choose Test & save.")
+    try:
+        return SecretStr(decrypt_secret(row.encrypted_password))
+    except RuntimeError:
+        raise HTTPException(409, "The saved password can no longer be read. Open the connection on the Connections page and enter the password again.") from None
+
+def _profile_request(row: ConnectionProfile, password: SecretStr) -> ConnectionRequest:
+    return ConnectionRequest(dialect=row.dialect, host=row.host, port=row.port, database=row.database, username=row.username, password=password)
+
+def _driver_missing(dialect: str) -> HTTPException:
+    return HTTPException(503, f"The {dialect} driver is not installed on the server. Ask the administrator to install the matching database driver, then retry.")
+
+def _count_tables(request: ConnectionRequest) -> int:
+    """Connect read-only and count the tables, without reading their structure."""
+    engine = None
+    try:
+        engine = connection_engine(request, read_only=True)
+        return len(inspect(engine).get_table_names())
+    except (ImportError, ModuleNotFoundError):
+        raise _driver_missing(request.dialect) from None
+    except SQLAlchemyError:
+        # Driver exceptions can contain connection strings and credentials.
+        raise HTTPException(400, "Could not connect. Check the host, port, database, username, password and network access, then retry.") from None
+    finally:
+        if engine is not None:
+            engine.dispose()
+
 @router.put("/profiles/{profile_id}")
 def save_profile(profile_id: uuid.UUID, request: ConnectionProfileRequest, db: Session = Depends(get_db), user: User = Depends(require_authenticated)):
+    """Test the connection (when there is a password to test with), then save it. Its tables are not read."""
     # ponytail: PUT upserts with a client-generated id, so one endpoint covers create and edit.
     row = db.get(ConnectionProfile, str(profile_id))
     if row and row.user_id != user.id:
         raise HTTPException(404, "Connection not found")
-    try:
-        vet_host(request.host, request.port)
-    except AddressNotAllowed as error:
-        raise HTTPException(400, str(error)) from None
-    except HostUnresolvable:
-        pass  # A profile may name a host this server can't resolve yet; it is vetted again on use.
+    password = request.password if request.password and request.password.get_secret_value() else None
+    if password is None and row is not None and row.encrypted_password:
+        password = _saved_password(row)
+    fields = request.model_dump(exclude={"password"})
+    table_count = None
+    if password is not None:
+        table_count = _count_tables(ConnectionRequest(**fields, password=password))
+    else:
+        try:
+            vet_host(request.host, request.port)
+        except AddressNotAllowed as error:
+            raise HTTPException(400, str(error)) from None
+        except HostUnresolvable:
+            pass  # A profile may name a host this server can't resolve yet; it is vetted again on use.
     if not row:
         row = ConnectionProfile(id=str(profile_id), user_id=user.id)
         db.add(row)
-    for key, value in request.model_dump().items():
+    for key, value in fields.items():
         setattr(row, key, value)
+    if password is not None:
+        row.encrypted_password = encrypt_secret(password.get_secret_value())
     db.commit()
-    return row.to_dict()
+    return {**row.to_dict(), "tableCount": table_count}
+
+@router.post("/profiles/{profile_id}/schema")
+def profile_schema(profile_id: uuid.UUID, db: Session = Depends(get_db), user: User = Depends(require_authenticated)):
+    """Read a saved connection's table structure with its saved password."""
+    row = _owned_profile(db, user, profile_id)
+    return {"name": row.name, **inspect_connection(_profile_request(row, _saved_password(row)))}
 
 @router.delete("/profiles/{profile_id}", status_code=204)
 def delete_profile(profile_id: uuid.UUID, db: Session = Depends(get_db), user: User = Depends(require_authenticated)):
@@ -110,7 +170,7 @@ def inspect_connection(request: ConnectionRequest):
         schemas = DatabaseSchemaLoader(engine).load_schemas(names)
         return {"schemas": schemas, "tableCount": len(schemas)}
     except (ImportError, ModuleNotFoundError):
-        raise HTTPException(503, f"The {request.dialect} driver is not installed on the server. Ask the administrator to install the matching database driver, then retry.") from None
+        raise _driver_missing(request.dialect) from None
     except (SQLAlchemyError, pd.errors.DatabaseError):
         # Driver exceptions can contain connection strings and credentials.
         raise HTTPException(400, "Could not read the database schema. Check the host, port, database, credentials, network access, and schema permissions, then retry.") from None
@@ -172,9 +232,18 @@ def export_connection(
     if not data:
         raise HTTPException(422, "No matching tables found to export")
 
+    target: ConnectionRequest = request
+    if not request.password.get_secret_value():
+        if request.profile_id is None:
+            raise HTTPException(422, "Enter the database password.")
+        row = _owned_profile(db, user, request.profile_id)
+        if (row.dialect, row.host, row.port, row.database, row.username) != (request.dialect, request.host, request.port, request.database, request.username):
+            raise HTTPException(409, "This connection changed. Reload the page and try again.")
+        target = _profile_request(row, _saved_password(row))
+
     engine = None
     try:
-        engine = connection_engine(request, read_only=False)
+        engine = connection_engine(target, read_only=False)
         loader = DatabaseSchemaLoader(engine)
         loader.write_to_database(data, if_exists=request.if_exists)
         return {
@@ -184,7 +253,7 @@ def export_connection(
             "totalRows": sum(len(df) for df in data.values()),
         }
     except (ImportError, ModuleNotFoundError):
-        raise HTTPException(503, f"The {request.dialect} driver is not installed on the server. Ask the administrator to install the matching database driver, then retry.") from None
+        raise _driver_missing(request.dialect) from None
     except (SQLAlchemyError, pd.errors.DatabaseError):
         # Driver errors can echo credentials, SQL statements, and row values.
         raise HTTPException(400, "Could not export dataset. Check target columns, constraints, and database permissions.") from None

@@ -6,36 +6,56 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import type { SchemaTable } from "~/lib/studio-types";
 import { StatusMessage } from "~/components/studio/status";
 
-export type Profile = { id: string; name: string; dialect: "PostgreSQL" | "MySQL" | "Oracle" | "SQL Server"; host: string; port: string; database: string; username: string };
+export type Profile = { id: string; name: string; dialect: "PostgreSQL" | "MySQL" | "Oracle" | "SQL Server"; host: string; port: string; database: string; username: string; hasPassword?: boolean };
 export type SchemaSource = { name: string; schemas: Record<string, SchemaTable> };
 export const newProfile = (): Profile => ({ id: crypto.randomUUID(), name: "", dialect: "PostgreSQL", host: "", port: "5432", database: "", username: "" });
 const defaultPort = { PostgreSQL: "5432", MySQL: "3306", Oracle: "1521", "SQL Server": "1433" } as const;
 const dialects = Object.keys(defaultPort) as Profile["dialect"][];
 
+const errorDetail = (result: { detail?: unknown }, status: number, fallback: string) =>
+  typeof result.detail === "string" ? result.detail : status === 401 ? "Sign in again to use your database connections." : fallback;
+
 // Saved profiles only: an entry appears after GET /api/connections/profiles or a successful save().
 export function useLiveProfiles() {
   const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     void fetch("/api/connections/profiles").then(r => r.ok ? r.json() : []).then((saved: (Omit<Profile, "port"> & { port: number })[]) => {
       // Keep any profile saved before the list arrived.
       setProfiles(prev => [...saved.map(p => ({ ...p, port: String(p.port) })), ...prev.filter(p => !saved.some(s => s.id === p.id))]);
-    }).catch(() => undefined);
+    }).catch(() => undefined).finally(() => setLoaded(true));
   }, []);
-  const save = async (profile: Profile) => {
-    const response = await fetch(`/api/connections/profiles/${profile.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...profile, port: Number(profile.port) }) });
-    if (!response.ok) throw new Error("Schema loaded, but the connection profile could not be saved. Check the connection name and retry.");
-    setProfiles(prev => prev.some(p => p.id === profile.id) ? prev.map(p => p.id === profile.id ? profile : p) : [...prev, profile]);
+  /** Tests the connection (with `password`, or the saved one) and saves it. Resolves to the number of tables found. */
+  const save = async (profile: Profile, password: string): Promise<number | null> => {
+    const response = await fetch(`/api/connections/profiles/${profile.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...profile, port: Number(profile.port), password: password || undefined }), signal: AbortSignal.timeout(60000) });
+    const result = await response.json().catch(() => ({ detail: "The database service is unavailable. Check that the backend is running, then retry." }));
+    if (!response.ok) throw new Error(errorDetail(result, response.status, "Check the connection fields and try again."));
+    const saved = { ...profile, hasPassword: Boolean(result.hasPassword) };
+    setProfiles(prev => prev.some(p => p.id === profile.id) ? prev.map(p => p.id === profile.id ? saved : p) : [...prev, saved]);
+    return typeof result.tableCount === "number" ? result.tableCount : null;
   };
   const remove = (id: string) => { setProfiles(prev => prev.filter(p => p.id !== id)); void fetch(`/api/connections/profiles/${id}`, { method: "DELETE" }).catch(() => undefined); };
-  return { profiles, save, remove };
+  return { profiles, loaded, save, remove };
+}
+
+/** Read a saved connection's table structure with its saved password. */
+export async function loadProfileSchema(id: string): Promise<SchemaSource> {
+  try {
+    const response = await fetch(`/api/connections/profiles/${id}/schema`, { method: "POST", signal: AbortSignal.timeout(60000) });
+    const result = await response.json().catch(() => ({ detail: "The database service is unavailable. Check that the backend is running, then retry." }));
+    if (!response.ok) throw new Error(errorDetail(result, response.status, "Could not read this database's tables. Please retry."));
+    return { name: result.name, schemas: result.schemas };
+  } catch (cause) {
+    throw cause instanceof Error && cause.name === "TimeoutError" ? new Error("Reading the tables timed out. Check server access to this database and retry.") : cause;
+  }
 }
 
 const fields = [["name", "Connection name"], ["host", "Host"], ["port", "Port"], ["database", "Database / service name"], ["username", "Username"]] as const;
 
-/** Add or edit one profile, then test it and load its table structure. Mount with a `key` per opening so state starts fresh. */
-export function ConnectionDialog({ initial, isSaved, open, onOpenChange, onLoaded, save }: {
+/** Add or edit one profile: test the connection, then save it with its password. Mount with a `key` per opening so state starts fresh. */
+export function ConnectionDialog({ initial, isSaved, open, onOpenChange, onSaved, save }: {
   initial: Profile; isSaved: boolean; open: boolean; onOpenChange: (open: boolean) => void;
-  onLoaded: (source: SchemaSource) => void; save: (profile: Profile) => Promise<void>;
+  onSaved: (profile: Profile, tableCount: number | null) => void; save: (profile: Profile, password: string) => Promise<number | null>;
 }) {
   const [profile, setProfile] = useState(initial);
   const [password, setPassword] = useState("");
@@ -45,20 +65,18 @@ export function ConnectionDialog({ initial, isSaved, open, onOpenChange, onLoade
   const update = (patch: Partial<Profile>) => { version.current++; setError(""); setProfile(p => ({ ...p, ...patch })); };
   const close = (next: boolean) => { if (!next) version.current++; onOpenChange(next); };
   const port = Number(profile.port);
-  const ready = profile.host.trim() && profile.database.trim() && profile.username.trim() && /^\d+$/.test(profile.port) && port >= 1 && port <= 65535;
+  const keepsPassword = Boolean(initial.hasPassword);
+  const ready = profile.host.trim() && profile.database.trim() && profile.username.trim() && /^\d+$/.test(profile.port) && port >= 1 && port <= 65535 && (password || keepsPassword);
 
-  const inspect = async () => {
+  const testAndSave = async () => {
     const requestVersion = ++version.current;
     const named = { ...profile, name: (profile.name.trim() || `${profile.database} on ${profile.host}`).slice(0, 120) };
     setBusy(true); setError("");
     try {
-      const response = await fetch("/api/connections/inspect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...named, port, password }), signal: AbortSignal.timeout(60000) });
-      const result = await response.json().catch(() => ({ detail: "The database service is unavailable. Check that the backend is running, then retry." }));
-      if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : response.status === 401 ? "Sign in again to connect to a database." : "Check the connection fields and try again.");
+      const tableCount = await save(named, password);
       if (requestVersion !== version.current) return;
-      onLoaded({ name: named.name, schemas: result.schemas });
-      await save(named);
-      if (requestVersion === version.current) close(false);
+      onSaved(named, tableCount);
+      close(false);
     } catch (cause) {
       if (requestVersion === version.current) setError(cause instanceof Error && cause.name === "TimeoutError" ? "The connection timed out. Check server access to this database and retry." : cause instanceof Error ? cause.message : "Connection failed. Please retry.");
     } finally { if (requestVersion === version.current) setBusy(false); }
@@ -68,9 +86,9 @@ export function ConnectionDialog({ initial, isSaved, open, onOpenChange, onLoade
     <DialogContent className="w-[calc(100%-2rem)] max-w-xl max-h-[85svh] overflow-y-auto">
       <DialogHeader>
         <DialogTitle>{isSaved ? initial.name : "Add connection"}</DialogTitle>
-        <DialogDescription>The profile is saved after a successful test; the password never is.</DialogDescription>
+        <DialogDescription>Syda tests the connection, then saves it. The password is stored encrypted and is never shown again.</DialogDescription>
       </DialogHeader>
-      <form className="grid gap-3 sm:grid-cols-2" onSubmit={e => { e.preventDefault(); if (ready && !busy) void inspect(); }}>
+      <form className="grid gap-3 sm:grid-cols-2" onSubmit={e => { e.preventDefault(); if (ready && !busy) void testAndSave(); }}>
         <label className="flex flex-col gap-1 text-xs">Database type
           <select className="h-9 rounded-xl border bg-background px-3" disabled={busy} value={profile.dialect} onChange={e => { const dialect = e.target.value as Profile["dialect"]; update({ dialect, port: defaultPort[dialect] }); }}>
             {dialects.map(d => <option key={d}>{d}</option>)}
@@ -81,12 +99,12 @@ export function ConnectionDialog({ initial, isSaved, open, onOpenChange, onLoade
           {key === "host" && <span className="text-muted-foreground">Must be reachable from the Syda server</span>}
         </label>)}
         <label className="flex flex-col gap-1 text-xs">Password
-          <Input type="password" autoComplete="off" autoFocus={isSaved} disabled={busy} value={password} onChange={e => { setPassword(e.target.value); setError(""); }} />
+          <Input type="password" autoComplete="off" autoFocus={isSaved && !keepsPassword} disabled={busy} value={password} placeholder={keepsPassword ? "Saved · leave blank to keep" : undefined} onChange={e => { setPassword(e.target.value); setError(""); }} />
         </label>
         {error && <StatusMessage tone="destructive" className="sm:col-span-2">{error}</StatusMessage>}
         <DialogFooter className="sm:col-span-2">
           <Button type="button" variant="outline" onClick={() => close(false)}>Cancel</Button>
-          <Button type="submit" disabled={busy || !ready}>{busy ? "Reading schema…" : error ? "Retry" : "Test & load schema"}</Button>
+          <Button type="submit" disabled={busy || !ready}>{busy ? "Testing…" : error ? "Retry" : "Test & save"}</Button>
         </DialogFooter>
       </form>
     </DialogContent>

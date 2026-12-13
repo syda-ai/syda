@@ -113,6 +113,65 @@ class ConnectionProfileTests(unittest.TestCase):
    c.delete_profile(pid,db=db,user=alice)
    self.assertEqual(c.list_profiles(db=db,user=alice),[])
 
+ def _db(self):
+  from sqlalchemy.orm import Session
+  from sqlalchemy.pool import StaticPool
+  from app.database import Base
+  import app.models.user  # noqa: F401 registers the user table for the FK
+  engine=create_engine('sqlite://',poolclass=StaticPool,connect_args={'check_same_thread':False})
+  Base.metadata.create_all(engine)
+  return Session(engine)
+
+ def test_test_and_save_keeps_password_encrypted_and_reads_no_tables(self):
+  import uuid
+  from types import SimpleNamespace
+  from app.models.entities import ConnectionProfile
+  alice,bob=SimpleNamespace(id=uuid.uuid4()),SimpleNamespace(id=uuid.uuid4())
+  pid=uuid.uuid4()
+  body=c.ConnectionProfileRequest(name='Shop',dialect='PostgreSQL',host='db.example.com',port=5432,database='shop',username='reader',password='s3cret-pw')
+  tested=[]
+  with self._db() as db, patch.object(c,'_count_tables',side_effect=lambda r:tested.append(r.password.get_secret_value()) or 5), patch.object(c,'inspect_connection') as read_schema:
+   saved=c.save_profile(pid,body,db=db,user=alice)
+   self.assertEqual((saved['hasPassword'],saved['tableCount']),(True,5))
+   read_schema.assert_not_called()
+   stored=db.get(ConnectionProfile,str(pid)).encrypted_password
+   self.assertNotIn('s3cret-pw',stored)
+   self.assertNotIn('s3cret-pw',str(c.list_profiles(db=db,user=alice)))
+   # Renaming without a password re-tests with the saved one and keeps it.
+   c.save_profile(pid,body.model_copy(update={'name':'Shop 2','password':None}),db=db,user=alice)
+   self.assertEqual(tested,['s3cret-pw','s3cret-pw'])
+   self.assertTrue(c.list_profiles(db=db,user=alice)[0]['hasPassword'])
+   # The chat reads the structure with the saved password; nobody else can.
+   read_schema.return_value={'schemas':{'orders':{}},'tableCount':1}
+   result=c.profile_schema(pid,db=db,user=alice)
+   self.assertEqual((result['name'],result['tableCount']),('Shop 2',1))
+   self.assertEqual(read_schema.call_args.args[0].password.get_secret_value(),'s3cret-pw')
+   with self.assertRaises(HTTPException) as caught:c.profile_schema(pid,db=db,user=bob)
+   self.assertEqual(caught.exception.status_code,404)
+
+ def test_failed_test_saves_nothing_and_missing_password_is_explained(self):
+  import uuid
+  from types import SimpleNamespace
+  alice=SimpleNamespace(id=uuid.uuid4())
+  pid=uuid.uuid4()
+  body=c.ConnectionProfileRequest(name='Shop',dialect='PostgreSQL',host='db.example.com',port=5432,database='shop',username='reader',password='wrong')
+  with self._db() as db:
+   with patch.object(c,'_count_tables',side_effect=HTTPException(400,'Could not connect.')):
+    with self.assertRaises(HTTPException):c.save_profile(pid,body,db=db,user=alice)
+   self.assertEqual(c.list_profiles(db=db,user=alice),[])
+   with patch.object(c,'vet_host',return_value=['203.0.113.9']):
+    c.save_profile(pid,body.model_copy(update={'password':None}),db=db,user=alice)
+   with self.assertRaises(HTTPException) as caught:c.profile_schema(pid,db=db,user=alice)
+   self.assertEqual(caught.exception.status_code,409)
+   self.assertIn('Test & save',caught.exception.detail)
+
+ def test_count_tables_hides_driver_errors(self):
+  with patch.object(c,'connection_engine',side_effect=OperationalError('postgresql://reader:s3cret-pw@db/shop',None,Exception('boom'))):
+   with self.assertRaises(HTTPException) as caught:
+    c._count_tables(c.ConnectionRequest(dialect='PostgreSQL',host='db',port=5432,database='shop',username='reader',password='s3cret-pw'))
+  self.assertEqual(caught.exception.status_code,400)
+  self.assertNotIn('s3cret-pw',caught.exception.detail)
+
 if __name__ == "__main__":
  unittest.main()
 
@@ -293,3 +352,36 @@ def test_ddl_check_constraints_become_numeric_bounds():
  assert s['rating'] == {'type': 'integer', 'min': 1, 'max': 5}
  assert s['qty'] == {'type': 'integer', 'min': 1, 'max': 9}  # the OR check isn't a range
  assert s['discount'] == {'type': 'float', 'min': 0}
+
+
+def test_export_can_use_a_saved_connection_password(tmp_path, monkeypatch):
+ from types import SimpleNamespace
+ from unittest.mock import MagicMock
+ from app.models.entities import ConnectionProfile, JobRecord
+ from app.provider_settings import encrypt_secret
+ import pandas as pd
+ user = SimpleNamespace(id='alice')
+ job = JobRecord(id='saved-pw-job', status='complete', scenario={'schemas': {'Patient': {'patient_id': 'integer'}}})
+ profile = ConnectionProfile(id='p1', user_id='alice', name='Shop', dialect='PostgreSQL', host='localhost', port=5432,
+                             database='test', username='user', encrypted_password=encrypt_secret('saved-pw'))
+ db = MagicMock()
+ db.query.return_value.filter.return_value.first.return_value = job
+ db.get.return_value = profile
+ (tmp_path / job.id).mkdir()
+ pd.DataFrame({'patient_id': [1]}).to_csv(tmp_path / job.id / 'patient.csv', index=False)
+ engine = create_engine(f'sqlite:///{tmp_path / "destination.db"}')
+ used = []
+ monkeypatch.setattr(c, 'DATA_DIR', tmp_path)
+ monkeypatch.setattr(c, 'connection_engine', lambda request, **kwargs: used.append(request.password.get_secret_value()) or engine)
+ req = c.ConnectionExportRequest(dialect='PostgreSQL', host='localhost', port=5432, database='test', username='user',
+                                 jobId=job.id, profileId='00000000-0000-0000-0000-000000000001')
+ assert c.export_connection(req, db=db, user=user)['totalRows'] == 1
+ assert used == ['saved-pw']
+ # A request that no longer matches the saved connection doesn't get its password.
+ with pytest.raises(HTTPException) as caught:
+  c.export_connection(req.model_copy(update={'host': 'attacker.example'}), db=db, user=user)
+ assert caught.value.status_code == 409
+ # Without a saved connection a password is required.
+ with pytest.raises(HTTPException) as caught:
+  c.export_connection(req.model_copy(update={'profile_id': None}), db=db, user=user)
+ assert caught.value.status_code == 422
