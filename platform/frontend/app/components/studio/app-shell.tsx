@@ -176,13 +176,14 @@ export function AppShell({
       </Sidebar>
 
       <SidebarInset className="h-svh overflow-hidden">
-        <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b px-4">
-          <div className="flex min-w-0 items-center gap-2">
+        {/* On narrow screens the actions wrap under the title instead of pushing it (and themselves) off screen. */}
+        <header className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b px-4 py-2">
+          <div className="flex min-w-0 flex-1 basis-48 items-center gap-2">
             <SidebarTrigger />
             <Separator className="h-4" orientation="vertical" />
             <h1 className="min-w-0 truncate text-base font-semibold">{title}</h1>
           </div>
-          {headerActions && <div className="flex items-center gap-2">{headerActions}</div>}
+          {headerActions && <div className="flex max-w-full flex-wrap items-center justify-end gap-2">{headerActions}</div>}
         </header>
         {children}
       </SidebarInset>

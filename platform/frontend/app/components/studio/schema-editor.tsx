@@ -258,11 +258,11 @@ export function SchemaEditor({
                   return (
                     <TableRow key={name}>
                       <TableCell>
-                        <FieldGroup>
+                        {/* FieldGroup is a size container, so its own width (not the input's) widens the column. */}
+                        <FieldGroup className="w-44">
                           <Field>
                             <FieldLabel className="sr-only" htmlFor={`${tableName}-${name}`}>Field name</FieldLabel>
                             <Input
-                              className="min-w-44"
                               defaultValue={name}
                               id={`${tableName}-${name}`}
                               title={name}
@@ -302,9 +302,9 @@ export function SchemaEditor({
                 })}
               </TableBody>
             </Table>
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <FieldDescription>{fields.length} fields in {tableName}</FieldDescription>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {!table.__template__ && (
                   <Button onClick={() => updateTable(tableName, { ...table, __template__: true, __template_source__: starterTemplate(tableName, fields.map(([name]) => name)), __output_file_type__: "pdf" })} size="sm" type="button" variant="secondary">
                     Make document table
