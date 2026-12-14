@@ -69,6 +69,8 @@ test("suggested names are readable and unique", () => {
   const check = { name: "", kind: "custom_rule", table: "Claim", expression: "amount > 0" };
   assert.equal(suggestCheckName(check, []), "claim_amount_0");
   assert.equal(suggestCheckName(check, [{ name: "claim_amount_0" }]), "claim_amount_0_2");
+  const long = { name: "", kind: "temporal_order", before: "Member.dob", after: "Enrollment.coverage_start" };
+  assert.equal(suggestCheckName(long, []), "member_dob_comes_before_enrollment");
 });
 
 test("runs from before must-pass treated every failure as withholding", () => {

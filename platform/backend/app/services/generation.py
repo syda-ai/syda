@@ -36,6 +36,7 @@ EVALUATION_KEYS = (
     "privacy_leakage", "referential_integrity", "declared_rules",
 )
 MUST_PASS_BY_DEFAULT = frozenset({"referential_integrity", "scenario_coverage"})
+_FAILED_CHECKS = " Must pass and failed: "
 # A copy needs this many shared descriptive columns, and the sample's rows must be this distinct on them.
 _PRIVACY_MIN_COLUMNS = 3
 _PRIVACY_DISTINCT_SHARE = 0.9
@@ -743,7 +744,7 @@ def _evaluation_metrics(
             ]
             if required:
                 metric.must_pass = True
-                metric.detail += f" Must pass and failed: {', '.join(required)}."
+                metric.detail += f"{_FAILED_CHECKS}{', '.join(required)}."
         switched_on.append(metric)
     evaluated = [metric for metric in switched_on if metric.status != "not_evaluated"]
     result = "fail" if any(metric.status == "fail" for metric in evaluated) else (
@@ -1015,7 +1016,11 @@ def run_generation(
         violations=violation_records,
     )
 
-    must_pass_failures = [metric.label for metric in metrics if metric.must_pass and metric.status == "fail"]
+    must_pass_failures = [
+        f"check {metric.detail.split(_FAILED_CHECKS, 1)[1].rstrip('.')}"
+        if metric.key == "declared_rules" and _FAILED_CHECKS in metric.detail else metric.label
+        for metric in metrics if metric.must_pass and metric.status == "fail"
+    ]
     if must_pass_failures:
         update_job(job_id, {
             "status": "failed",

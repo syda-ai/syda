@@ -216,7 +216,9 @@ export function replaceCheck(
 
 /** A readable, unique snake_case name for a new check. */
 export function suggestCheckName(check: ScenarioCheck, others: ScenarioCheck[]): string {
-  const base = describeCheck(check).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 40) || "check";
+  const words = describeCheck(check).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+  // Cut long names at a word, not mid-word.
+  const base = (words.length <= 40 ? words : words.slice(0, 41).replace(/_[^_]*$/, "")) || "check";
   let name = base;
   for (let n = 2; others.some((other) => other.name === name); n += 1) name = `${base}_${n}`;
   return name;

@@ -45,7 +45,7 @@ def test_worker_enforces_causal_gate_and_retains_report(monkeypatch, tmp_path, a
         "condition": "status == 'paid'", "assertion": "amount > 0",
     }]
     if must_pass:
-        scenario["evaluations"] = {"declared_rules": {"mustPass": True}}
+        scenario["evaluations"] = {"check:positive_payment<script>": {"mustPass": True}}
     with _client(monkeypatch, tmp_path) as client:
         response = client.post("/api/generate", json={"scenario": scenario})
         assert response.status_code == 200
@@ -70,7 +70,7 @@ def test_worker_enforces_causal_gate_and_retains_report(monkeypatch, tmp_path, a
             assert not list((tmp_path / "jobs").rglob("*.csv"))
             with database.SessionLocal() as db:
                 assert db.get(JobRecord, job_id).attempt_count == 1
-            assert "Declared rule checks must pass" in job["currentStage"]
+            assert "Files withheld: check positive_payment<script> must pass" in job["currentStage"]
         elif amount == 0:
             # Nothing blocks by default: the failure is reported and the files are kept.
             assert job["stats"]["evaluationResult"] == "fail"
