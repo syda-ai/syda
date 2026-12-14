@@ -1,5 +1,6 @@
 import { RunQualitySummary } from "~/components/studio/run-quality-summary";
 import { useCallback, useEffect, useState } from "react";
+import { RetestButton } from "~/components/studio/chat-evaluations";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
 import type { Route } from "./+types/run-detail";
@@ -17,7 +18,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "~/components/ui/card";
 import { Progress, ProgressLabel, ProgressValue } from "~/components/ui/progress";
 import { Spinner } from "~/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/components/ui/tabs";
-import type { GenerationJob } from "~/lib/studio-types";
+import type { GenerationJob, ScenarioConfiguration } from "~/lib/studio-types";
 
 export function meta({}: Route.MetaArgs) { return [{ title: "Generation run — Syda" }]; }
 
@@ -110,9 +111,16 @@ export default function RunDetail() {
           </div></TabsContent>
           <TabsContent className="pt-3" value="data">{filesAvailable && <RunSheet job={job} />}</TabsContent>
           <TabsContent className="pt-3" value="documents">{hasDocuments && <DocumentViewer jobId={job.jobId} schemas={job.scenario?.schemas} />}</TabsContent>
-          <TabsContent className="space-y-4 pt-3" value="evaluation">{job.scenario && <RunQualitySummary presentation="run-detail" stats={job.stats} scenario={job.scenario} />}<EvaluationReport jobId={job.jobId} stats={job.stats} /></TabsContent>
+          <TabsContent className="space-y-4 pt-3" value="evaluation">{job.scenario && <RunQualitySummary presentation="run-detail" stats={job.stats} scenario={job.scenario} />}{filesAvailable && job.scenarioId && <RetestButton getScenario={() => savedScenario(job.scenarioId as string)} jobId={job.jobId} onDone={setJob} retestedAt={job.stats?.retestedAt} />}<EvaluationReport jobId={job.jobId} stats={job.stats} /></TabsContent>
         </Tabs>
       </>}
     </div></main>
   </AppShell>;
+}
+
+/** The saved scenario's current version, whose tests a re-test runs. */
+async function savedScenario(scenarioId: string): Promise<ScenarioConfiguration> {
+  const response = await fetch(`/api/scenarios/${encodeURIComponent(scenarioId)}`);
+  if (!response.ok) throw new Error(`Could not load the scenario (${response.status}).`);
+  return (await response.json() as { configuration: ScenarioConfiguration }).configuration;
 }

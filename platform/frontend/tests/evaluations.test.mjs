@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  beforeMustPass, checkKey, checkMeaning, failedMustPass, scenarioTests, undoEvaluationChanges, withheldBy, checkProblem, describeCheck, evaluationScope, evaluationSetting,
+  beforeMustPass, checkKey, checkMeaning, failedMustPass, retestRun, scenarioTests, undoEvaluationChanges, withheldBy, checkProblem, describeCheck, evaluationScope, evaluationSetting,
   formatTransitions, parseTransitions, replaceCheck, suggestCheckName, withEvaluation,
 } from "../app/lib/evaluations.ts";
 
@@ -123,4 +123,13 @@ test("editing a check's fields drops its old meaning; renaming keeps it", () => 
   assert.deepEqual(renamed.evaluations, { "check:grown_up": { description: "Members are adults", mustPass: true } });
   const changed = replaceCheck(s, 0, { ...check, expression: "age >= 21" });
   assert.deepEqual(changed.evaluations, { "check:adult": { mustPass: true } });
+});
+
+test("re-test sends only the scenario's checks and settings, and explains failures", async () => {
+  let sent;
+  const ok = async (url, init) => { sent = [url, JSON.parse(init.body)]; return new Response(JSON.stringify({ jobId: "j1" }), { status: 200 }); };
+  assert.deepEqual(await retestRun("j1", scenario({ checks: [{ name: "a" }], evaluations: { x: { enabled: false } } }), ok), { jobId: "j1" });
+  assert.deepEqual(sent, ["/api/jobs/j1/retest", { checks: [{ name: "a" }], evaluations: { x: { enabled: false } } }]);
+  const refused = async () => new Response(JSON.stringify({ detail: "Only a finished run with its files can be re-tested" }), { status: 409 });
+  await assert.rejects(retestRun("j1", scenario(), refused), /Only a finished run/);
 });

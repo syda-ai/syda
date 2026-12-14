@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applySavedDrafts, draftIdOf, newestCards, shortlistRequest, withUndoneChanges } from "../app/lib/chat-drafts.ts";
+import { applySavedDrafts, draftIdOf, latestScenarios, newestCards, shortlistRequest, withUndoneChanges } from "../app/lib/chat-drafts.ts";
 import { saveScenario } from "../app/lib/save-scenario.ts";
 
 const card = (id, title) => ({ type: "data-scenario", id, data: { title } });
@@ -66,4 +66,12 @@ test("undo shows the restored scenario on its card and marks only that draft's c
   assert.equal(result[0].parts[2].data.title, "B");
   assert.equal(result[0].parts[3].data.undone, undefined);
   assert.equal(result[1], messages[1]);
+});
+
+test("each draft's newest version, for re-testing older runs", () => {
+  const messages = [
+    { id: "m1", role: "assistant", parts: [card("scenario-a1", "A"), card("scenario-b2", "B")] },
+    { id: "m2", role: "assistant", parts: [card("scenario-a1", "A later")] },
+  ];
+  assert.deepEqual(Object.fromEntries(Object.entries(latestScenarios(messages)).map(([id, s]) => [id, s.title])), { a1: "A later", b2: "B" });
 });

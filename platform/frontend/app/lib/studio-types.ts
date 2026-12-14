@@ -66,6 +66,8 @@ export interface JobStats {
   violations?: ViolationRecord[];
   /** True when the run saved its files. Runs from before it withheld them on a must-pass failure. */
   filesKept?: boolean;
+  /** When the evaluations were last run again on the saved files. */
+  retestedAt?: string | null;
 }
 
 export interface GenerationJob {

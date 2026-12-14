@@ -93,3 +93,14 @@ export function withUndoneChanges<M extends ChatMessage>(
     }),
   });
 }
+
+/** Each draft's newest version in the chat, e.g. to re-test an earlier run with the scenario's current tests. */
+export function latestScenarios(messages: ChatMessage[]): Record<string, ScenarioConfiguration> {
+  const latest: Record<string, ScenarioConfiguration> = {};
+  for (const message of messages) {
+    for (const part of message.parts) {
+      if (part.type === "data-scenario" && part.data) latest[draftIdOf(part.id)] = part.data as ScenarioConfiguration;
+    }
+  }
+  return latest;
+}

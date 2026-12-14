@@ -259,6 +259,32 @@ class ScenarioCheck(BaseModel):
                 raise ValueError("custom_rule checks require table and expression.")
         return self
 
+    def describe(self) -> str:
+        """The check as one plain sentence, e.g. "Claim.claim_date comes before Payment.payment_date"."""
+        if self.kind == "allowed_values":
+            return f"{self.table}.{self.field} is one of: {', '.join(str(value) for value in self.values)}"
+        if self.kind == "temporal_order":
+            if self.chain:
+                return f"{' → '.join(self.chain)} happen in this order"
+            return f"{self.before} comes {'strictly ' if self.strict else ''}before {self.after}"
+        if self.kind == "absence_by_value":
+            return f"No {self.absent_table} row when {self.source} is {self.value}"
+        if self.kind in ("state_transition", "state_machine"):
+            moves = "; ".join(
+                f"{state} → {' or '.join(nexts) if nexts else '(final)'}"
+                for state, nexts in (self.transitions or {}).items()
+            )
+            return f"{self.table}.{self.field} changes only: {moves}"
+        if self.kind == "semantic_invariant" and self.condition and self.assertion:
+            return f"In {self.table}, if {self.condition} then {self.assertion}"
+        return f"In {self.table}, every row satisfies {self.expression}"
+
+    def tables(self) -> Set[str]:
+        """Tables this check reads."""
+        references = [self.before, self.after, self.source, *(self.chain or [])]
+        named = {reference.split(".", 1)[0] for reference in references if reference and "." in reference}
+        return named | {table for table in (self.table, self.absent_table) if table}
+
     def validate_references(self, schemas: Dict[str, Dict[str, Any]]) -> None:
         """Validate table/field references and the types required by this check."""
         if self.kind == "allowed_values":

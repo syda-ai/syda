@@ -1512,3 +1512,27 @@ def test_rejects_path_row_counts_for_excluded_or_repeating_steps(path_kwargs, me
             **definition.model_dump(by_alias=True),
             "paths": [{"name": "edge", "weight": 1, **path_kwargs}],
         })
+
+
+def test_generation_prompt_spells_out_each_check_on_its_table():
+    from syda.scenarios import ScenarioCheck
+    from syda.scenarios._utils import _scenario_prompt
+
+    definition = ScenarioDefinition(
+        name="Claims",
+        steps=[ScenarioStep(name="claim", table="Claim"), ScenarioStep(name="payment", table="Payment")],
+        schemas={
+            "Claim": {"claim_id": {"type": "integer", "primary_key": True}, "claim_date": "date", "amount": "float"},
+            "Payment": {"payment_id": {"type": "integer", "primary_key": True}, "claim_id": "foreign_key",
+                        "payment_date": "date", "__foreign_keys__": {"claim_id": "Claim.claim_id"}},
+        },
+        checks=[
+            ScenarioCheck(name="paid_after_claim", kind="temporal_order", before="Claim.claim_date", after="Payment.payment_date"),
+            ScenarioCheck(name="small_claims", kind="custom_rule", table="Claim", expression="amount <= 500"),
+        ],
+    )
+    claim = _scenario_prompt(definition, "Claim", {"default": 1})
+    payment = _scenario_prompt(definition, "Payment", {"default": 1})
+    assert "Every row must pass these checks: Claim.claim_date comes before Payment.payment_date; In Claim, every row satisfies amount <= 500." in claim
+    assert "amount <= 500" not in payment and "Claim.claim_date comes before Payment.payment_date" in payment
+    assert definition.checks[1].tables() == {"Claim"}

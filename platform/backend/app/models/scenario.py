@@ -250,6 +250,8 @@ class JobStats(BaseModel):
     violations: List[ViolationRecord] = Field(default_factory=list, alias="violations")
     # Runs always keep their files now; older runs withheld them when a must-pass evaluation failed.
     files_kept: bool = Field(default=False, alias="filesKept")
+    # Set when the evaluations were run again on the saved files (ISO time).
+    retested_at: Optional[str] = Field(default=None, alias="retestedAt")
 
     model_config = ConfigDict(
         populate_by_name=True,

@@ -247,7 +247,8 @@ def _scenario_prompt(
     summary = definition.description or definition.name
     distribution = ", ".join(f"{path}={count}" for path, count in path_counts.items())
     rules = "; ".join(definition.rules)
-    checks = "; ".join(check.name for check in definition.checks)
+    # Each check this table takes part in, in full, so rows are generated to pass it.
+    checks = "; ".join(check.describe() for check in definition.checks if table in check.tables())
     metric = ": ".join(
         value for value in (
             definition.secondary_metric.get("label"),
@@ -255,7 +256,7 @@ def _scenario_prompt(
         ) if value
     )
     rule_context = f" Business rules: {rules}." if rules else ""
-    check_context = f" Executable checks: {checks}." if checks else ""
+    check_context = f" Every row must pass these checks: {checks}." if checks else ""
     metric_context = f" Target metric: {metric}." if metric else ""
     return (
         f"Generate realistic synthetic data for the '{table}' step of the "

@@ -1276,3 +1276,38 @@ def test_chat_follows_editor_changes_to_the_scenario_it_saved(monkeypatch, tmp_p
 
         # Linking someone else's (or a missing) chat is refused.
         assert client.post("/api/scenarios?conversationId=missing", json=_scenario()).status_code == 404
+
+
+def test_retest_runs_new_checks_on_the_saved_files(monkeypatch, tmp_path):
+    scenario = _scenario(record_count=3, paths=[{
+        "name": "paid", "steps": ["Parent", "Child"], "weight": 1,
+        "overrides": {"Parent": {"status": "paid", "amount": 25}},
+    }])
+    scenario["schemas"]["Parent"].update({"status": "text", "amount": "float"})
+    with _client(monkeypatch, tmp_path) as client:
+        job_id = client.post("/api/generate", json={"scenario": scenario}).json()["jobId"]
+        original = client.get(f"/api/jobs/{job_id}").json()
+        assert original["status"] == "complete"
+
+        # The same tests again give the same results.
+        same = client.post(f"/api/jobs/{job_id}/retest", json={"checks": [], "evaluations": {}})
+        assert same.status_code == 200, same.text
+        assert [(m["key"], m["status"], m["value"]) for m in same.json()["stats"]["evaluationMetrics"]] == \
+            [(m["key"], m["status"], m["value"]) for m in original["stats"]["evaluationMetrics"]]
+        assert same.json()["stats"]["retestedAt"]
+
+        # A new must-pass check that the data breaks marks the run Failed; the files stay.
+        strict = {"name": "big_payment", "kind": "custom_rule", "table": "Parent", "expression": "amount > 100"}
+        failed = client.post(f"/api/jobs/{job_id}/retest", json={
+            "checks": [strict], "evaluations": {"check:big_payment": {"mustPass": True, "description": "Payments are over 100"}},
+        }).json()
+        assert failed["currentStage"] == "Failed: check big_payment must pass; files kept, review the evaluation report"
+        assert failed["filesAvailable"] is True
+        assert failed["scenario"]["checks"][0]["expression"] == "amount > 100"
+        rules = next(m for m in failed["stats"]["evaluationMetrics"] if m["key"] == "declared_rules")
+        assert rules["status"] == "fail" and rules["mustPass"] is True
+        assert client.get(f"/api/download/{job_id}").status_code == 200
+
+        bad = client.post(f"/api/jobs/{job_id}/retest", json={"checks": [{**strict, "expression": "shoe_size > 1"}]})
+        assert bad.status_code == 422
+        assert client.post("/api/jobs/missing/retest", json={}).status_code == 404

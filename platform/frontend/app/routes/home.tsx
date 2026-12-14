@@ -4,8 +4,8 @@ import { DatabaseMenu } from "~/components/studio/database-menu";
 import { RunQualitySummary } from "~/components/studio/run-quality-summary";
 import { createChatFetch } from "~/lib/chat-fetch";
 import { saveScenario } from "~/lib/save-scenario";
-import { applySavedDrafts, draftIdOf, MAIN_DRAFT, newestCards, shortlistRequest, withUndoneChanges, type EvaluationChanges } from "~/lib/chat-drafts";
-import { EvaluationChangeList, ScenarioTests } from "~/components/studio/chat-evaluations";
+import { applySavedDrafts, draftIdOf, latestScenarios, MAIN_DRAFT, newestCards, shortlistRequest, withUndoneChanges, type EvaluationChanges } from "~/lib/chat-drafts";
+import { EvaluationChangeList, RetestButton, ScenarioTests } from "~/components/studio/chat-evaluations";
 import { undoEvaluationChanges } from "~/lib/evaluations";
 import {
   Fragment,
@@ -622,7 +622,7 @@ function ScenarioShortlist({ ideas, disabled, onCreate }: {
   );
 }
 
-function GenerationRunCard({ run }: { run: ChatRun }) {
+function GenerationRunCard({ run, currentScenario }: { run: ChatRun; /** The scenario's newest version in the chat. */ currentScenario?: ScenarioConfiguration }) {
   const [job, setJob] = useState<GenerationJob>();
   const [error, setError] = useState<string>();
 
@@ -678,6 +678,9 @@ function GenerationRunCard({ run }: { run: ChatRun }) {
           </div>
         </div>
         {(complete || failed) && job?.stats && <RunQualitySummary stats={job.stats} scenario={run.scenario} />}
+        {complete && job?.filesAvailable && currentScenario && (
+          <RetestButton getScenario={() => currentScenario} jobId={run.jobId} onDone={setJob} retestedAt={job.stats?.retestedAt} />
+        )}
         {failed && <Link className={buttonVariants({ size: "sm", variant: "outline" })} to={`/scenarios/${run.scenarioId}`}>Review scenario and retry</Link>}
         {complete && job?.filesAvailable && documentTables(run.scenario.schemas).length > 0 && <DocumentViewer compact jobId={run.jobId} schemas={run.scenario.schemas} />}
         {complete && job?.filesAvailable && <DataPreview compact complete jobId={run.jobId} showDownloads={false} />}
@@ -744,6 +747,7 @@ export default function Home() {
   const [isAwaitingResponse, setIsAwaitingResponse] = useState(false);
   const isThinking = status === "submitted" || status === "streaming" || isAwaitingResponse;
   const newestCardMessage = newestCards(messages);
+  const latestDraft = latestScenarios(messages);
 
   useEffect(() => {
     const returnState = location.state as {
@@ -1201,7 +1205,7 @@ export default function Home() {
                                             onUndo={() => undoTestChanges(message.id, card.draftId, card.scenario, part.data.before)}
                                           />
                                         ) : null)}
-                                        {runsFor(card.draftId).map((run) => <GenerationRunCard key={run.jobId} run={run} />)}
+                                        {runsFor(card.draftId).map((run) => <GenerationRunCard currentScenario={latestDraft[card.draftId]} key={run.jobId} run={run} />)}
                                       </Fragment>
                                     ))}
                                     {scenarioCards.length === 0 && runsFor().map((run) => <GenerationRunCard key={run.jobId} run={run} />)}

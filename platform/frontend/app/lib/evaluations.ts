@@ -1,4 +1,4 @@
-import type { EvaluationSetting, JobStats, ScenarioConfiguration } from "./studio-types";
+import type { EvaluationSetting, GenerationJob, JobStats, ScenarioConfiguration } from "./studio-types";
 
 /** Runs from before must-pass evaluations withheld their files on any failed evaluation. */
 export function beforeMustPass(stats: Pick<JobStats, "evaluationMetrics">): boolean {
@@ -286,4 +286,22 @@ export function undoEvaluationChanges(
   before: { checks?: unknown[]; evaluations?: Record<string, EvaluationSetting> },
 ): ScenarioConfiguration {
   return { ...scenario, checks: (before.checks ?? []) as ScenarioConfiguration["checks"], evaluations: before.evaluations ?? {} };
+}
+
+/** Run a scenario's current tests on a finished run's saved files. Nothing is generated. */
+export async function retestRun(
+  jobId: string,
+  scenario: Pick<ScenarioConfiguration, "checks" | "evaluations">,
+  fetchImpl: typeof fetch = fetch,
+): Promise<GenerationJob> {
+  const response = await fetchImpl(`/api/jobs/${encodeURIComponent(jobId)}/retest`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ checks: scenario.checks ?? [], evaluations: scenario.evaluations ?? {} }),
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => undefined) as { detail?: unknown } | undefined;
+    throw new Error(typeof body?.detail === "string" ? body.detail : `Could not re-test this run (${response.status}).`);
+  }
+  return await response.json() as GenerationJob;
 }

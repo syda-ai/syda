@@ -11,6 +11,8 @@ from typing import Dict, Any, Literal, Optional
 
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Depends, Query
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel, Field
 from fastapi.responses import StreamingResponse, FileResponse, HTMLResponse, JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, load_only
@@ -29,7 +31,7 @@ from ..limits import admission_lock, admit_job, check_rows_per_job, limit
 from ..services.generation import (
     _synthesize_relational_tables, _LocalTableGenerator, _scenario_schemas,
     _referential_integrity, _constraint_compliance, _temporal_consistency,
-    _evaluation_metrics, _privacy_leakage_metric,
+    _evaluation_metrics, _privacy_leakage_metric, retest_saved_dataset,
 )
 from ..scenario_definition import (
     scenario_definition as _scenario_definition,
@@ -42,6 +44,7 @@ from ..models.scenario import (
     JobStats,
     ScenarioConfiguration,
     CostEstimate,
+    EvaluationSetting,
     ViolationRecord,
 )
 
@@ -256,6 +259,52 @@ async def get_job(job_id: str, db: Session = Depends(get_db), user: User = Depen
     job = db.query(JobRecord).filter(JobRecord.id == job_id, JobRecord.user_id == user.id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    return _job_payload(job)
+
+
+class RetestRequest(BaseModel):
+    """The tests to run: a scenario's current checks and evaluation settings."""
+
+    checks: list[dict[str, Any]] = Field(default_factory=list)
+    evaluations: Dict[str, EvaluationSetting] = Field(default_factory=dict)
+
+
+MAX_RETEST_ROWS = 500_000
+
+
+@router.post("/jobs/{job_id}/retest")
+async def retest_job(
+    job_id: str,
+    request: RetestRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_authenticated),
+):
+    """Run the given checks and evaluation settings on a finished run's saved files. Nothing is generated."""
+    job = db.query(JobRecord).filter(JobRecord.id == job_id, JobRecord.user_id == user.id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    job_dir = output_directory(job, DATA_DIR)
+    if job.status != "complete" or not job.stats or not job_dir.exists() or not any(job_dir.glob("*.csv")):
+        raise HTTPException(status_code=409, detail="Only a finished run with its files can be re-tested")
+    if (job.stats.get("recordsGenerated") or 0) > MAX_RETEST_ROWS:
+        raise HTTPException(status_code=413, detail=f"Runs over {MAX_RETEST_ROWS:,} rows can't be re-tested here; generate again instead")
+    try:
+        scenario = ScenarioConfiguration.model_validate({
+            **job.scenario,
+            "checks": request.checks,
+            "evaluations": {key: value.model_dump(by_alias=True, exclude_none=True) for key, value in request.evaluations.items()},
+        })
+        schemas = {table: validate_schema(schema) for table, schema in _scenario_schemas(scenario).items()}
+        for check in scenario.checks:
+            check.validate_references(schemas)
+    except Exception as error:
+        raise HTTPException(status_code=422, detail=f"These tests don't fit this run's tables: {error}") from None
+    reference_data = (job.provider_snapshot or {}).get("reference_data") or {}
+    stats, stage = await run_in_threadpool(retest_saved_dataset, job_dir, scenario, job.stats, reference_data)
+    job.scenario = scenario.model_dump(by_alias=True)
+    job.stats = stats.model_dump(by_alias=True)
+    job.current_stage = stage
+    db.commit()
     return _job_payload(job)
 
 

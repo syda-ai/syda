@@ -5,7 +5,7 @@ import time
 import random
 import logging
 from pathlib import Path
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, localcontext, ROUND_CEILING, ROUND_FLOOR
 from math import inf, isfinite, nextafter
 from typing import Callable, Dict, Any, List, Optional, Literal
@@ -902,6 +902,57 @@ GENERATION_START_PROGRESS = 10
 GENERATION_END_PROGRESS = 90
 
 
+def evaluation_stage(metrics: List[EvaluationMetric], evaluation_result: str, done: str = "Generation and evaluation complete") -> str:
+    """The run's status line after evaluation: which must-pass evaluations failed, if any."""
+    must_pass_failures = [
+        f"check {metric.detail.split(_FAILED_CHECKS, 1)[1].rstrip('.')}"
+        if metric.key == "declared_rules" and _FAILED_CHECKS in metric.detail else metric.label
+        for metric in metrics if metric.must_pass and metric.status == "fail"
+    ]
+    if must_pass_failures:
+        return f"Failed: {', '.join(must_pass_failures)} must pass; files kept, review the evaluation report"
+    if evaluation_result == "fail":
+        return "Generated; some evaluations failed, review the evaluation report"
+    return done
+
+
+def retest_saved_dataset(
+    job_dir: Path,
+    scenario: ScenarioConfiguration,
+    previous_stats: Dict[str, Any],
+    reference_data: Optional[Dict[str, list[Dict[str, Any]]]] = None,
+) -> tuple[JobStats, str]:
+    """Run a scenario's current evaluations on a finished run's saved files, without generating anything."""
+    schemas = _scenario_schemas(scenario)
+    # Files are saved under the table's name, lower-cased.
+    saved = {path.stem.lower(): path for path in job_dir.glob("*.csv")}
+    dfs: Dict[str, pd.DataFrame] = {}
+    for table, schema in schemas.items():
+        if table.lower() in saved:
+            frame = pd.read_csv(saved[table.lower()], float_precision="round_trip").astype(object)
+            dfs[table] = frame.where(pd.notna(frame), None)
+        else:
+            dfs[table] = pd.DataFrame(columns=list(schema_fields(schema)) if isinstance(schema, dict) else [])
+    metrics, evaluation_result, total_violations, violation_records, path_coverage = _evaluation_metrics(
+        dfs, schemas, scenario, reference_data=reference_data, return_details=True, return_path_coverage=True,
+    )
+    by_key = {metric.key: metric for metric in metrics}
+    stats = JobStats.model_validate({
+        **previous_stats,
+        "causalIntegrity": by_key["causal_consistency"].value,
+        "referentialIntegrity": by_key["referential_integrity"].value,
+        "compliance": by_key["semantic_correctness"].value,
+        "flaggedRecords": total_violations,
+        "pathCoverage": [item.model_dump(by_alias=True) if hasattr(item, "model_dump") else item for item in path_coverage],
+        "evaluationMetrics": [metric.model_dump(by_alias=True) for metric in metrics],
+        "evaluationResult": evaluation_result,
+        "violations": [record.model_dump(by_alias=True) if hasattr(record, "model_dump") else record for record in violation_records],
+        "filesKept": True,
+        "retestedAt": datetime.now(timezone.utc).isoformat(),
+    })
+    return stats, evaluation_stage(metrics, evaluation_result, done="Re-tested: every evaluation passed")
+
+
 def run_generation(
     job_id: str,
     scenario: ScenarioConfiguration,
@@ -1012,11 +1063,6 @@ def run_generation(
         violations=violation_records,
     )
 
-    must_pass_failures = [
-        f"check {metric.detail.split(_FAILED_CHECKS, 1)[1].rstrip('.')}"
-        if metric.key == "declared_rules" and _FAILED_CHECKS in metric.detail else metric.label
-        for metric in metrics if metric.must_pass and metric.status == "fail"
-    ]
     stats.files_kept = True
 
     # Files are always saved: a failed must-pass evaluation marks the run Failed, it never withholds the data.
@@ -1031,12 +1077,7 @@ def run_generation(
     update_job(job_id, {
         "status": "complete",
         "progress": 100,
-        "current_stage": (
-            f"Failed: {', '.join(must_pass_failures)} must pass; files kept, review the evaluation report"
-            if must_pass_failures else
-            "Generated; some evaluations failed, review the evaluation report"
-            if evaluation_result == "fail" else "Generation and evaluation complete"
-        ),
+        "current_stage": evaluation_stage(metrics, evaluation_result),
         "stats": stats.model_dump(by_alias=True),
         "download_url": f"/api/download/{job_id}",
     })

@@ -4,8 +4,8 @@ import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import type { EvaluationChanges } from "~/lib/chat-drafts";
-import { scenarioTests, type EvaluationMode, type TestItem } from "~/lib/evaluations";
-import type { ScenarioConfiguration } from "~/lib/studio-types";
+import { retestRun, scenarioTests, type EvaluationMode, type TestItem } from "~/lib/evaluations";
+import type { GenerationJob, ScenarioConfiguration } from "~/lib/studio-types";
 
 const GROUPS: { mode: EvaluationMode; title: string; note: string }[] = [
   { mode: "must_pass", title: "Must pass", note: "the run is marked Failed if one fails" },
@@ -116,5 +116,40 @@ export function EvaluationChangeList({ changes, canUndo, onUndo }: {
       )}
       {error && <p className="text-destructive" role="alert">{error}</p>}
     </section>
+  );
+}
+
+/** Run the scenario's current tests on a finished run's files, e.g. after adding a check. Nothing is generated. */
+export function RetestButton({ jobId, getScenario, onDone, retestedAt }: {
+  jobId: string;
+  getScenario: () => ScenarioConfiguration | Promise<ScenarioConfiguration>;
+  onDone: (job: GenerationJob) => void;
+  retestedAt?: string | null;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const retest = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      onDone(await retestRun(jobId, await getScenario()));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not re-test this run.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button disabled={busy} onClick={() => void retest()} size="sm" type="button" variant="outline">
+          {busy ? <Spinner data-icon="inline-start" /> : null}{busy ? "Re-testing…" : "Re-test with current tests"}
+        </Button>
+        <span className="text-[11px] text-muted-foreground">
+          {retestedAt ? `Re-tested ${new Date(retestedAt).toLocaleString()}. ` : ""}Runs the scenario's current tests on these files; nothing is generated.
+        </span>
+      </div>
+      {error && <p className="text-xs text-destructive" role="alert">{error}</p>}
+    </div>
   );
 }
