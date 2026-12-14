@@ -5,6 +5,17 @@ export function beforeMustPass(stats: Pick<JobStats, "evaluationMetrics">): bool
   return stats.evaluationMetrics.every((metric) => metric.mustPass === undefined);
 }
 
+/** Failed evaluations that withheld this run's files. Only older runs did; runs now always keep them. */
+export function withheldBy(stats: Pick<JobStats, "evaluationMetrics" | "filesKept">): JobStats["evaluationMetrics"] {
+  if (stats.filesKept) return [];
+  return stats.evaluationMetrics.filter((metric) => metric.status === "fail" && (metric.mustPass || beforeMustPass(stats)));
+}
+
+/** Failed evaluations that must pass: they mark the run Failed. */
+export function failedMustPass(stats: Pick<JobStats, "evaluationMetrics">): JobStats["evaluationMetrics"] {
+  return stats.evaluationMetrics.filter((metric) => metric.status === "fail" && metric.mustPass);
+}
+
 export interface BuiltInEvaluation {
   key: string;
   label: string;

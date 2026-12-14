@@ -15,7 +15,7 @@ import { Button } from "~/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "~/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "~/components/ui/empty";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "~/components/ui/table";
-import { beforeMustPass } from "~/lib/evaluations";
+import { failedMustPass, withheldBy as filesWithheldBy } from "~/lib/evaluations";
 import type { JobStats } from "~/lib/studio-types";
 import { useTheme } from "~/lib/theme-provider";
 
@@ -76,7 +76,9 @@ export function EvaluationReport({ stats, jobId }: { stats?: JobStats; jobId?: s
   }
 
   const failed = stats.evaluationMetrics.filter((metric) => metric.status === "fail");
-  const withheldBy = failed.filter((metric) => metric.mustPass || beforeMustPass(stats));
+  const withheldBy = filesWithheldBy(stats);
+  const mustPassFailed = failedMustPass(stats);
+  const serious = withheldBy.length > 0 || mustPassFailed.length > 0;
   const reportPassed = stats.evaluationResult === "pass";
   const reportFailed = stats.evaluationResult === "fail";
 
@@ -96,21 +98,25 @@ export function EvaluationReport({ stats, jobId }: { stats?: JobStats; jobId?: s
       <CardContent className="flex flex-col gap-4">
         {failed.length > 0 && (
           <section
-            className={withheldBy.length ? "rounded-xl border border-destructive/40 bg-destructive/5 p-4" : "rounded-xl border border-warning/40 bg-warning/5 p-4"}
+            className={serious ? "rounded-xl border border-destructive/40 bg-destructive/5 p-4" : "rounded-xl border border-warning/40 bg-warning/5 p-4"}
             role="alert"
           >
             <div className="flex items-start gap-3">
-              <HugeiconsIcon className={withheldBy.length ? "mt-0.5 shrink-0 text-destructive" : "mt-0.5 shrink-0 text-warning"} icon={AlertCircleIcon} strokeWidth={2} />
+              <HugeiconsIcon className={serious ? "mt-0.5 shrink-0 text-destructive" : "mt-0.5 shrink-0 text-warning"} icon={AlertCircleIcon} strokeWidth={2} />
               <div className="min-w-0">
                 <h3 className="font-semibold">
                   {withheldBy.length
                     ? `Files withheld: ${withheldBy.map((metric) => metric.label).join(", ")} must pass`
-                    : `${failed.length} evaluation${failed.length === 1 ? "" : "s"} failed. The files were kept`}
+                    : mustPassFailed.length
+                      ? `Failed: ${mustPassFailed.map((metric) => metric.label).join(", ")} must pass`
+                      : `${failed.length} evaluation${failed.length === 1 ? "" : "s"} failed. The files were kept`}
                 </h3>
                 <p className="mt-1 text-sm text-muted-foreground">
                   {withheldBy.length
-                    ? "A must-pass evaluation failed, so the data was not saved. Fix the scenario or turn off Must pass for it, then generate again."
-                    : "None of the failed evaluations must pass, so you can download the data and review the failures below."}
+                    ? "A must-pass evaluation failed, so this older run did not save the data. Fix the scenario or turn off Must pass for it, then generate again."
+                    : mustPassFailed.length
+                      ? "The files were kept so you can see what went wrong, but a must-pass evaluation failed: check the failures below before using this data."
+                      : "None of the failed evaluations must pass, so you can download the data and review the failures below."}
                 </p>
                 <ul className="mt-2 flex flex-col gap-1 text-sm">
                   {failed.map((metric) => (
@@ -156,7 +162,7 @@ export function EvaluationReport({ stats, jobId }: { stats?: JobStats; jobId?: s
         </dl>
         <div className="flex items-center justify-between gap-3">
           <h3 className="text-sm font-medium">Evaluations</h3>
-          <span className="text-xs text-muted-foreground">Only a failed must-pass evaluation withholds the files</span>
+          <span className="text-xs text-muted-foreground">A failed must-pass evaluation marks the run Failed</span>
         </div>
         <Table>
           <TableHeader>

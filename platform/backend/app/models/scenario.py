@@ -241,6 +241,8 @@ class JobStats(BaseModel):
     evaluation_metrics: List[EvaluationMetric] = Field(default_factory=list, alias="evaluationMetrics")
     evaluation_result: Literal["pass", "fail", "partial"] = Field(default="partial", alias="evaluationResult")
     violations: List[ViolationRecord] = Field(default_factory=list, alias="violations")
+    # Runs always keep their files now; older runs withheld them when a must-pass evaluation failed.
+    files_kept: bool = Field(default=False, alias="filesKept")
 
     model_config = ConfigDict(
         populate_by_name=True,

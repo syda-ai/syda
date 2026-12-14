@@ -1021,18 +1021,9 @@ def run_generation(
         if metric.key == "declared_rules" and _FAILED_CHECKS in metric.detail else metric.label
         for metric in metrics if metric.must_pass and metric.status == "fail"
     ]
-    if must_pass_failures:
-        update_job(job_id, {
-            "status": "failed",
-            "progress": 100,
-            "current_stage": (
-                f"Files withheld: {', '.join(must_pass_failures)} must pass; review the evaluation report"
-            ),
-            "stats": stats.model_dump(by_alias=True),
-            "download_url": None,
-        })
-        return
+    stats.files_kept = True
 
+    # Files are always saved: a failed must-pass evaluation marks the run Failed, it never withholds the data.
     save_dataframes(
         {name: df for name, df in dfs.items() if not df.empty},
         str(job_dir), format="csv",
@@ -1045,6 +1036,8 @@ def run_generation(
         "status": "complete",
         "progress": 100,
         "current_stage": (
+            f"Failed: {', '.join(must_pass_failures)} must pass; files kept, review the evaluation report"
+            if must_pass_failures else
             "Generated; some evaluations failed, review the evaluation report"
             if evaluation_result == "fail" else "Generation and evaluation complete"
         ),

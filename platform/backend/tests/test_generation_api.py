@@ -31,10 +31,8 @@ _TEST_USER = User(
 )
 
 
-@pytest.mark.parametrize("amount,must_pass,expected_status", [
-    (0, True, "failed"), (0, None, "complete"), (25, None, "complete"),
-])
-def test_worker_enforces_causal_gate_and_retains_report(monkeypatch, tmp_path, amount, must_pass, expected_status):
+@pytest.mark.parametrize("amount,must_pass", [(0, True), (0, None), (25, None)])
+def test_worker_reports_failed_checks_and_always_keeps_files(monkeypatch, tmp_path, amount, must_pass):
     scenario = _scenario(record_count=3, paths=[{
         "name": "paid", "steps": ["Parent", "Child"], "weight": 1,
         "overrides": {"Parent": {"status": "paid", "amount": amount}},
@@ -51,36 +49,31 @@ def test_worker_enforces_causal_gate_and_retains_report(monkeypatch, tmp_path, a
         assert response.status_code == 200
         job_id = response.json()["jobId"]
         job = client.get(f"/api/status/{job_id}").json()
-        assert job["status"] == expected_status
+        # Files are always kept; a failed must-pass check only marks the run Failed.
+        assert job["status"] == "complete"
+        assert job["stats"]["filesKept"] is True
+        assert client.get(f"/api/download/{job_id}").status_code == 200
         rules = next(m for m in job["stats"]["evaluationMetrics"] if m["key"] == "declared_rules")
         assert rules["mustPass"] is bool(must_pass)
         report = client.get(f"/api/evaluation/{job_id}/report")
         assert report.status_code == 200
         html_report = client.get(f"/api/evaluation/{job_id}/report?format=html")
         assert html_report.status_code == 200
-        if expected_status == "failed":
+        if must_pass:
             assert job["stats"]["evaluationResult"] == "fail"
-            assert job["downloadUrl"] is None
-            assert not client.get(f"/api/jobs/{job_id}").json()["filesAvailable"]
             assert report.json()["violations"][0]["rule"] == "positive_payment<script>"
             assert "positive_payment&lt;script&gt;" in html_report.text
             assert "positive_payment<script>" not in html_report.text
-            assert client.get(f"/api/download/{job_id}").status_code == 409
-            assert client.get(f"/api/preview/{job_id}").status_code == 409
-            assert not list((tmp_path / "jobs").rglob("*.csv"))
-            with database.SessionLocal() as db:
-                assert db.get(JobRecord, job_id).attempt_count == 1
-            assert "Files withheld: check positive_payment<script> must pass" in job["currentStage"]
+            assert client.get(f"/api/preview/{job_id}").status_code == 200
+            assert "Failed: check positive_payment<script> must pass; files kept" in job["currentStage"]
         elif amount == 0:
             # Nothing blocks by default: the failure is reported and the files are kept.
             assert job["stats"]["evaluationResult"] == "fail"
             assert report.json()["violations"][0]["rule"] == "positive_payment<script>"
             assert "some evaluations failed" in job["currentStage"]
-            assert client.get(f"/api/download/{job_id}").status_code == 200
         else:
             assert report.json()["violations"] == []
             assert job["stats"]["evaluationResult"] == "partial"
-            assert client.get(f"/api/download/{job_id}").status_code == 200
 
 
 def _scenario(record_count: int = 11, paths: list[dict] | None = None) -> dict:
@@ -240,7 +233,7 @@ def test_generation_reports_and_downloads_the_rows_it_created(monkeypatch, tmp_p
         assert "Metric scorecards" in inline_report.text
         assert "Quality status chart" in inline_report.text
         assert "Privacy: copies of real rows" in inline_report.text
-        assert "Must pass: files are withheld if it fails" in inline_report.text
+        assert "Must pass: the run is marked Failed if it fails" in inline_report.text
         assert "Statistical similarity" in inline_report.text
         assert '<html lang="en" data-theme="light">' in inline_report.text
         assert 'class="report-brand"' in inline_report.text
@@ -529,7 +522,7 @@ def test_report_aliases_handle_historical_and_incomplete_jobs(monkeypatch, tmp_p
 
 
 @pytest.mark.parametrize("diagnostic_limit", [1000, 2])
-def test_schema_semantic_failure_is_reported_and_blocks_download(monkeypatch, tmp_path, diagnostic_limit):
+def test_schema_semantic_failure_is_reported_and_marks_the_run_failed(monkeypatch, tmp_path, diagnostic_limit):
     from app.services import schema_evaluation
     monkeypatch.setattr(schema_evaluation, "MAX_SCHEMA_VIOLATIONS", diagnostic_limit)
     scenario = _scenario(record_count=3, paths=[{
@@ -545,7 +538,8 @@ def test_schema_semantic_failure_is_reported_and_blocks_download(monkeypatch, tm
         assert response.status_code == 200
         job_id = response.json()["jobId"]
         job = client.get(f"/api/status/{job_id}").json()
-        assert job["status"] == "failed"
+        assert job["status"] == "complete"
+        assert job["currentStage"].startswith("Failed: Semantic correctness must pass")
         assert job["stats"]["evaluationResult"] == "fail"
         report = client.get(f"/api/evaluation/{job_id}/report")
         assert report.status_code == 200
@@ -561,8 +555,8 @@ def test_schema_semantic_failure_is_reported_and_blocks_download(monkeypatch, tm
         assert "schema.name.unique" in html.text
         if diagnostic_limit < 3:
             assert "1 additional schema violation details omitted" in html.text
-        assert client.get(f"/api/download/{job_id}").status_code == 409
-        assert client.get(f"/api/preview/{job_id}").status_code == 409
+        assert client.get(f"/api/download/{job_id}").status_code == 200
+        assert client.get(f"/api/preview/{job_id}").status_code == 200
 
 
 @pytest.mark.parametrize("constraints", [{"enum": "APPROVED"}, {"enum": 7}, {"unique": "sometimes"}, {"decimals": 1.5}])
@@ -1158,7 +1152,7 @@ def _claims_demo(count: int, amount: int) -> dict:
 @pytest.mark.parametrize(
     "count, amount, expected, missing_paths",
     # The reference sample has only "age", too little to tell a copied patient, so privacy stays
-    # unchecked and a clean run is "partial". Only missing paths (coverage must pass) withhold files.
+    # unchecked and a clean run is "partial". Missing paths (coverage must pass) mark the run Failed.
     [(12, 100, "partial", set()), (12, 0, "fail", set()), (1, 100, "fail", {"denied", "review"})],
 )
 def test_claims_evaluation_reports_integrate_all_metrics(
@@ -1219,12 +1213,10 @@ def test_claims_evaluation_reports_integrate_all_metrics(
         assert metrics["privacy_leakage"]["value"] == "Nothing to compare"
         if expected == "partial":
             assert all(metric["status"] == "pass" for key, metric in metrics.items() if key != "privacy_leakage")
-        if missing_paths:
-            assert status["status"] == "failed"
-            assert client.get(f"/api/download/{job_id}").status_code == 409
-        else:
-            assert status["status"] == "complete"
-            assert client.get(f"/api/download/{job_id}?table=Claim&format=json").status_code == 200
+        # Files are always kept; missing paths (coverage must pass) mark the run Failed.
+        assert status["status"] == "complete"
+        assert status["currentStage"].startswith("Failed: Scenario coverage") == bool(missing_paths)
+        assert client.get(f"/api/download/{job_id}?table=Claim&format=json").status_code == 200
 
 
 def test_validation_accepts_sql_style_rules_and_rejects_unknown_fields(monkeypatch, tmp_path):

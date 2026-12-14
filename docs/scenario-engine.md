@@ -179,16 +179,16 @@ dataset. To inspect existing data without generating or exporting anything, use
 `ScenarioEngine.validate_causal_workflow(definition, tables)` to obtain check
 results and structured violations.
 
-The platform reports every evaluation, but only a failed **must-pass** evaluation
-withholds the files. By default referential integrity and scenario coverage must
+The platform reports every evaluation and always keeps the generated files. A
+failed **must-pass** evaluation marks the run **Failed**; any other failure marks
+it "Needs review". By default referential integrity and scenario coverage must
 pass; the others only report. A scenario's `evaluations` setting changes this per
 evaluation key, e.g. `{"declared_rules": {"mustPass": true}, "privacy_leakage":
-{"enabled": false}}`. Each metric in job stats carries `mustPass`. A run whose
-must-pass evaluation fails is stored as a failed job with its JSON/HTML report at
-`/api/evaluation/{job_id}/report`, and its previews and downloads are blocked; no
-CSV is written. Any other failure leaves a complete run marked "Needs review"
-whose files can be downloaded. The run's Evaluation tab shows the rule, table,
-instance, and reason either way.
+{"enabled": false}}`. Each metric in job stats carries `mustPass`, and
+`filesKept` is true for runs that saved their files (runs from before this change
+withheld them when a must-pass evaluation failed). The JSON/HTML report is at
+`/api/evaluation/{job_id}/report`, and the run's Evaluation tab shows the rule,
+table, instance, and reason.
 
 The platform also verifies scenario path coverage against the deterministic plan.
 `pathCounts` remains the planned allocation; `pathCoverage` in job stats and the

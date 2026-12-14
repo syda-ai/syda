@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  beforeMustPass, checkKey, checkProblem, describeCheck, evaluationScope, evaluationSetting,
+  beforeMustPass, checkKey, failedMustPass, withheldBy, checkProblem, describeCheck, evaluationScope, evaluationSetting,
   formatTransitions, parseTransitions, replaceCheck, suggestCheckName, withEvaluation,
 } from "../app/lib/evaluations.ts";
 
@@ -76,4 +76,15 @@ test("suggested names are readable and unique", () => {
 test("runs from before must-pass treated every failure as withholding", () => {
   assert.equal(beforeMustPass({ evaluationMetrics: [{ key: "a" }] }), true);
   assert.equal(beforeMustPass({ evaluationMetrics: [{ key: "a", mustPass: false }] }), false);
+});
+
+test("runs keep their files now; only older runs show them as withheld", () => {
+  const metrics = [
+    { key: "referential_integrity", status: "fail", mustPass: true },
+    { key: "semantic_correctness", status: "fail", mustPass: false },
+  ];
+  assert.deepEqual(withheldBy({ evaluationMetrics: metrics, filesKept: true }), []);
+  assert.deepEqual(failedMustPass({ evaluationMetrics: metrics }).map((m) => m.key), ["referential_integrity"]);
+  assert.deepEqual(withheldBy({ evaluationMetrics: metrics }).map((m) => m.key), ["referential_integrity"]);
+  assert.deepEqual(withheldBy({ evaluationMetrics: [{ key: "a", status: "fail" }] }).map((m) => m.key), ["a"]);
 });

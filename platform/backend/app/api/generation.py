@@ -398,7 +398,7 @@ def _evaluation_report_html(
 ) -> str:
     scorecards = "".join(
         f'<article class="card"><h3>{html.escape(metric.label)}</h3>'
-        + ('<small>Must pass: files are withheld if it fails</small> ' if metric.must_pass else '')
+        + ('<small>Must pass: the run is marked Failed if it fails</small> ' if metric.must_pass else '')
         + f'<span class="badge {metric.status}">{html.escape(metric.status.replace("_", " ").title())}</span>'
         f'<strong>{html.escape(metric.value)}</strong><p>{html.escape(metric.detail)}</p>'
         f'<small>{metric.violations:,} violations'

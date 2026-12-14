@@ -42,7 +42,9 @@ export function jobStatus(job: Pick<GenerationJob, "status" | "progress" | "stat
     case "validating":
     case "evaluating": return { tone: "neutral", sign: "working", label: `Checking ${progress}%`, steps: ["done", "done", "live"] };
     // "partial" means some checks had nothing to compare (no reference sample, or a check switched off), not that one failed.
-    case "complete": return job.stats?.evaluationResult === "fail"
+    case "complete": return job.stats?.evaluationMetrics?.some((metric) => metric.mustPass && metric.status === "fail")
+      ? { tone: "destructive", sign: "failed", label: "Failed", steps: ["done", "done", "failed"] }
+      : job.stats?.evaluationResult === "fail"
       ? { tone: "warning", sign: "review", label: "Needs review", steps: ["done", "done", "review"] }
       : { tone: "success", sign: "done", label: "Complete", steps: ["done", "done", "done"] };
     case "failed": return progress >= 70

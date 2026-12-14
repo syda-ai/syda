@@ -59,9 +59,11 @@ export interface JobStats {
   pathCounts: Record<string, number>;
   pathCoverage?: { path: string; expectedInstances: number; actualInstances: number; status: "pass" | "fail"; detail: string }[];
   evaluationResult: "pass" | "fail" | "partial";
-  /** A failed metric with mustPass withholds the files; other failures are reported only. */
+  /** A failed metric with mustPass marks the run Failed; other failures mark it Needs review. */
   evaluationMetrics: { key: string; label: string; status: "pass" | "fail" | "not_evaluated"; value: string; detail: string; violations: number; omittedViolations?: number; mustPass?: boolean }[];
   violations?: ViolationRecord[];
+  /** True when the run saved its files. Runs from before it withheld them on a must-pass failure. */
+  filesKept?: boolean;
 }
 
 export interface GenerationJob {

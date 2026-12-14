@@ -146,8 +146,8 @@ def test_schema_diagnostic_cap_keeps_exact_totals_and_reports_omissions():
     assert "20 additional schema violation details omitted" in semantic.detail
 
 
-@pytest.mark.parametrize("code,expected_status", [("I10", "complete"), ("INVALID", "failed")])
-def test_generation_withholds_files_when_reference_code_check_fails(monkeypatch, tmp_path, code, expected_status):
+@pytest.mark.parametrize("code,failed", [("I10", False), ("INVALID", True)])
+def test_must_pass_reference_code_check_marks_the_run_failed_and_keeps_files(monkeypatch, tmp_path, code, failed):
     scenario = ScenarioConfiguration.model_validate({
         "title": "Diagnosis codes", "description": "Reference list quality gate",
         "evaluations": {"semantic_correctness": {"mustPass": True}},
@@ -173,12 +173,13 @@ def test_generation_withholds_files_when_reference_code_check_fails(monkeypatch,
         update_job=lambda job_id, update: updates.append(update),
     )
     final = updates[-1]
-    assert final["status"] == expected_status
-    assert bool(list(tmp_path.glob("*.csv"))) == (expected_status == "complete")
-    if expected_status == "failed":
-        assert final["download_url"] is None
+    assert final["status"] == "complete"
+    assert list(tmp_path.glob("*.csv"))
+    assert final["download_url"]
+    if failed:
         assert final["stats"]["violations"][0]["rule"] == "schema.code.enum"
         assert final["stats"]["evaluationResult"] == "fail"
+        assert final["current_stage"].startswith("Failed: Semantic correctness must pass")
 
 
 def test_model_generation_sets_an_output_token_limit(monkeypatch, tmp_path):

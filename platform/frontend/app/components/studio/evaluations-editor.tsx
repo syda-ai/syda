@@ -180,7 +180,7 @@ export function EvaluationsEditor({ scenario, onChange }: { scenario: ScenarioCo
     <Card>
       <CardHeader>
         <CardTitle>Built-in evaluations</CardTitle>
-        <CardDescription>Every run reports these. A failed evaluation only withholds the files when it must pass; otherwise the run is marked Needs review and you can still download it.</CardDescription>
+        <CardDescription>Every run reports these and keeps its files. A failed evaluation that must pass marks the run Failed; any other failure marks it Needs review.</CardDescription>
       </CardHeader>
       <CardContent>
         <ul className="divide-y">
