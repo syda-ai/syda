@@ -228,3 +228,37 @@ def test_other_tools_refuse_after_a_test_change(monkeypatch):
     ))
     assert response.shortlist is None
     assert "Don't call more tools" in TESTS_CHANGED
+
+
+def _fake_drafter(monkeypatch, output):
+    import syda.llm
+    from pydantic_ai import Agent
+    from pydantic_ai.models.test import TestModel
+
+    class FakeLLMClient:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def create_agent(self, output_type, system_prompt="", retries=3):
+            return Agent(TestModel(custom_output_args=output), output_type=output_type, system_prompt=system_prompt, retries=retries)
+
+    monkeypatch.setattr(syda.llm, "LLMClient", FakeLLMClient)
+
+
+def test_a_rule_in_words_becomes_a_validated_check(monkeypatch):
+    from app.agents.scenario_agent import draft_check
+
+    check = {"name": "paid_after_claim", "kind": "temporal_order", "before": "Claim.claim_date", "after": "Payment.payment_date"}
+    _fake_drafter(monkeypatch, {"status": "check", "meaning": "Payment comes after the claim", "check": check})
+    drafted = asyncio.run(draft_check("payments come after claims", ScenarioConfiguration.model_validate(DOMAIN_TEMPLATES[0]), PROVIDER))
+    assert drafted.status == "check" and drafted.meaning == "Payment comes after the claim"
+    assert drafted.check == {**check, "name": "paid_after_claim"}
+
+
+def test_a_check_on_a_missing_column_is_not_returned(monkeypatch):
+    from app.agents.scenario_agent import draft_check
+
+    _fake_drafter(monkeypatch, {"status": "check", "meaning": "x", "check": {
+        "name": "shoe", "kind": "custom_rule", "table": "Claim", "expression": "shoe_size > 3"}})
+    with pytest.raises(Exception):
+        asyncio.run(draft_check("shoes", ScenarioConfiguration.model_validate(DOMAIN_TEMPLATES[0]), PROVIDER))

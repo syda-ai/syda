@@ -32,7 +32,7 @@ from ..limits import admission_lock, admit_job, check_rows_per_job, limit
 from ..services.generation import (
     _synthesize_relational_tables, _LocalTableGenerator, _scenario_schemas,
     _referential_integrity, _constraint_compliance, _temporal_consistency,
-    _evaluation_metrics, _privacy_leakage_metric, retest_saved_dataset,
+    _evaluation_metrics, _privacy_leakage_metric, retest_saved_dataset, try_checks_on_saved_dataset,
 )
 from ..scenario_definition import (
     scenario_definition as _scenario_definition,
@@ -307,6 +307,36 @@ async def retest_job(
     job.current_stage = stage
     db.commit()
     return _job_payload(job)
+
+
+class TryChecksRequest(BaseModel):
+    checks: list[dict[str, Any]] = Field(default_factory=list, max_length=50)
+
+
+@router.post("/jobs/{job_id}/try-checks")
+async def try_checks_on_run(
+    job_id: str,
+    request: TryChecksRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_authenticated),
+):
+    """How a finished run's saved rows do against checks that aren't saved yet. Nothing changes."""
+    job = db.query(JobRecord).filter(JobRecord.id == job_id, JobRecord.user_id == user.id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    job_dir = output_directory(job, DATA_DIR)
+    if job.status != "complete" or not job_dir.exists() or not any(job_dir.glob("*.csv")):
+        raise HTTPException(status_code=409, detail="Only a finished run with its files can be tried")
+    if ((job.stats or {}).get("recordsGenerated") or 0) > MAX_RETEST_ROWS:
+        raise HTTPException(status_code=413, detail=f"Runs over {MAX_RETEST_ROWS:,} rows can't be tried here")
+    try:
+        scenario = ScenarioConfiguration.model_validate({**job.scenario, "checks": request.checks})
+        schemas = {table: validate_schema(schema) for table, schema in _scenario_schemas(scenario).items()}
+        for check in scenario.checks:
+            check.validate_references(schemas)
+    except Exception as error:
+        raise HTTPException(status_code=422, detail=f"These checks don't fit this run's tables: {error}") from None
+    return await run_in_threadpool(try_checks_on_saved_dataset, job_dir, scenario)
 
 
 @router.post("/jobs/{job_id}/cancel")

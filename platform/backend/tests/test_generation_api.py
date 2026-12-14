@@ -1339,3 +1339,23 @@ def test_document_checks_spot_blanks_and_missing_values(tmp_path):
     assert "Letter document 3: it has unfilled template placeholders." in errors
     assert any(e.startswith("Letter document 3 doesn't show name (Cy Lee)") for e in errors)
     assert evaluate_documents(tmp_path, {}, {"Plain": {"id": "integer"}}) is None
+
+
+def test_try_checks_reports_how_a_run_does_without_saving(monkeypatch, tmp_path):
+    scenario = _scenario(record_count=3, paths=[{
+        "name": "paid", "steps": ["Parent", "Child"], "weight": 1, "overrides": {"Parent": {"amount": 25}},
+    }])
+    scenario["schemas"]["Parent"]["amount"] = "float"
+    with _client(monkeypatch, tmp_path) as client:
+        job_id = client.post("/api/generate", json={"scenario": scenario}).json()["jobId"]
+        before = client.get(f"/api/jobs/{job_id}").json()
+        tried = client.post(f"/api/jobs/{job_id}/try-checks", json={"checks": [
+            {"name": "big", "kind": "custom_rule", "table": "Parent", "expression": "amount > 100"},
+            {"name": "small", "kind": "custom_rule", "table": "Parent", "expression": "amount < 100"},
+        ]})
+        assert tried.status_code == 200, tried.text
+        assert [(c["name"], c["tested"], c["failing"]) for c in tried.json()["checks"]] == [("big", 3, 3), ("small", 3, 0)]
+        assert len(tried.json()["checks"][0]["examples"]) == 3
+        assert client.get(f"/api/jobs/{job_id}").json() == before
+        assert client.post(f"/api/jobs/{job_id}/try-checks", json={"checks": [
+            {"name": "bad", "kind": "custom_rule", "table": "Parent", "expression": "shoe > 1"}]}).status_code == 422

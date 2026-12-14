@@ -986,14 +986,8 @@ def evaluation_stage(metrics: List[EvaluationMetric], evaluation_result: str, do
     return done
 
 
-def retest_saved_dataset(
-    job_dir: Path,
-    scenario: ScenarioConfiguration,
-    previous_stats: Dict[str, Any],
-    reference_data: Optional[Dict[str, list[Dict[str, Any]]]] = None,
-) -> tuple[JobStats, str]:
-    """Run a scenario's current evaluations on a finished run's saved files, without generating anything."""
-    schemas = _scenario_schemas(scenario)
+def _saved_frames(job_dir: Path, schemas: Dict[str, Any]) -> Dict[str, pd.DataFrame]:
+    """A finished run's saved tables, as the evaluations read them."""
     # Files are saved under the table's name, lower-cased.
     saved = {path.stem.lower(): path for path in job_dir.glob("*.csv")}
     dfs: Dict[str, pd.DataFrame] = {}
@@ -1003,6 +997,40 @@ def retest_saved_dataset(
             dfs[table] = frame.where(pd.notna(frame), None)
         else:
             dfs[table] = pd.DataFrame(columns=list(schema_fields(schema)) if isinstance(schema, dict) else [])
+    return dfs
+
+
+def try_checks_on_saved_dataset(job_dir: Path, scenario: ScenarioConfiguration) -> Dict[str, Any]:
+    """For each of the scenario's checks: rows tested, rows that break it, and a few examples."""
+    schemas = _scenario_schemas(scenario)
+    dfs = _saved_frames(job_dir, schemas)
+    definition = _scenario_definition(scenario, schemas)
+    names = {check.name: check for check in scenario.checks}
+    results = []
+    for item in ScenarioEngine.evaluate_checks(definition, dfs):
+        check = names.get(item["name"])
+        if check is None:
+            continue
+        tested = len(dfs.get(check.table or "", pd.DataFrame())) if check.table else max(
+            (len(dfs.get(table, pd.DataFrame())) for table in check.tables()), default=0,
+        )
+        failing = len({str(detail.get("row")) for detail in item.get("details", [])})
+        results.append({
+            "name": check.name, "tested": tested, "failing": failing,
+            "examples": [detail.get("error") for detail in item.get("details", [])[:3]],
+        })
+    return {"checks": results}
+
+
+def retest_saved_dataset(
+    job_dir: Path,
+    scenario: ScenarioConfiguration,
+    previous_stats: Dict[str, Any],
+    reference_data: Optional[Dict[str, list[Dict[str, Any]]]] = None,
+) -> tuple[JobStats, str]:
+    """Run a scenario's current evaluations on a finished run's saved files, without generating anything."""
+    schemas = _scenario_schemas(scenario)
+    dfs = _saved_frames(job_dir, schemas)
     metrics, evaluation_result, total_violations, violation_records, path_coverage = _evaluation_metrics(
         dfs, schemas, scenario, reference_data=reference_data, return_details=True, return_path_coverage=True,
         documents_dir=job_dir,

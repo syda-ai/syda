@@ -18,7 +18,7 @@ from ..job_queue import DATA_DIR, output_directory
 from ..models.entities import ChatConversation, JobRecord
 from ..models.scenario import ChatRequest, ChatResponse, ScenarioConfiguration
 from ..models.user import User
-from ..agents.scenario_agent import compile_scenario_agent
+from ..agents.scenario_agent import compile_scenario_agent, draft_check
 from ..provider_settings import resolve_provider
 from .settings import vetted_provider_endpoint
 
@@ -387,3 +387,33 @@ async def complete_chat(
         return response
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+class DraftCheckRequest(BaseModel):
+    scenario: ScenarioConfiguration
+    text: str = Field(min_length=3, max_length=500)
+
+
+@router.post("/evaluations/draft-check", dependencies=[Depends(chat_rate_limit)])
+async def draft_check_from_words(
+    req: DraftCheckRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_authenticated),
+):
+    """Turn a rule written in words into a check (one model call). Nothing is saved."""
+    provider = resolve_provider(db, user.id)
+    if not provider.get("agent_model"):
+        raise HTTPException(
+            status_code=409,
+            detail="Describing a check in words needs an AI model. Connect one in Connections, or build the check step by step.",
+        )
+    await vetted_provider_endpoint(provider, db)
+    try:
+        drafted = await draft_check(req.text, req.scenario, provider)
+    except Exception as error:
+        logger.warning("Could not draft a check (%s)", type(error).__name__)
+        raise HTTPException(
+            status_code=502,
+            detail="The AI model couldn't turn that into a check. Try rewording it, or build it step by step.",
+        ) from None
+    return drafted.model_dump()

@@ -1551,3 +1551,57 @@ async def compile_scenario_agent(
             )
 
     return _heuristic_compile_scenario(prompt, current_scenario, conversation_context)
+
+
+class DraftedCheck(BaseModel):
+    """A rule in words turned into one check, or the reason it can't be one yet."""
+
+    status: Literal["check", "document_review", "unclear"]
+    meaning: str = Field(default="", description="The rule as one plain sentence, naming the tables and columns it tests.")
+    check: Optional[Dict[str, Any]] = Field(default=None, description="status=check: one ScenarioCheck object.")
+    review_table: Optional[str] = Field(default=None, description="status=document_review: the document table to read.")
+    suggestions: List[str] = Field(default_factory=list, description="status=unclear: two or three specific rules in plain words.")
+
+
+DRAFT_CHECK_PROMPT = """You turn one rule a user wrote in plain words into one machine-checkable check for their synthetic data scenario.
+- status=check: give the check and its meaning, one plain sentence naming the tables and columns it tests, e.g. "Member date of birth is before Enrollment coverage start".
+- status=document_review: only for what can't be checked from columns, about what a document's text says (e.g. "each note mentions the diagnosis"); give review_table, one of the scenario's document tables, and the meaning.
+- status=unclear: the rule is vague ("realistic", "sensible") or names nothing in the scenario; give two or three specific rules in plain words that use the scenario's own tables and columns.
+Use only tables and columns that exist.
+Checks: """ + SYSTEM_PROMPT.split("10. checks:", 1)[1].split("Response formatting", 1)[0]
+
+
+async def draft_check(text: str, scenario: ScenarioConfiguration, provider_selection: dict[str, Any]) -> DraftedCheck:
+    """One model call that turns a rule in words into a validated check (or document review, or suggestions)."""
+    from pydantic_ai import ModelRetry
+    from syda.llm import LLMClient
+
+    agent = LLMClient(provider_model_config(provider_selection, max_tokens=2048)).create_agent(
+        DraftedCheck, system_prompt=DRAFT_CHECK_PROMPT, retries=2,
+    )
+    schemas = scenario.schemas or {}
+    documents = [name for name, schema in schemas.items() if isinstance(schema, dict) and schema.get("__template__")]
+
+    @cast(Any, agent).output_validator
+    def validate(reply: DraftedCheck) -> DraftedCheck:
+        if reply.status == "check":
+            try:
+                check = ScenarioCheck.model_validate(reply.check or {})
+                check.validate_references({table: validate_schema(schema) for table, schema in schemas.items()})
+            except Exception as error:
+                raise ModelRetry(f"That check is not valid for this scenario: {error}. Fix it.") from None
+            reply.check = check.model_dump(exclude_none=True, exclude_defaults=True) | {"name": check.name, "kind": check.kind}
+        elif reply.status == "document_review" and reply.review_table not in documents:
+            raise ModelRetry(f"review_table must be one of the document tables: {', '.join(documents) or 'none'}.")
+        return reply
+
+    tables = {
+        table: [field for field in schema if not field.startswith("__")]
+        for table, schema in schemas.items() if isinstance(schema, dict)
+    }
+    existing = [check.name for check in scenario.checks]
+    result = await agent.run(
+        f"Rule: {text}\n\nTables and columns: {json.dumps(tables)}\nDocument tables: {documents}\n"
+        f"Existing check names (use a new one): {existing}"
+    )
+    return result.output
