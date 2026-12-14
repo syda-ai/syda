@@ -75,6 +75,8 @@ export type EvaluationChanges = {
   draftId: string;
   changes: EvaluationChange[];
   before: { checks?: unknown[]; evaluations?: Record<string, unknown> };
+  /** Checks that now can't all pass, in plain words. */
+  conflicts?: string[];
   undone?: boolean;
 };
 

@@ -190,3 +190,113 @@ def summary(scenario: dict[str, Any]) -> dict[str, Any]:
             for c in scenario.get("checks") or []
         ],
     }
+
+
+def _label(scenario: dict[str, Any], check: dict[str, Any]) -> str:
+    return f"\"{check_meaning(scenario, check)}\""
+
+
+def _field_enum(scenario: dict[str, Any], table: str, field: str) -> Optional[list[Any]]:
+    definition = ((scenario.get("schemas") or {}).get(table) or {}).get(field)
+    if isinstance(definition, dict):
+        enum = definition.get("enum", (definition.get("constraints") or {}).get("enum"))
+        return list(enum) if isinstance(enum, list) else None
+    return None
+
+
+def _same(a: Any, b: Any) -> bool:
+    return str(a).strip().lower() == str(b).strip().lower()
+
+
+def find_conflicts(scenario: dict[str, Any]) -> list[dict[str, Any]]:
+    """Checks that can't all pass: with each other, with a column's allowed values, or with the scenario's paths.
+
+    Each conflict names the checks involved and says why, in plain words. Only clear contradictions
+    are reported; rules written as expressions are not compared.
+    """
+    checks = [c for c in scenario.get("checks") or [] if isinstance(c, dict)]
+    paths = [p for p in scenario.get("paths") or [] if isinstance(p, dict)]
+    conflicts: list[dict[str, Any]] = []
+
+    allowed = [c for c in checks if c.get("kind") == "allowed_values" and c.get("table") and c.get("field")]
+    for index, first in enumerate(allowed):
+        for second in allowed[index + 1:]:
+            if (first["table"], first["field"]) != (second["table"], second["field"]):
+                continue
+            if not any(_same(a, b) for a in first.get("values") or [] for b in second.get("values") or []):
+                conflicts.append({
+                    "checks": [first["name"], second["name"]],
+                    "message": f"{_label(scenario, first)} and {_label(scenario, second)} allow no value in common for "
+                               f"{first['table']}.{first['field']}, so one of them always fails.",
+                })
+    for check in allowed:
+        table, field, values = check["table"], check["field"], check.get("values") or []
+        enum = _field_enum(scenario, table, field)
+        if enum and not any(_same(a, b) for a in values for b in enum):
+            conflicts.append({
+                "checks": [check["name"]],
+                "message": f"{_label(scenario, check)} allows none of the values {table}.{field} is set up to hold "
+                           f"({', '.join(map(str, enum))}).",
+            })
+        for path in paths:
+            value = ((path.get("overrides") or {}).get(table) or {}).get(field)
+            if value is not None and not any(_same(value, v) for v in values):
+                conflicts.append({
+                    "checks": [check["name"]],
+                    "message": f"{_label(scenario, check)} doesn't allow {value!s}, but the {path.get('name')} path sets "
+                               f"{table}.{field} to {value!s}.",
+                })
+
+    for check in checks:
+        if check.get("kind") != "absence_by_value" or "." not in str(check.get("source") or ""):
+            continue
+        table, field = str(check["source"]).split(".", 1)
+        for path in paths:
+            value = ((path.get("overrides") or {}).get(table) or {}).get(field)
+            if value is not None and _same(value, check.get("value")) and check.get("absent_table") in (path.get("steps") or []):
+                conflicts.append({
+                    "checks": [check["name"]],
+                    "message": f"{_label(scenario, check)} conflicts with the {path.get('name')} path, which sets "
+                               f"{table}.{field} to {value!s} and still creates {check['absent_table']} rows.",
+                })
+
+    # Date orders that loop back: A before B and B before A.
+    edges: dict[str, set[str]] = {}
+    owner: dict[tuple[str, str], str] = {}
+    for check in checks:
+        if check.get("kind") != "temporal_order":
+            continue
+        order = check.get("chain") or [check.get("before"), check.get("after")]
+        for earlier, later in zip(order, order[1:]):
+            if earlier and later:
+                edges.setdefault(earlier, set()).add(later)
+                owner[(earlier, later)] = check["name"]
+    reported: set[frozenset[str]] = set()
+    for (earlier, later), name in owner.items():
+        # Is there a way back from later to earlier?
+        stack, seen, back = [later], set(), None
+        while stack:
+            node = stack.pop()
+            if node == earlier:
+                back = True
+                break
+            if node in seen:
+                continue
+            seen.add(node)
+            stack.extend(edges.get(node, ()))
+        if back:
+            involved = frozenset(n for (a, b), n in owner.items() if a in seen | {earlier} and b in seen | {earlier})
+            if involved in reported:
+                continue
+            reported.add(involved)
+            conflicts.append({
+                "checks": sorted(involved),
+                "message": f"These date checks go in a circle ({earlier} must be before {later}, and {later} must also "
+                           f"come before {earlier}), so they can't all pass.",
+            })
+    return conflicts
+
+
+def conflicts_with(scenario: dict[str, Any], names: set[str]) -> list[dict[str, Any]]:
+    """The conflicts that involve any of the named checks."""
+    return [conflict for conflict in find_conflicts(scenario) if names & set(conflict["checks"])]

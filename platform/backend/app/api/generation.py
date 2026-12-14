@@ -26,6 +26,7 @@ from .settings import vetted_provider_endpoint
 from ..database import get_db
 from ..models.entities import ChatConversation, JobRecord, ScenarioRecord
 from ..provider_settings import resolve_provider
+from ..evaluation_changes import find_conflicts
 from ..job_queue import DATA_DIR, publish_job, output_directory, cancel_job
 from ..limits import admission_lock, admit_job, check_rows_per_job, limit
 from ..services.generation import (
@@ -704,4 +705,6 @@ async def validate_scenario(req: GenerateRequest):
         "evaluated_tables_count": evaluated_tables,
         "warnings": warnings,
         "schema_errors": schema_errors,
+        # Checks that can't all pass; a warning, not an error.
+        "conflicts": find_conflicts(scenario.model_dump(by_alias=True)),
     }

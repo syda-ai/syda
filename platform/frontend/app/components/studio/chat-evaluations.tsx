@@ -107,6 +107,14 @@ export function EvaluationChangeList({ changes, canUndo, onUndo }: {
           </li>
         ))}
       </ul>
+      {!changes.undone && !!changes.conflicts?.length && (
+        <div className="rounded-lg border border-warning/40 bg-warning/5 p-2" role="status">
+          <p className="font-medium text-warning">Can't all pass</p>
+          <ul className="mt-1 flex list-disc flex-col gap-1 pl-4">
+            {changes.conflicts.map((message) => <li key={message}>{message}</li>)}
+          </ul>
+        </div>
+      )}
       {!changes.undone && canUndo && (
         <div>
           <Button disabled={busy} onClick={() => void undo()} size="sm" type="button" variant="outline">

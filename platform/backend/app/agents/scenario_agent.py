@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, Json, field_validator
 
 from syda.schemas import validate_schema
-from ..evaluation_changes import CheckToAdd, SettingChange, apply_changes as apply_evaluation_changes, summary as evaluation_summary
+from ..evaluation_changes import CheckToAdd, SettingChange, apply_changes as apply_evaluation_changes, conflicts_with, summary as evaluation_summary
 from ..models.scenario import RowRange, ScenarioConfiguration, ScenarioPathConfiguration, ScenarioCheck, SecondaryMetric, ChatResponse, ChatDraft, ScenarioIdea
 from ..chat_drafts import new_draft_id
 from ..document_templates import DOCUMENT_TYPES, ancestry, build_document_table, default_table_name, foreign_keys, primary_key
@@ -41,6 +41,7 @@ Evaluations (what Syda tests on every generated dataset):
 - When the user asks to add, change or remove a check, or to turn an evaluation off or on or make it must pass, call change_evaluations, not update_scenario_draft. Give every check a meaning in the user's own plain words. To change a check, pass a check with the same name.
 - If the rule asked for is vague ("realistic", "sensible", "good quality"), change nothing: offer two or three specific checks in plain words, using the scenario's own tables and columns, and ask which to add.
 - When asked what is tested, answer from the scenario's evaluations in plain words: what must pass, what only reports and what is off.
+- If change_evaluations returns conflicts, the change was still made: say plainly which checks can't both pass and why, and ask whether to replace the older check or keep both.
 - After a change, confirm it in one or two plain sentences naming what changed. Never show check fields, keys or expressions to the user.
 - For a new scenario, end the reply with one sentence saying in plain words what its checks will test.
 
@@ -1364,8 +1365,12 @@ async def compile_scenario_agent(
                     "before": {"checks": base_data.get("checks") or [], "evaluations": base_data.get("evaluations") or {}},
                 })
                 entry["changes"].extend(changes)
-                return {"valid": True, "scenario_id": scenario_id, "changed": changes,
-                        "now_tests": evaluation_summary(validated.model_dump(by_alias=True))}
+                validated_data = validated.model_dump(by_alias=True)
+                touched = {str(item.check.get("name")) for item in add_checks or []}
+                conflicts = [conflict["message"] for conflict in conflicts_with(validated_data, touched)]
+                entry["conflicts"] = conflicts
+                return {"valid": True, "scenario_id": scenario_id, "changed": changes, "conflicts": conflicts,
+                        "now_tests": evaluation_summary(validated_data)}
 
             @cast(Any, agent).output_validator
             def require_created_draft(reply: ScenarioAgentReply) -> ScenarioAgentReply:

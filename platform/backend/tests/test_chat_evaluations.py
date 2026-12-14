@@ -150,3 +150,41 @@ def test_chat_streams_the_changes_after_the_card_and_undo_restores_the_draft(mon
         with pytest.raises(HTTPException) as missing:
             conversations.replace_draft(conversation_id, "zz", before, db=db, user=user)
         assert missing.value.status_code == 404
+
+
+def test_conflicts_between_checks_and_with_paths():
+    from app.evaluation_changes import find_conflicts
+
+    scenario = claims()
+    only = lambda values: {"name": f"status_{values[0]}", "kind": "allowed_values", "table": "Claim", "field": "status", "values": values}
+    scenario["checks"] = [only(["approved"]), only(["denied"])]
+    messages = [conflict["message"] for conflict in find_conflicts(scenario)]
+    assert any("allow no value in common for Claim.status" in m for m in messages)
+    # The claims starter has a denied path, which the approved-only check forbids.
+    assert any("doesn't allow denied, but the" in m for m in messages)
+
+    looped = claims()
+    looped["checks"] = [
+        {"name": "a", "kind": "temporal_order", "before": "Claim.claim_date", "after": "Payment.payment_date"},
+        {"name": "b", "kind": "temporal_order", "before": "Payment.payment_date", "after": "Claim.claim_date"},
+    ]
+    circles = [c for c in find_conflicts(looped) if "go in a circle" in c["message"]]
+    assert len(circles) == 1 and circles[0]["checks"] == ["a", "b"]
+
+    assert [c for c in find_conflicts(claims()) if "circle" in c["message"] or "in common" in c["message"]] == []
+
+
+def test_agent_reports_a_conflict_but_still_adds_the_check(monkeypatch):
+    model = _ScenarioToolTestModel(
+        tool_name="change_evaluations",
+        tool_args={"add_checks": [{"check": {"name": "only_paid", "kind": "allowed_values", "table": "Claim",
+                                             "field": "status", "values": ["paid"]}, "meaning": "Claims are only paid"}]},
+        final_message="Added, but it conflicts with the existing status check.",
+    )
+    _fake_llm(monkeypatch, model)
+    response = asyncio.run(compile_scenario_agent(
+        prompt="add a check that claims are only paid", provider_selection=PROVIDER,
+        drafts={"a1": ScenarioConfiguration.model_validate(DOMAIN_TEMPLATES[0])},
+    ))
+    assert response.scenarios[0].scenario.checks[-1].name == "only_paid"
+    assert any("Claims are only paid" in message for message in response.evaluation_changes["a1"]["conflicts"])

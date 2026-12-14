@@ -170,6 +170,8 @@ export function EvaluationsEditor({ scenario, onChange }: { scenario: ScenarioCo
   const checks = (scenario.checks ?? []) as ScenarioCheck[];
   const rulesOn = evaluationSetting(scenario, "declared_rules").enabled;
 
+  const conflicts = useConflicts(scenario);
+
   const startAdding = () => setEditing({ index: null, check: { name: "", kind: "allowed_values" } });
   const saveCheck = (check: ScenarioCheck) => {
     onChange(replaceCheck(scenario, editing?.index ?? null, check));
@@ -220,6 +222,15 @@ export function EvaluationsEditor({ scenario, onChange }: { scenario: ScenarioCo
         <CardDescription>Rules Syda checks against every generated row, under Declared rule checks.{rulesOn ? "" : " Declared rule checks is off, so these won't run."}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
+        {conflicts.length > 0 && (
+          <div className="rounded-xl border border-warning/40 bg-warning/5 p-3 text-sm" role="status">
+            <p className="font-medium text-warning">{conflicts.length === 1 ? "These checks can't all pass" : `${conflicts.length} conflicts: these checks can't all pass`}</p>
+            <ul className="mt-1 flex list-disc flex-col gap-1 pl-4 text-xs">
+              {conflicts.map((conflict) => <li key={conflict.message}>{conflict.message}</li>)}
+            </ul>
+            <p className="mt-1 text-xs text-muted-foreground">Change or delete one of them, or keep both if that's what you want to test.</p>
+          </div>
+        )}
         {!checks.length && !editing && <p className="text-sm text-muted-foreground">No checks yet. Add one, or ask in the chat, e.g. “add a check that discharge date is after admission”.</p>}
         <ul className="flex flex-col gap-2">
           {checks.map((check, index) => editing?.index === index
@@ -246,4 +257,29 @@ export function EvaluationsEditor({ scenario, onChange }: { scenario: ScenarioCo
       </CardContent>
     </Card>
   </div>;
+}
+
+type Conflict = { checks: string[]; message: string };
+
+/** Checks that can't all pass, from the server's validation; refreshed shortly after each change. */
+function useConflicts(scenario: ScenarioConfiguration): Conflict[] {
+  const [conflicts, setConflicts] = useState<Conflict[]>([]);
+  const key = JSON.stringify([scenario.checks, scenario.paths, scenario.schemas, scenario.evaluations]);
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      fetch("/api/validate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scenario }),
+        signal: controller.signal,
+      })
+        .then((response) => response.ok ? response.json() : undefined)
+        .then((body: { conflicts?: Conflict[] } | undefined) => setConflicts(body?.conflicts ?? []))
+        .catch(() => undefined);
+    }, 500);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  return conflicts;
 }
