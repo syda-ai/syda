@@ -19,6 +19,7 @@ from ..provider_settings import model_max_tokens, provider_model_config
 from ..document_templates import schema_fields
 from ..scenario_definition import document_links, scenario_definition as _scenario_definition
 from ..evaluation.statistical_similarity import evaluate_statistical_similarity
+from ..evaluation_changes import EVALUATION_KEYS, MUST_PASS_BY_DEFAULT
 from ..models.scenario import (
     ScenarioConfiguration,
     EvaluationMetric,
@@ -31,11 +32,6 @@ from .schema_evaluation import evaluate_schema_constraints, normalize_schema_con
 logger = logging.getLogger(__name__)
 
 # Every evaluation reports; only a failed must-pass evaluation withholds the files.
-EVALUATION_KEYS = (
-    "statistical_similarity", "semantic_correctness", "causal_consistency", "scenario_coverage",
-    "privacy_leakage", "referential_integrity", "declared_rules",
-)
-MUST_PASS_BY_DEFAULT = frozenset({"referential_integrity", "scenario_coverage"})
 _FAILED_CHECKS = " Must pass and failed: "
 # A copy needs this many shared descriptive columns, and the sample's rows must be this distinct on them.
 _PRIVACY_MIN_COLUMNS = 3

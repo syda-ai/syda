@@ -4,7 +4,9 @@ import { DatabaseMenu } from "~/components/studio/database-menu";
 import { RunQualitySummary } from "~/components/studio/run-quality-summary";
 import { createChatFetch } from "~/lib/chat-fetch";
 import { saveScenario } from "~/lib/save-scenario";
-import { applySavedDrafts, draftIdOf, MAIN_DRAFT, newestCards, shortlistRequest } from "~/lib/chat-drafts";
+import { applySavedDrafts, draftIdOf, MAIN_DRAFT, newestCards, shortlistRequest, withUndoneChanges, type EvaluationChanges } from "~/lib/chat-drafts";
+import { EvaluationChangeList, ScenarioTests } from "~/components/studio/chat-evaluations";
+import { undoEvaluationChanges } from "~/lib/evaluations";
 import {
   Fragment,
   lazy,
@@ -118,7 +120,7 @@ function AgentAvatar({ working = false, paused = false }: { working?: boolean; p
   );
 }
 
-type SydaMessage = UIMessage<{ scenarioId?: string; scenarioIds?: Record<string, string> }, { scenario: ScenarioConfiguration; status: { message: string }; shortlist: { ideas: ScenarioIdea[] } }>;
+type SydaMessage = UIMessage<{ scenarioId?: string; scenarioIds?: Record<string, string> }, { scenario: ScenarioConfiguration; status: { message: string }; shortlist: { ideas: ScenarioIdea[] }; "evaluation-changes": EvaluationChanges }>;
 
 type ChatRun = ChatRunReference;
 
@@ -399,9 +401,12 @@ function ScenarioCard({
   messageId,
   sourceName,
   superseded = false,
+  onAddCheck,
 }: {
   scenario: ScenarioConfiguration;
   onEdit: (scenario: ScenarioConfiguration, messageId: string) => Promise<void>;
+  /** Starts a chat message asking for a new check. */
+  onAddCheck?: () => void;
   onGenerate: (scenario: ScenarioConfiguration) => Promise<void>;
   messageId: string;
   sourceName: string;
@@ -516,6 +521,11 @@ function ScenarioCard({
             </ul>
 
           </section>}
+          <ScenarioTests
+            onAddCheck={superseded ? undefined : onAddCheck}
+            onOpenEditor={superseded ? undefined : () => void openEditor()}
+            scenario={scenario}
+          />
         </CardContent>
         {superseded ? (
           <CardFooter>
@@ -1041,6 +1051,21 @@ export default function Home() {
     return id;
   };
 
+  /** Put back the checks and evaluation settings a reply changed, on the server and on the card. */
+  const undoTestChanges = async (messageId: string, draftId: string, scenario: ScenarioConfiguration, before: EvaluationChanges["before"]) => {
+    const restored = undoEvaluationChanges(scenario, before as Parameters<typeof undoEvaluationChanges>[1]);
+    const id = conversationIdRef.current;
+    if (id) {
+      const response = await fetch(`/api/conversations/${encodeURIComponent(id)}/drafts/${encodeURIComponent(draftId)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(restored),
+      });
+      if (!response.ok) throw new Error(`Could not undo the changes (${response.status}).`);
+    }
+    setMessages((current) => withUndoneChanges(current, messageId, draftId, restored));
+  };
+
   const openEditor = async (scenario: ScenarioConfiguration, messageId: string, draftId: string = MAIN_DRAFT) => {
     // ponytail: the editor hands scenarioId back on return; leaving it with browser Back loses that link for a first save.
     const id = await saveMessageScenario(scenario, messageId, draftId);
@@ -1166,7 +1191,16 @@ export default function Home() {
                                           onGenerate={(nextScenario) => startGeneration(nextScenario, message.id, card.draftId)}
                                           scenario={card.scenario}
                                           superseded={newestCardMessage[card.draftId] !== message.id}
+                                          onAddCheck={() => setPrompt("Add a check that ")}
                                         />
+                                        {message.parts.map((part) => part.type === "data-evaluation-changes" && part.data?.draftId === card.draftId ? (
+                                          <EvaluationChangeList
+                                            canUndo={newestCardMessage[card.draftId] === message.id}
+                                            changes={part.data}
+                                            key={part.id ?? card.draftId}
+                                            onUndo={() => undoTestChanges(message.id, card.draftId, card.scenario, part.data.before)}
+                                          />
+                                        ) : null)}
                                         {runsFor(card.draftId).map((run) => <GenerationRunCard key={run.jobId} run={run} />)}
                                       </Fragment>
                                     ))}

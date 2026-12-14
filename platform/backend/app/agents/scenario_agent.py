@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, Json, field_validator
 
 from syda.schemas import validate_schema
+from ..evaluation_changes import CheckToAdd, SettingChange, apply_changes as apply_evaluation_changes, summary as evaluation_summary
 from ..models.scenario import RowRange, ScenarioConfiguration, ScenarioPathConfiguration, ScenarioCheck, SecondaryMetric, ChatResponse, ChatDraft, ScenarioIdea
 from ..chat_drafts import new_draft_id
 from ..document_templates import DOCUMENT_TYPES, ancestry, build_document_table, default_table_name, foreign_keys, primary_key
@@ -33,6 +34,15 @@ Conversation behavior:
 - Never infer a specific value from vague language such as “smaller” or “faster.” Ask a concise question when the requested change is ambiguous. Only confirm a change after the draft tool succeeds, and use its returned title, table count, and instance count.
 - Chat can design and validate a dataset scenario; it must not start dataset generation. Generation requires the user's explicit action in the interface.
 - When the query_dataset tool is available, answer questions about the generated data (counts, rates, averages, quality checks such as orphaned foreign keys) by querying it with one read-only SQLite SELECT per call. Call it without sql first if you need table or column names. Report only numbers the tool returns; never estimate them. Querying never changes the scenario draft.
+
+Evaluations (what Syda tests on every generated dataset):
+- Each scenario is tested after every run by seven built-in evaluations and by its own checks. Built-in keys and the names users see: referential_integrity = Links between tables, scenario_coverage = Scenario mix, semantic_correctness = Column settings, causal_consistency = Dates and statuses in order, declared_rules = Your checks, statistical_similarity = Looks like your sample, privacy_leakage = No copied real rows. "Privacy" means privacy_leakage.
+- Each one is off, report (a failure is reported and the run is marked Needs review) or must_pass (a failure marks the run Failed). The files are always kept. By default Links between tables and Scenario mix are must_pass and the rest report. A single check can be report or must_pass; to stop a check, remove it.
+- When the user asks to add, change or remove a check, or to turn an evaluation off or on or make it must pass, call change_evaluations, not update_scenario_draft. Give every check a meaning in the user's own plain words. To change a check, pass a check with the same name.
+- If the rule asked for is vague ("realistic", "sensible", "good quality"), change nothing: offer two or three specific checks in plain words, using the scenario's own tables and columns, and ask which to add.
+- When asked what is tested, answer from the scenario's evaluations in plain words: what must pass, what only reports and what is off.
+- After a change, confirm it in one or two plain sentences naming what changed. Never show check fields, keys or expressions to the user.
+- For a new scenario, end the reply with one sentence saying in plain words what its checks will test.
 
 Natural business language translation:
 - Users are business users and domain experts who express requirements in natural, non-technical language (e.g. "Create a loan approval scenario with 50 instances where 20% of loans are rejected and rejected loans don't get disbursed" or "I want an e-commerce order scenario where cancelled orders are never shipped").
@@ -1125,6 +1135,11 @@ async def compile_scenario_agent(
                     context_str += f"\n--- scenario_id: {draft_key} · {draft.title}\n{draft.model_dump_json()}\n"
             elif current_scenario:
                 context_str += f"\nExisting Scenario Configuration (scenario_id: {active_id}):\n{current_scenario.model_dump_json(indent=2)}\n"
+            for draft_key, draft in drafts.items():
+                context_str += (
+                    f"\nWhat scenario_id {draft_key} tests now: "
+                    f"{json.dumps(evaluation_summary(draft.model_dump(by_alias=True)), ensure_ascii=False)}\n"
+                )
             if drafts:
                 starter = _starter_scenario_for_context(conversation_context)
                 context_str += (
@@ -1154,12 +1169,15 @@ async def compile_scenario_agent(
                 staged_drafts[draft_key] = scenario
                 staged_candidate["scenario"] = scenario
 
+            evaluation_changes: dict[str, dict[str, Any]] = {}
+
             def respond(message: str, scenario: Optional[ScenarioConfiguration] = None) -> ChatResponse:
                 return ChatResponse(
                     message=message,
                     scenario=scenario,
                     scenarios=[ChatDraft(draft_id=key, scenario=value) for key, value in staged_drafts.items()],
                     shortlist=shortlist["ideas"],
+                    evaluation_changes={key: value for key, value in evaluation_changes.items() if key in staged_drafts},
                 )
 
             @agent.tool_plain
@@ -1305,6 +1323,49 @@ async def compile_scenario_agent(
                     "table_count": len(validated.schemas or {}),
                     "record_count": validated.record_count,
                 }
+
+            @agent.tool_plain
+            def change_evaluations(
+                scenario_id: Optional[str] = None,
+                add_checks: Optional[List[CheckToAdd]] = None,
+                remove_checks: Optional[List[str]] = None,
+                settings: Optional[List[SettingChange]] = None,
+            ) -> dict[str, Any]:
+                """Add, replace (same name) or remove one scenario's checks, and set built-in evaluations or checks to off, report or must_pass. Changes only what is passed."""
+                status("Updating the evaluations…")
+                known = {**drafts, **staged_drafts}
+                if not known:
+                    return {"valid": False, "errors": ["There is no scenario yet. Create one first."]}
+                if scenario_id is None:
+                    if len(known) > 1:
+                        listed = "; ".join(f"{key} ({value.title})" for key, value in known.items())
+                        return {"valid": False, "errors": [f"This chat has several scenarios. Pass scenario_id, one of: {listed}."]}
+                    scenario_id = next(iter(known))
+                base = known.get(scenario_id)
+                if base is None:
+                    return {"valid": False, "errors": [f"Unknown scenario_id {scenario_id!r}. Use one of: {', '.join(known)}."]}
+                base_data = base.model_dump(by_alias=True)
+                updated, changes, errors = apply_evaluation_changes(base_data, add_checks, remove_checks, settings)
+                if errors:
+                    return {"valid": False, "errors": errors}
+                if not changes:
+                    return {"valid": True, "changed": [], "note": "Nothing changed: it was already set that way."}
+                try:
+                    candidate = ScenarioConfiguration.model_validate(updated)
+                except Exception as error:
+                    return {"valid": False, "errors": [str(error)]}
+                validated, errors = _validate_scenario_candidate(candidate)
+                if validated is None:
+                    status("Fixing validation issues…")
+                    return {"valid": False, "errors": errors}
+                stage(scenario_id, validated)
+                entry = evaluation_changes.setdefault(scenario_id, {
+                    "changes": [],
+                    "before": {"checks": base_data.get("checks") or [], "evaluations": base_data.get("evaluations") or {}},
+                })
+                entry["changes"].extend(changes)
+                return {"valid": True, "scenario_id": scenario_id, "changed": changes,
+                        "now_tests": evaluation_summary(validated.model_dump(by_alias=True))}
 
             @cast(Any, agent).output_validator
             def require_created_draft(reply: ScenarioAgentReply) -> ScenarioAgentReply:

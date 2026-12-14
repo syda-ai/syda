@@ -46,7 +46,7 @@ ROUTES = {
     ("GET", "/api/scenarios/{scenario_id}"), ("PUT", "/api/scenarios/{scenario_id}"), ("DELETE", "/api/scenarios/{scenario_id}"),
     ("GET", "/api/conversations"), ("POST", "/api/conversations"),
     ("GET", "/api/conversations/{conversation_id}"), ("PUT", "/api/conversations/{conversation_id}"),
-    ("DELETE", "/api/conversations/{conversation_id}"),
+    ("DELETE", "/api/conversations/{conversation_id}"), ("PUT", "/api/conversations/{conversation_id}/drafts/{draft_id}"),
     ("POST", "/api/agent/chat"), ("POST", "/api/agent/chat/complete"),
     ("POST", "/api/generate"), ("POST", "/api/estimate"), ("POST", "/api/validate"),
     ("GET", "/api/status/{job_id}"), ("GET", "/api/jobs"), ("GET", "/api/jobs/{job_id}"),
@@ -152,6 +152,7 @@ def test_other_users_records_are_not_found(tenants):
         bob.delete(f"/api/scenarios/{t['scenario']}"),
         bob.get(f"/api/conversations/{t['conversation']}"),
         bob.put(f"/api/conversations/{t['conversation']}", json={"title": "Taken over", "messages": []}),
+        bob.put(f"/api/conversations/{t['conversation']}/drafts/main", json=SCENARIO),
         bob.delete(f"/api/conversations/{t['conversation']}"),
         bob.post("/api/agent/chat", json={"conversationId": t["conversation"], "messages": [{"role": "user", "content": "hi"}]}),
         bob.post("/api/generate", json={"scenario": SCENARIO, "scenarioId": t["scenario"]}),
@@ -240,7 +241,7 @@ def test_anonymous_requests_are_refused(tenants):
     anonymous, t = tenants["anonymous"], tenants
     ids = {
         "scenario_id": t["scenario"], "conversation_id": t["conversation"], "job_id": t["complete"],
-        "profile_id": t["profile"], "provider": "openai", "table": "Parent", "name": "document_1.html",
+        "profile_id": t["profile"], "provider": "openai", "table": "Parent", "name": "document_1.html", "draft_id": "main",
     }
     for method, path in sorted(ROUTES):
         url = path.format(**ids)

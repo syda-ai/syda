@@ -68,3 +68,28 @@ export function shortlistRequest(ideas: ScenarioIdea[]): string {
   const lines = ideas.map((idea, index) => `${index + 1}. ${idea.title}${idea.description ? ` — ${idea.description}` : ""}`);
   return `Create ${ideas.length === 1 ? "this scenario" : `these ${ideas.length} scenarios`}, one for each:\n${lines.join("\n")}`;
 }
+
+/** What a reply changed in a scenario's evaluations ("data-evaluation-changes"), and how to undo it. */
+export type EvaluationChange = { action: "added" | "changed" | "removed" | "setting"; label: string; mode?: string };
+export type EvaluationChanges = {
+  draftId: string;
+  changes: EvaluationChange[];
+  before: { checks?: unknown[]; evaluations?: Record<string, unknown> };
+  undone?: boolean;
+};
+
+/** After Undo: the reply's card shows the restored scenario and its change list is marked undone. */
+export function withUndoneChanges<M extends ChatMessage>(
+  messages: M[], messageId: string, draftId: string, restored: ScenarioConfiguration,
+): M[] {
+  return messages.map((message) => message.id !== messageId ? message : {
+    ...message,
+    parts: message.parts.map((part) => {
+      if (part.type === "data-scenario" && draftIdOf(part.id) === draftId) return { ...part, data: restored };
+      if (part.type === "data-evaluation-changes" && (part.data as EvaluationChanges | undefined)?.draftId === draftId) {
+        return { ...part, data: { ...(part.data as EvaluationChanges), undone: true } };
+      }
+      return part;
+    }),
+  });
+}

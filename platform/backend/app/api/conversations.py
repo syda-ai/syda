@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from .auth import require_authenticated
+from .. import chat_drafts
 from ..database import get_db
 from ..models.entities import ChatConversation
 from ..models.scenario import ScenarioConfiguration
@@ -127,6 +128,24 @@ def update_conversation(
     db.commit()
     db.refresh(conversation)
     return conversation.to_dict(include_content=False)
+
+
+@router.put("/{conversation_id}/drafts/{draft_id}")
+def replace_draft(
+    conversation_id: str,
+    draft_id: str,
+    scenario: ScenarioConfiguration,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_authenticated),
+):
+    """Replace one of the chat's scenarios, e.g. to undo the evaluation changes the agent made."""
+    conversation = _owned_conversation(db, conversation_id, user)
+    if not any(entry["draftId"] == draft_id for entry in chat_drafts.stored(conversation)):
+        raise HTTPException(status_code=404, detail="This chat has no such scenario")
+    chat_drafts.upsert(conversation, draft_id, scenario.model_dump(by_alias=True))
+    conversation.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return {"draftId": draft_id, "scenario": scenario.model_dump(by_alias=True)}
 
 
 @router.delete("/{conversation_id}", status_code=204)

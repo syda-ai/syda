@@ -25,6 +25,8 @@ export interface EvaluationSetting {
   mustPass?: boolean | null;
   /** Statistical similarity only: the score a field needs, 0.5 to 0.99. */
   threshold?: number | null;
+  /** A check only (key check:<name>): what it means in plain words. */
+  description?: string | null;
 }
 
 export interface RowRange {

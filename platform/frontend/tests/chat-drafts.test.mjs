@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applySavedDrafts, draftIdOf, newestCards, shortlistRequest } from "../app/lib/chat-drafts.ts";
+import { applySavedDrafts, draftIdOf, newestCards, shortlistRequest, withUndoneChanges } from "../app/lib/chat-drafts.ts";
 import { saveScenario } from "../app/lib/save-scenario.ts";
 
 const card = (id, title) => ({ type: "data-scenario", id, data: { title } });
@@ -52,4 +52,18 @@ test("only each draft's newest card stays editable", () => {
     { id: "m4", role: "assistant", parts: [card("scenario", "Older chat")] },
   ];
   assert.deepEqual(newestCards(messages), { a1: "m1", b2: "m3", main: "m4" });
+});
+
+test("undo shows the restored scenario on its card and marks only that draft's changes undone", () => {
+  const changes = (draftId) => ({ type: "data-evaluation-changes", id: `evaluation-changes-${draftId}`, data: { draftId, changes: [], before: {} } });
+  const messages = [
+    { id: "m1", role: "assistant", parts: [card("scenario-a1", "A"), changes("a1"), card("scenario-b2", "B"), changes("b2")] },
+    { id: "m2", role: "assistant", parts: [card("scenario-a1", "A later")] },
+  ];
+  const result = withUndoneChanges(messages, "m1", "a1", { title: "A restored" });
+  assert.equal(result[0].parts[0].data.title, "A restored");
+  assert.equal(result[0].parts[1].data.undone, true);
+  assert.equal(result[0].parts[2].data.title, "B");
+  assert.equal(result[0].parts[3].data.undone, undefined);
+  assert.equal(result[1], messages[1]);
 });

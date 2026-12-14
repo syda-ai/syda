@@ -1,0 +1,192 @@
+"""Add, change and remove a scenario's evaluations: its checks and the built-in evaluations' settings.
+
+The chat agent uses this so "add a check that…", "turn off the privacy check" and
+"make the date check must pass" change only what was asked, and the chat can show
+what changed and undo it.
+"""
+from __future__ import annotations
+
+from typing import Any, Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field
+
+EVALUATION_KEYS = (
+    "statistical_similarity", "semantic_correctness", "causal_consistency", "scenario_coverage",
+    "privacy_leakage", "referential_integrity", "declared_rules",
+)
+MUST_PASS_BY_DEFAULT = frozenset({"referential_integrity", "scenario_coverage"})
+
+# What people call each built-in evaluation, as shown in Studio.
+BUILT_IN_NAMES = {
+    "referential_integrity": "Links between tables",
+    "scenario_coverage": "Scenario mix",
+    "semantic_correctness": "Column settings",
+    "causal_consistency": "Dates and statuses in order",
+    "declared_rules": "Your checks",
+    "statistical_similarity": "Looks like your sample",
+    "privacy_leakage": "No copied real rows",
+}
+
+Mode = Literal["off", "report", "must_pass"]
+MODE_WORDS = {"off": "Off", "report": "Report only", "must_pass": "Must pass"}
+
+
+class CheckToAdd(BaseModel):
+    """A check to add, or to replace the check with the same name."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    check: dict[str, Any] = Field(description=(
+        "One ScenarioCheck object: name plus kind-specific fields (see the checks section of the instructions)."
+    ))
+    meaning: str = Field(
+        max_length=300,
+        description="What the check means in plain words, as the user would say it, e.g. 'A member is born before they enroll'.",
+    )
+    mode: Optional[Mode] = Field(default=None, description="report (default) or must_pass.")
+
+
+class SettingChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target: str = Field(description=f"A built-in evaluation key ({', '.join(EVALUATION_KEYS)}) or the name of one of the scenario's checks.")
+    mode: Mode
+
+
+def describe_check(check: dict[str, Any]) -> str:
+    """A check as a sentence, the same way Studio shows it."""
+    kind = check.get("kind")
+    values = ", ".join(str(value) for value in check.get("values") or [])
+    if kind == "allowed_values":
+        return f"{check.get('table')}.{check.get('field')} is one of: {values}"
+    if kind == "temporal_order":
+        if check.get("chain"):
+            return f"{' → '.join(check['chain'])} happen in this order"
+        return f"{check.get('before')} comes {'strictly ' if check.get('strict') else ''}before {check.get('after')}"
+    if kind == "absence_by_value":
+        return f"No {check.get('absent_table')} row when {check.get('source')} is {check.get('value')}"
+    if kind in ("state_machine", "state_transition"):
+        moves = "; ".join(f"{a} → {' or '.join(b) if b else '(final)'}" for a, b in (check.get("transitions") or {}).items())
+        return f"{check.get('table')}.{check.get('field')} changes only: {moves}"
+    if kind == "semantic_invariant":
+        if check.get("condition") and check.get("assertion"):
+            return f"{check.get('table')}: if {check['condition']} then {check['assertion']}"
+        return f"{check.get('table')}: {check.get('expression')} always holds"
+    if kind == "custom_rule":
+        return f"{check.get('table')}: {check.get('expression')}"
+    return str(check.get("name", "check"))
+
+
+def _check_key(name: str) -> str:
+    return f"check:{name}"
+
+
+def check_meaning(scenario: dict[str, Any], check: dict[str, Any]) -> str:
+    setting = (scenario.get("evaluations") or {}).get(_check_key(str(check.get("name"))))
+    meaning = setting.get("description") if isinstance(setting, dict) else None
+    return meaning or describe_check(check)
+
+
+def mode_of(scenario: dict[str, Any], key: str) -> Mode:
+    setting = (scenario.get("evaluations") or {}).get(key) or {}
+    if setting.get("enabled") is False:
+        return "off"
+    must = setting.get("mustPass")
+    if must is None:
+        must = key in MUST_PASS_BY_DEFAULT
+    return "must_pass" if must else "report"
+
+
+def _set_mode(evaluations: dict[str, Any], key: str, mode: Mode) -> None:
+    setting = {k: v for k, v in (evaluations.get(key) or {}).items() if k not in ("enabled", "mustPass")}
+    if mode == "off":
+        setting["enabled"] = False
+    must = mode == "must_pass"
+    if must != (key in MUST_PASS_BY_DEFAULT) and mode != "off":
+        setting["mustPass"] = must
+    if setting:
+        evaluations[key] = setting
+    else:
+        evaluations.pop(key, None)
+
+
+def apply_changes(
+    scenario: dict[str, Any],
+    add: list[CheckToAdd] | None = None,
+    remove: list[str] | None = None,
+    settings: list[SettingChange] | None = None,
+) -> tuple[dict[str, Any], list[dict[str, str]], list[str]]:
+    """Return (changed scenario, what changed in words, errors). Nothing changes when there are errors."""
+    result = {**scenario, "checks": [dict(c) for c in scenario.get("checks") or []],
+              "evaluations": {k: dict(v) for k, v in (scenario.get("evaluations") or {}).items()}}
+    checks, evaluations = result["checks"], result["evaluations"]
+    changes: list[dict[str, str]] = []
+    errors: list[str] = []
+
+    for name in remove or []:
+        index = next((i for i, c in enumerate(checks) if c.get("name") == name), None)
+        if index is None:
+            errors.append(f"There is no check named {name!r}. Checks: {', '.join(c.get('name', '') for c in checks) or 'none'}.")
+            continue
+        removed = checks.pop(index)
+        changes.append({"action": "removed", "label": check_meaning(scenario, removed)})
+        evaluations.pop(_check_key(name), None)
+
+    for item in add or []:
+        check = dict(item.check)
+        name = str(check.get("name") or "").strip()
+        if not name:
+            errors.append("Each check needs a name, e.g. 'member_born_before_enrollment'.")
+            continue
+        index = next((i for i, c in enumerate(checks) if c.get("name") == name), None)
+        if index is None:
+            checks.append(check)
+        else:
+            checks[index] = check
+        key = _check_key(name)
+        setting = {k: v for k, v in (evaluations.get(key) or {}).items() if k != "description"}
+        setting["description"] = item.meaning.strip()
+        evaluations[key] = setting
+        if item.mode:
+            _set_mode(evaluations, key, item.mode)
+        changes.append({
+            "action": "changed" if index is not None else "added",
+            "label": item.meaning.strip() or describe_check(check),
+            "mode": MODE_WORDS[mode_of(result, key)],
+        })
+
+    names = {c.get("name") for c in checks}
+    for change in settings or []:
+        target = change.target.strip()
+        if target in EVALUATION_KEYS:
+            key, label = target, BUILT_IN_NAMES[target]
+        elif target in names:
+            key = _check_key(target)
+            check = next(c for c in checks if c.get("name") == target)
+            label = check_meaning(result, check)
+            if change.mode == "off":
+                errors.append(f"A single check can't be switched off; remove {target!r} or switch off declared_rules.")
+                continue
+        else:
+            errors.append(f"Unknown evaluation {target!r}. Use a built-in key ({', '.join(EVALUATION_KEYS)}) or a check name.")
+            continue
+        before = mode_of(result, key)
+        if before == change.mode:
+            continue
+        _set_mode(evaluations, key, change.mode)
+        changes.append({"action": "setting", "label": label, "mode": MODE_WORDS[change.mode]})
+
+    if errors:
+        return scenario, [], errors
+    return result, changes, []
+
+
+def summary(scenario: dict[str, Any]) -> dict[str, Any]:
+    """What the scenario tests, for the agent: each built-in's mode and each check with its mode."""
+    return {
+        "built_in": {key: {"name": BUILT_IN_NAMES[key], "mode": mode_of(scenario, key)} for key in EVALUATION_KEYS},
+        "checks": [
+            {"name": c.get("name"), "meaning": check_meaning(scenario, c), "mode": mode_of(scenario, _check_key(str(c.get("name"))))}
+            for c in scenario.get("checks") or []
+        ],
+    }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  beforeMustPass, checkKey, failedMustPass, withheldBy, checkProblem, describeCheck, evaluationScope, evaluationSetting,
+  beforeMustPass, checkKey, checkMeaning, failedMustPass, scenarioTests, undoEvaluationChanges, withheldBy, checkProblem, describeCheck, evaluationScope, evaluationSetting,
   formatTransitions, parseTransitions, replaceCheck, suggestCheckName, withEvaluation,
 } from "../app/lib/evaluations.ts";
 
@@ -87,4 +87,40 @@ test("runs keep their files now; only older runs show them as withheld", () => {
   assert.deepEqual(failedMustPass({ evaluationMetrics: metrics }).map((m) => m.key), ["referential_integrity"]);
   assert.deepEqual(withheldBy({ evaluationMetrics: metrics }).map((m) => m.key), ["referential_integrity"]);
   assert.deepEqual(withheldBy({ evaluationMetrics: [{ key: "a", status: "fail" }] }).map((m) => m.key), ["a"]);
+});
+
+test("the chat card lists what a scenario tests, by mode, with each check's meaning", () => {
+  const check = { name: "adult", kind: "custom_rule", table: "Member", expression: "age >= 18" };
+  const s = scenario({
+    checks: [check, { name: "ids", kind: "allowed_values", table: "Claim", field: "member_id", values: [1, 2] }],
+    evaluations: { "check:adult": { description: "Members are adults", mustPass: true }, privacy_leakage: { enabled: false } },
+  });
+  assert.equal(checkMeaning(s, check), "Members are adults");
+  const tests = scenarioTests(s);
+  assert.equal(tests.checkCount, 2);
+  assert.equal(tests.builtInCount, 6);
+  assert.equal(tests.mustPassCount, 3); // the adult check, links, scenario mix
+  assert.equal(tests.offCount, 1);
+  assert.deepEqual(tests.items.slice(0, 2).map((item) => [item.label, item.mode]), [
+    ["Members are adults", "must_pass"], ["Claim.member_id is one of: 1, 2", "report"],
+  ]);
+  const checksOff = scenarioTests(scenario({ checks: [check], evaluations: { declared_rules: { enabled: false } } }));
+  assert.equal(checksOff.items[0].mode, "off");
+});
+
+test("a check's meaning survives a must-pass change; undo puts back checks and settings", () => {
+  let s = scenario({ checks: [], evaluations: { "check:adult": { description: "Members are adults" } } });
+  s = withEvaluation(s, "check:adult", { mustPass: true });
+  assert.deepEqual(s.evaluations["check:adult"], { mustPass: true, description: "Members are adults" });
+  const undone = undoEvaluationChanges({ ...s, title: "Kept" }, { checks: [{ name: "x" }], evaluations: {} });
+  assert.deepEqual([undone.title, undone.checks, undone.evaluations], ["Kept", [{ name: "x" }], {}]);
+});
+
+test("editing a check's fields drops its old meaning; renaming keeps it", () => {
+  const check = { name: "adult", kind: "custom_rule", table: "Member", expression: "age >= 18" };
+  const s = scenario({ checks: [check], evaluations: { "check:adult": { description: "Members are adults", mustPass: true } } });
+  const renamed = replaceCheck(s, 0, { ...check, name: "grown_up" });
+  assert.deepEqual(renamed.evaluations, { "check:grown_up": { description: "Members are adults", mustPass: true } });
+  const changed = replaceCheck(s, 0, { ...check, expression: "age >= 21" });
+  assert.deepEqual(changed.evaluations, { "check:adult": { mustPass: true } });
 });

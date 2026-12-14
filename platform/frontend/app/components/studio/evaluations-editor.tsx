@@ -12,7 +12,7 @@ import {
   CHECK_KINDS,
   checkKey,
   checkProblem,
-  describeCheck,
+  checkMeaning,
   evaluationScope,
   evaluationSetting,
   formatTransitions,
@@ -226,7 +226,7 @@ export function EvaluationsEditor({ scenario, onChange }: { scenario: ScenarioCo
             ? <li key={`edit-${index}`}><CheckForm initial={editing.check} onCancel={() => setEditing(undefined)} onSave={saveCheck} others={checks.filter((_, other) => other !== index)} scenario={scenario} /></li>
             : <li className="flex flex-col gap-2 rounded-xl border p-3 sm:flex-row sm:items-center sm:justify-between" key={`${check.name}-${index}`}>
               <div className="min-w-0">
-                <p className="break-words text-sm">{describeCheck(check)}</p>
+                <p className="break-words text-sm">{checkMeaning(scenario, check)}</p>
                 <p className="mt-0.5 break-all text-xs text-muted-foreground">{CHECK_KINDS.find((item) => item.kind === (check.kind === "state_transition" ? "state_machine" : check.kind))?.label ?? check.kind} · {check.name}</p>
               </div>
               <div className="flex shrink-0 items-center gap-2">

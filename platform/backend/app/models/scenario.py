@@ -45,7 +45,12 @@ class EvaluationSetting(BaseModel):
     must_pass: Optional[bool] = Field(
         default=None,
         alias="mustPass",
-        description="When true, a failed evaluation withholds the files. Unset uses the evaluation's default.",
+        description="When true, a failed evaluation marks the run Failed. Unset uses the evaluation's default.",
+    )
+    description: Optional[str] = Field(
+        default=None,
+        max_length=300,
+        description="For a check (key check:<name>): what it means in plain words, shown instead of its fields.",
     )
     threshold: Optional[float] = Field(
         default=None,
@@ -146,6 +151,8 @@ class ChatResponse(BaseModel):
     # Every scenario created or changed this turn, in order. Empty when the turn only re-shows `scenario`.
     scenarios: List[ChatDraft] = Field(default_factory=list)
     shortlist: Optional[List[ScenarioIdea]] = Field(default=None, description="Brainstormed scenario ideas for the user to pick from")
+    # Per draft id: the evaluation changes made this turn in words, and the checks and settings before them (for Undo).
+    evaluation_changes: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
 
 class GenerateRequest(BaseModel):
     scenario: ScenarioConfiguration

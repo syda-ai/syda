@@ -19,6 +19,8 @@ export function failedMustPass(stats: Pick<JobStats, "evaluationMetrics">): JobS
 export interface BuiltInEvaluation {
   key: string;
   label: string;
+  /** What people call it, as the chat shows it. */
+  name: string;
   /** How it is evaluated, in one sentence. */
   summary: string;
   mustPassByDefault: boolean;
@@ -28,19 +30,19 @@ export interface BuiltInEvaluation {
 
 /** The evaluations every run gets, in the order the editor lists them. Keys match the backend's. */
 export const BUILT_IN_EVALUATIONS: BuiltInEvaluation[] = [
-  { key: "referential_integrity", label: "Referential integrity", mustPassByDefault: true,
+  { key: "referential_integrity", name: "Links between tables", label: "Referential integrity", mustPassByDefault: true,
     summary: "Every link between tables points at a row that exists." },
-  { key: "scenario_coverage", label: "Scenario coverage", mustPassByDefault: true,
+  { key: "scenario_coverage", name: "Scenario mix", label: "Scenario coverage", mustPassByDefault: true,
     summary: "Each path gets its planned number of instances and rows." },
-  { key: "semantic_correctness", label: "Semantic correctness", mustPassByDefault: false,
+  { key: "semantic_correctness", name: "Column settings", label: "Semantic correctness", mustPassByDefault: false,
     summary: "Values follow each column's settings: required, unique, allowed values, min and max." },
-  { key: "causal_consistency", label: "Causal consistency", mustPassByDefault: false,
+  { key: "causal_consistency", name: "Dates and statuses in order", label: "Causal consistency", mustPassByDefault: false,
     summary: "Dates happen in order and statuses change only in allowed ways, from your checks and the ones Syda works out from the workflow." },
-  { key: "declared_rules", label: "Declared rule checks", mustPassByDefault: false,
+  { key: "declared_rules", name: "Your checks", label: "Declared rule checks", mustPassByDefault: false,
     summary: "Runs every check listed under Your checks." },
-  { key: "statistical_similarity", label: "Statistical similarity", mustPassByDefault: false, needsSample: true,
+  { key: "statistical_similarity", name: "Looks like your sample", label: "Statistical similarity", mustPassByDefault: false, needsSample: true,
     summary: "Compares the spread of values with a reference sample attached in the chat." },
-  { key: "privacy_leakage", label: "Privacy: copies of real rows", mustPassByDefault: false, needsSample: true,
+  { key: "privacy_leakage", name: "No copied real rows", label: "Privacy: copies of real rows", mustPassByDefault: false, needsSample: true,
     summary: "Flags generated rows that copy a row of a reference sample attached in the chat." },
 ];
 
@@ -71,6 +73,7 @@ export function withEvaluation(
   if (merged.enabled === false) kept.enabled = false;
   if (merged.mustPass != null && merged.mustPass !== (builtIn?.mustPassByDefault ?? false)) kept.mustPass = merged.mustPass;
   if (merged.threshold != null && merged.threshold !== DEFAULT_SIMILARITY_THRESHOLD) kept.threshold = merged.threshold;
+  if (merged.description) kept.description = merged.description;
   const evaluations = { ...scenario.evaluations };
   if (Object.keys(kept).length) evaluations[key] = kept;
   else delete evaluations[key];
@@ -217,10 +220,16 @@ export function replaceCheck(
   } else if (next) checks[index] = next;
   else checks.splice(index, 1);
   const evaluations = { ...scenario.evaluations };
-  if (previous && previous.name !== next?.name) {
+  if (previous) {
     const setting = evaluations[checkKey(previous.name)];
     delete evaluations[checkKey(previous.name)];
-    if (setting && next) evaluations[checkKey(next.name)] = setting;
+    if (setting && next) {
+      // Its plain-words meaning described the old fields; keep it only if the fields are unchanged.
+      const sameRule = JSON.stringify({ ...previous, name: "" }) === JSON.stringify({ ...next, name: "" });
+      const { description, ...rest } = setting;
+      const kept = sameRule && description ? { ...rest, description } : rest;
+      if (Object.keys(kept).length) evaluations[checkKey(next.name)] = kept;
+    }
   }
   return { ...scenario, checks, evaluations };
 }
@@ -233,4 +242,48 @@ export function suggestCheckName(check: ScenarioCheck, others: ScenarioCheck[]):
   let name = base;
   for (let n = 2; others.some((other) => other.name === name); n += 1) name = `${base}_${n}`;
   return name;
+}
+
+export type EvaluationMode = "off" | "report" | "must_pass";
+
+/** A check's meaning in plain words, when it has one, else its sentence. */
+export function checkMeaning(scenario: ScenarioConfiguration, check: ScenarioCheck): string {
+  return scenario.evaluations?.[checkKey(check.name)]?.description || describeCheck(check);
+}
+
+export function evaluationMode(scenario: ScenarioConfiguration, key: string): EvaluationMode {
+  const setting = evaluationSetting(scenario, key);
+  return !setting.enabled ? "off" : setting.mustPass ? "must_pass" : "report";
+}
+
+export interface TestItem { key: string; label: string; mode: EvaluationMode; builtIn: boolean; needsSample?: boolean }
+
+/** What a scenario tests on every run, for the chat card: built-ins and checks with their mode. */
+export function scenarioTests(scenario: ScenarioConfiguration) {
+  const checksOn = evaluationSetting(scenario, "declared_rules").enabled;
+  const checks = (scenario.checks ?? []) as ScenarioCheck[];
+  const items: TestItem[] = [
+    ...checks.map((check) => ({
+      key: checkKey(check.name), label: checkMeaning(scenario, check), builtIn: false,
+      mode: checksOn ? (evaluationSetting(scenario, checkKey(check.name)).mustPass ? "must_pass" : "report") : "off",
+    } as TestItem)),
+    ...BUILT_IN_EVALUATIONS.filter((item) => item.key !== "declared_rules").map((item) => ({
+      key: item.key, label: item.name, builtIn: true, needsSample: item.needsSample, mode: evaluationMode(scenario, item.key),
+    })),
+  ];
+  return {
+    items,
+    checkCount: checks.length,
+    builtInCount: BUILT_IN_EVALUATIONS.length - 1,
+    mustPassCount: items.filter((item) => item.mode === "must_pass").length,
+    offCount: items.filter((item) => item.mode === "off").length,
+  };
+}
+
+/** The scenario as it was before the chat's evaluation changes: its checks and evaluation settings. */
+export function undoEvaluationChanges(
+  scenario: ScenarioConfiguration,
+  before: { checks?: unknown[]; evaluations?: Record<string, EvaluationSetting> },
+): ScenarioConfiguration {
+  return { ...scenario, checks: (before.checks ?? []) as ScenarioConfiguration["checks"], evaluations: before.evaluations ?? {} };
 }

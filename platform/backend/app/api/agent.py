@@ -164,10 +164,17 @@ def _shown_drafts(response: Any, active_draft_id: str | None) -> list[tuple[str,
 
 
 def _scenario_parts(response: Any, active_draft_id: str | None) -> list[dict[str, Any]]:
-    parts: list[dict[str, Any]] = [
-        {"type": "data-scenario", "id": chat_drafts.part_id(draft_id), "data": scenario.model_dump(by_alias=True)}
-        for draft_id, scenario in _shown_drafts(response, active_draft_id)
-    ]
+    parts: list[dict[str, Any]] = []
+    changed = getattr(response, "evaluation_changes", None) or {}
+    for draft_id, scenario in _shown_drafts(response, active_draft_id):
+        parts.append({"type": "data-scenario", "id": chat_drafts.part_id(draft_id), "data": scenario.model_dump(by_alias=True)})
+        if draft_id in changed:
+            # What the turn changed in the scenario's evaluations, and how to undo it.
+            parts.append({
+                "type": "data-evaluation-changes",
+                "id": f"evaluation-changes-{draft_id}",
+                "data": {"draftId": draft_id, **changed[draft_id]},
+            })
     if response.shortlist:
         parts.append({
             "type": "data-shortlist",
