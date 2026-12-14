@@ -4,7 +4,7 @@ import { DatabaseMenu } from "~/components/studio/database-menu";
 import { RunQualitySummary } from "~/components/studio/run-quality-summary";
 import { createChatFetch } from "~/lib/chat-fetch";
 import { saveScenario } from "~/lib/save-scenario";
-import { applySavedDrafts, draftIdOf, MAIN_DRAFT, shortlistRequest } from "~/lib/chat-drafts";
+import { applySavedDrafts, draftIdOf, MAIN_DRAFT, newestCards, shortlistRequest } from "~/lib/chat-drafts";
 import {
   Fragment,
   lazy,
@@ -398,12 +398,15 @@ function ScenarioCard({
   onGenerate,
   messageId,
   sourceName,
+  superseded = false,
 }: {
   scenario: ScenarioConfiguration;
   onEdit: (scenario: ScenarioConfiguration, messageId: string) => Promise<void>;
   onGenerate: (scenario: ScenarioConfiguration) => Promise<void>;
   messageId: string;
   sourceName: string;
+  /** A later reply changed this scenario: this card is history and can't be edited or generated. */
+  superseded?: boolean;
 }) {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string>();
@@ -514,14 +517,20 @@ function ScenarioCard({
 
           </section>}
         </CardContent>
-        <CardFooter className="flex-wrap justify-between gap-2">
-          <Button disabled={saving} onClick={() => void openEditor()} type="button" variant="outline">
-            {saving ? <Spinner data-icon="inline-start" /> : null}{saving ? "Opening editor…" : "Edit full scenario"}
-          </Button>
-          <Button onClick={() => void openReview()} type="button">
-            <HugeiconsIcon data-icon="inline-start" icon={SparklesIcon} strokeWidth={2} /> Review plan
-          </Button>
-        </CardFooter>
+        {superseded ? (
+          <CardFooter>
+            <p className="text-xs text-muted-foreground">Earlier version. This scenario was changed further down the chat; edit or generate it there.</p>
+          </CardFooter>
+        ) : (
+          <CardFooter className="flex-wrap justify-between gap-2">
+            <Button disabled={saving} onClick={() => void openEditor()} type="button" variant="outline">
+              {saving ? <Spinner data-icon="inline-start" /> : null}{saving ? "Opening editor…" : "Edit full scenario"}
+            </Button>
+            <Button onClick={() => void openReview()} type="button">
+              <HugeiconsIcon data-icon="inline-start" icon={SparklesIcon} strokeWidth={2} /> Review plan
+            </Button>
+          </CardFooter>
+        )}
       </Card>
 
       {saveError && <Alert variant="destructive"><AlertTitle>Could not open editor</AlertTitle><AlertDescription>{saveError}</AlertDescription></Alert>}
@@ -724,6 +733,7 @@ export default function Home() {
   });
   const [isAwaitingResponse, setIsAwaitingResponse] = useState(false);
   const isThinking = status === "submitted" || status === "streaming" || isAwaitingResponse;
+  const newestCardMessage = newestCards(messages);
 
   useEffect(() => {
     const returnState = location.state as {
@@ -1155,6 +1165,7 @@ export default function Home() {
                                           onEdit={(nextScenario, messageId) => openEditor(nextScenario, messageId, card.draftId)}
                                           onGenerate={(nextScenario) => startGeneration(nextScenario, message.id, card.draftId)}
                                           scenario={card.scenario}
+                                          superseded={newestCardMessage[card.draftId] !== message.id}
                                         />
                                         {runsFor(card.draftId).map((run) => <GenerationRunCard key={run.jobId} run={run} />)}
                                       </Fragment>

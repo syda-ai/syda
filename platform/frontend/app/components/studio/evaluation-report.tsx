@@ -15,6 +15,7 @@ import { Button } from "~/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "~/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "~/components/ui/empty";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "~/components/ui/table";
+import { beforeMustPass } from "~/lib/evaluations";
 import type { JobStats } from "~/lib/studio-types";
 import { useTheme } from "~/lib/theme-provider";
 
@@ -75,7 +76,7 @@ export function EvaluationReport({ stats, jobId }: { stats?: JobStats; jobId?: s
   }
 
   const failed = stats.evaluationMetrics.filter((metric) => metric.status === "fail");
-  const withheldBy = failed.filter((metric) => metric.mustPass);
+  const withheldBy = failed.filter((metric) => metric.mustPass || beforeMustPass(stats));
   const reportPassed = stats.evaluationResult === "pass";
   const reportFailed = stats.evaluationResult === "fail";
 

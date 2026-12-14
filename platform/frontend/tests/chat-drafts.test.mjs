@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applySavedDrafts, draftIdOf, shortlistRequest } from "../app/lib/chat-drafts.ts";
+import { applySavedDrafts, draftIdOf, newestCards, shortlistRequest } from "../app/lib/chat-drafts.ts";
 import { saveScenario } from "../app/lib/save-scenario.ts";
 
 const card = (id, title) => ({ type: "data-scenario", id, data: { title } });
@@ -42,4 +42,14 @@ test("saving names the chat and the draft", async () => {
   await saveScenario({ title: "Claims" }, undefined, fetchImpl, "c1", "a1");
   await saveScenario({ title: "Claims" }, undefined, fetchImpl);
   assert.deepEqual(urls, ["/api/scenarios?conversationId=c1&draftId=a1", "/api/scenarios"]);
+});
+
+test("only each draft's newest card stays editable", () => {
+  const messages = [
+    { id: "m1", role: "assistant", parts: [card("scenario-a1", "Claims"), card("scenario-b2", "Enrollment 10,000")] },
+    { id: "m2", role: "user", parts: [{ type: "text", text: "make enrollment 50" }] },
+    { id: "m3", role: "assistant", parts: [card("scenario-b2", "Enrollment 50")] },
+    { id: "m4", role: "assistant", parts: [card("scenario", "Older chat")] },
+  ];
+  assert.deepEqual(newestCards(messages), { a1: "m1", b2: "m3", main: "m4" });
 });

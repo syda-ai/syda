@@ -2,6 +2,7 @@ import { AlertCircleIcon, CheckmarkCircle02Icon } from "@hugeicons/core-free-ico
 import { HugeiconsIcon } from "@hugeicons/react";
 
 import { StatusBadge } from "~/components/studio/status";
+import { beforeMustPass } from "~/lib/evaluations";
 import type { JobStats, ScenarioConfiguration } from "~/lib/studio-types";
 
 type RunQualitySummaryProps = {
@@ -44,7 +45,7 @@ export function RunQualitySummary({
 
   const failures = stats.evaluationMetrics.filter(m => m.status === "fail");
   const unchecked = stats.evaluationMetrics.filter(m => m.status === "not_evaluated");
-  const withheldBy = failures.filter((metric) => metric.mustPass);
+  const withheldBy = failures.filter((metric) => metric.mustPass || beforeMustPass(stats));
   const integrityPassed = stats.referentialIntegrity === "100%" || stats.referentialIntegrity === "100.0%";
   const evaluationLabel = stats.evaluationResult === "partial" ? "Partial evaluation" : `Evaluation ${stats.evaluationResult}`;
 

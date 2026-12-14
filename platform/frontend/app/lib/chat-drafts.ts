@@ -49,6 +49,20 @@ export function applySavedDrafts<M extends ChatMessage>(
   return result;
 }
 
+/**
+ * The message holding each draft's newest card. Only that card can be edited or generated:
+ * an older card shows an earlier version, and saving it would undo the later changes.
+ */
+export function newestCards(messages: ChatMessage[]): Record<string, string> {
+  const newest: Record<string, string> = {};
+  for (const message of messages) {
+    for (const part of message.parts) {
+      if (part.type === "data-scenario") newest[draftIdOf(part.id)] = message.id;
+    }
+  }
+  return newest;
+}
+
 /** The message sent when the user picks ideas from a brainstormed shortlist. */
 export function shortlistRequest(ideas: ScenarioIdea[]): string {
   const lines = ideas.map((idea, index) => `${index + 1}. ${idea.title}${idea.description ? ` — ${idea.description}` : ""}`);
