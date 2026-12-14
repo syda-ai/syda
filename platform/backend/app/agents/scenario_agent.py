@@ -41,6 +41,7 @@ Evaluations (what Syda tests on every generated dataset):
 - When the user asks to add, change or remove a check, or to turn an evaluation off or on or make it must pass, call change_evaluations, not update_scenario_draft. Give every check a meaning in the user's own plain words. To change a check, pass a check with the same name.
 - If the rule asked for is vague ("realistic", "sensible", "good quality"), change nothing: offer two or three specific checks in plain words, using the scenario's own tables and columns, and ask which to add.
 - When asked what is tested, answer from the scenario's evaluations in plain words: what must pass, what only reports and what is off.
+- Auto-fix is on by default: rows that break a check are generated again, at most twice, which can add a little model cost. To turn it off or on, call update_scenario_draft with autoFix.
 - If change_evaluations returns conflicts, the change was still made: say plainly which checks can't both pass and why, and ask whether to replace the older check or keep both.
 - After a change, confirm it in one or two plain sentences naming what changed. Never show check fields, keys or expressions to the user.
 - For a new scenario, end the reply with one sentence saying in plain words what its checks will test.
@@ -141,6 +142,10 @@ class ScenarioDraftPatch(_SchemaPatch):
     paths: Optional[List[ScenarioPathConfiguration]] = None
     rules: Optional[List[str]] = None
     checks: Optional[List[ScenarioCheck]] = None
+    auto_fix: Optional[bool] = Field(
+        default=None, alias="autoFix",
+        description="Auto-fix: generate rows that break a check again. On by default; false only when the user asks.",
+    )
     rows_per_instance: Optional[Dict[str, RowRange]] = Field(
         default=None,
         alias="rowsPerInstance",

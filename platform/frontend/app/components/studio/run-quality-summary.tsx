@@ -82,6 +82,12 @@ export function RunQualitySummary({
         {failures.map((metric) => `${metric.label} (${metric.value})`).join(" · ")}
       </div>
     )}
+    {stats.autoFix && stats.autoFix.retried > 0 && (
+      <p className="text-xs text-muted-foreground">
+        Auto-fix generated {stats.autoFix.retried.toLocaleString()} {stats.autoFix.retried === 1 ? "row" : "rows"} again: {stats.autoFix.fixed.toLocaleString()} now pass
+        {stats.autoFix.stillFailing ? `, ${stats.autoFix.stillFailing.toLocaleString()} still break a check` : ""}.
+      </p>
+    )}
     {unchecked.length > 0 && <p className="text-xs text-muted-foreground">Not evaluated: {unchecked.map(m => m.label).join(" · ")}</p>}
   </section>;
 }

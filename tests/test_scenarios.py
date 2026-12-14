@@ -1536,3 +1536,63 @@ def test_generation_prompt_spells_out_each_check_on_its_table():
     assert "Every row must pass these checks: Claim.claim_date comes before Payment.payment_date; In Claim, every row satisfies amount <= 500." in claim
     assert "amount <= 500" not in payment and "Claim.claim_date comes before Payment.payment_date" in payment
     assert definition.checks[1].tables() == {"Claim"}
+
+
+class _AmountGenerator:
+    """Returns a negative amount unless the prompt asks to fix rows (or never, when stubborn)."""
+
+    def __init__(self, stubborn=False):
+        self.stubborn = stubborn
+        self.repair_prompts = []
+
+    def generate_for_schemas(self, schemas, prompts=None, sample_sizes=None, **kwargs):
+        frames = {}
+        for table, schema in schemas.items():
+            prompt = (prompts or {}).get(table, "")
+            fixing = "broke the checks listed under 'fix'" in prompt
+            if fixing:
+                self.repair_prompts.append(prompt)
+            keys = schema["syda_scenario_row_key"]["constraints"]["enum"]
+            frames[table] = pd.DataFrame({
+                "syda_scenario_row_key": keys,
+                **{field: [(50.0 if fixing and not self.stubborn else -5.0) if field == "amount" else "x"] * len(keys)
+                   for field in schema if field != "syda_scenario_row_key" and not field.startswith("__")},
+            })
+        return frames
+
+
+def _amount_definition():
+    from syda.scenarios import ScenarioCheck
+
+    return ScenarioDefinition(
+        name="Claims",
+        steps=[ScenarioStep(name="claim", table="Claim")],
+        schemas={"Claim": {"claim_id": {"type": "integer", "primary_key": True}, "amount": "float", "note": "text"}},
+        checks=[ScenarioCheck(name="positive", kind="custom_rule", table="Claim", expression="amount > 0")],
+    )
+
+
+def test_repair_generates_failing_rows_again_with_the_broken_check():
+    generator = _AmountGenerator()
+    result = ScenarioEngine(generator).generate(_amount_definition(), 3, repair_attempts=2)
+    assert result.violations == []
+    assert result.tables["Claim"]["amount"].tolist() == [50.0, 50.0, 50.0]
+    assert result.repairs == {"Claim": {"retried": 3, "fixed": 3, "stillFailing": 0}}
+    assert len(generator.repair_prompts) == 1 and "amount > 0" in generator.repair_prompts[0]
+
+
+def test_repair_gives_up_after_its_attempts_and_reports_what_still_fails():
+    from syda.scenarios import ScenarioValidationError
+
+    with pytest.raises(ScenarioValidationError) as error:
+        ScenarioEngine(_AmountGenerator(stubborn=True)).generate(_amount_definition(), 2, repair_attempts=2)
+    assert error.value.result.repairs == {"Claim": {"retried": 4, "fixed": 0, "stillFailing": 2}}
+
+
+def test_no_repair_by_default():
+    from syda.scenarios import ScenarioValidationError
+
+    generator = _AmountGenerator()
+    with pytest.raises(ScenarioValidationError) as error:
+        ScenarioEngine(generator).generate(_amount_definition(), 2)
+    assert error.value.result.repairs == {} and generator.repair_prompts == []

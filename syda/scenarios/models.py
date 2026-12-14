@@ -809,6 +809,9 @@ class ScenarioGenerationResult(BaseModel):
     instance_ids: List[str] = Field(alias="instanceIds")
     path_counts: Dict[str, int] = Field(alias="pathCounts")
     violations: List[ViolationReport] = Field(default_factory=list)
+    # Per table, with repair_attempts: rows generated again ("retried", counting each try),
+    # rows that broke a check and now pass ("fixed"), and rows that still break one ("stillFailing").
+    repairs: Dict[str, Dict[str, int]] = Field(default_factory=dict)
 
     model_config = ConfigDict(
         arbitrary_types_allowed=True,

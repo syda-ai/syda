@@ -18,6 +18,8 @@ export interface ScenarioConfiguration {
   rowsPerInstance?: Record<string, RowRange>;
   /** Per-evaluation choices keyed by evaluation key, or "check:<name>" for one check; unlisted ones keep their defaults. */
   evaluations?: Record<string, EvaluationSetting>;
+  /** Generate rows that break a check again (up to twice). On unless false. */
+  autoFix?: boolean;
 }
 
 export interface EvaluationSetting {
@@ -66,6 +68,8 @@ export interface JobStats {
   violations?: ViolationRecord[];
   /** True when the run saved its files. Runs from before it withheld them on a must-pass failure. */
   filesKept?: boolean;
+  /** Auto-fix totals: rows generated again (each try counted), fixed, and still breaking a check. */
+  autoFix?: { retried: number; fixed: number; stillFailing: number } | null;
   /** When the evaluations were last run again on the saved files. */
   retestedAt?: string | null;
 }

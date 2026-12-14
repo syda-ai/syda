@@ -100,6 +100,11 @@ class ScenarioConfiguration(BaseModel):
             "or an object such as {type: date, constraints: {...}}."
         ),
     )
+    auto_fix: bool = Field(
+        default=True,
+        alias="autoFix",
+        description="Generate rows that break a check again (up to twice), telling the model what to fix.",
+    )
     evaluations: Dict[str, EvaluationSetting] = Field(
         default_factory=dict,
         description=(
@@ -250,6 +255,8 @@ class JobStats(BaseModel):
     violations: List[ViolationRecord] = Field(default_factory=list, alias="violations")
     # Runs always keep their files now; older runs withheld them when a must-pass evaluation failed.
     files_kept: bool = Field(default=False, alias="filesKept")
+    # Auto-fix totals: rows generated again (each try counted), rows fixed, rows that still break a check.
+    auto_fix: Optional[Dict[str, int]] = Field(default=None, alias="autoFix")
     # Set when the evaluations were run again on the saved files (ISO time).
     retested_at: Optional[str] = Field(default=None, alias="retestedAt")
 

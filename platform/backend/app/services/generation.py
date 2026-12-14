@@ -33,6 +33,8 @@ logger = logging.getLogger(__name__)
 
 # Every evaluation reports; only a failed must-pass evaluation withholds the files.
 _FAILED_CHECKS = " Must pass and failed: "
+# Rows that break a check are generated again at most this many times.
+AUTO_FIX_ATTEMPTS = 2
 # A copy needs this many shared descriptive columns, and the sample's rows must be this distinct on them.
 _PRIVACY_MIN_COLUMNS = 3
 _PRIVACY_DISTINCT_SHARE = 0.9
@@ -1025,6 +1027,7 @@ def run_generation(
             definition,
             scenario.record_count,
             progress_callback=report_generation_progress,
+            repair_attempts=AUTO_FIX_ATTEMPTS if scenario.auto_fix and provider["id"] != "offline" else 0,
         )
     except ScenarioValidationError as error:
         result = error.result
@@ -1061,6 +1064,10 @@ def run_generation(
         evaluationMetrics=metrics,
         evaluationResult=evaluation_result,
         violations=violation_records,
+        autoFix={
+            key: sum(table.get(key, 0) for table in result.repairs.values())
+            for key in ("retried", "fixed", "stillFailing")
+        } if result.repairs else None,
     )
 
     stats.files_kept = True

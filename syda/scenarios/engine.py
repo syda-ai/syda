@@ -486,6 +486,7 @@ class ScenarioEngine:
         output_format: str = "csv",
         generation_kwargs: Optional[Dict[str, Any]] = None,
         progress_callback: Optional[Callable[[int, int, str], None]] = None,
+        repair_attempts: int = 0,
     ) -> ScenarioGenerationResult:
         """Generate ``instance_count`` complete workflows.
 
@@ -501,6 +502,11 @@ class ScenarioEngine:
             output_dir: Optional directory in which to save generated tables.
             output_format: Output format passed to Syda's table writer.
             generation_kwargs: Additional arguments for the table generator.
+            repair_attempts: After each table is generated, rows that break a
+                check (on that table and the tables before it) are generated
+                again up to this many times, with the broken checks given to
+                the model. 0 (the default) turns this off. The result's
+                ``repairs`` says how many rows were retried and fixed.
 
         Returns:
             Generated tables and their scenario allocation metadata.
@@ -536,6 +542,7 @@ class ScenarioEngine:
             len(plan.tables[table]) for table in enrichment_schemas
         )
         completed_enrichment_rows = 0
+        repairs: Dict[str, Dict[str, int]] = {}
         for step_index, step in enumerate(definition.steps):
             schema = enrichment_schemas.get(step.table)
             if not schema:
@@ -605,14 +612,25 @@ class ScenarioEngine:
                     )
 
             generated = pd.concat(parts, ignore_index=True)
+            ledger = tables[step.table]
             tables[step.table] = self._merge_enrichment_table(
                 definition,
                 step.table,
-                tables[step.table],
+                ledger,
                 schema,
                 row_keys,
                 generated,
             )
+            if repair_attempts > 0:
+                base_prompt = (
+                    prompts[step.table]
+                    if prompts and step.table in prompts
+                    else _scenario_prompt(definition, step.table, plan.path_counts)
+                )
+                self._repair_rows(
+                    definition, step_index, tables, ledger, schema, row_keys, contexts, generated,
+                    base_prompt, kwargs, context_batch_size, repair_attempts, repairs,
+                )
 
         self._apply_bindings(definition, tables)
         self._validate_result(definition, plan, tables)
@@ -624,6 +642,7 @@ class ScenarioEngine:
             instanceIds=plan.instance_ids,
             pathCounts=plan.path_counts,
             violations=violations,
+            repairs=repairs,
         )
         if violations:
             raise ScenarioValidationError(result)
@@ -636,6 +655,101 @@ class ScenarioEngine:
             save_dataframes(populated_tables, str(output_dir), format=output_format)
 
         return result
+
+    def _failing_rows(
+        self,
+        definition: ScenarioDefinition,
+        tables: Dict[str, pd.DataFrame],
+        table: str,
+        done: Set[str],
+    ) -> Dict[str, List[str]]:
+        """Scenario instances whose rows in ``table`` break a check on tables already generated, with the errors."""
+        checks = {check.name: check for check in [*definition.checks, *self.infer_causal_checks(definition)]}
+        failing: Dict[str, List[str]] = {}
+        for result in self.evaluate_checks(definition, tables):
+            check = checks.get(result.get("name"))
+            # A missing row (absence) comes from the plan, not from generated values.
+            if check is None or check.kind == "absence_by_value" or not check.tables() <= done:
+                continue
+            for detail in result.get("details", []):
+                row = detail.get("row")
+                if str(detail.get("table", "")).lower() == table.lower() and row not in (None, "N/A"):
+                    failing.setdefault(str(row), []).append(str(detail.get("error")))
+        return failing
+
+    def _repair_rows(
+        self,
+        definition: ScenarioDefinition,
+        step_index: int,
+        tables: Dict[str, pd.DataFrame],
+        ledger: pd.DataFrame,
+        schema: Dict[str, Any],
+        row_keys: List[str],
+        contexts: List[Dict[str, Any]],
+        generated: pd.DataFrame,
+        base_prompt: str,
+        kwargs: Dict[str, Any],
+        batch_size: int,
+        attempts: int,
+        repairs: Dict[str, Dict[str, int]],
+    ) -> None:
+        """Generate again the rows of this step that break checks, telling the model what to fix."""
+        assert self.generator is not None
+        step = definition.steps[step_index]
+        done = {item.table for item in definition.steps[: step_index + 1]}
+        instance_field = definition.instance_id_field
+        first: Optional[Set[str]] = None
+        retried = 0
+        for _ in range(attempts):
+            failing = self._failing_rows(definition, tables, step.table, done)
+            if not failing:
+                break
+            instances = [str(value) for value in tables[step.table][instance_field].tolist()]
+            keys = {key for key, instance in zip(row_keys, instances) if instance in failing}
+            if first is None:
+                first = set(keys)
+            by_key = dict(zip(row_keys, instances))
+            retry = [{**context, "fix": failing[by_key[context["rowKey"]]]} for context in contexts if context["rowKey"] in keys]
+            replaced: List[pd.DataFrame] = []
+            try:
+                for start in range(0, len(retry), batch_size):
+                    chunk = retry[start : start + batch_size]
+                    chunk_keys = [item["rowKey"] for item in chunk]
+                    request_schema = {
+                        _ROW_KEY_FIELD: {
+                            "type": "text",
+                            "description": "Copy the rowKey from the matching context exactly.",
+                            "constraints": {"enum": chunk_keys},
+                        },
+                        **schema,
+                    }
+                    prompt = _scenario_enrichment_prompt(base_prompt, chunk) + (
+                        "\n\nThese rows were generated before and broke the checks listed under 'fix'. "
+                        "Generate new values that pass every check."
+                    )
+                    enriched = self.generator.generate_for_schemas(
+                        schemas={step.table: request_schema},
+                        prompts={step.table: prompt},
+                        sample_sizes={step.table: len(chunk)},
+                        **{**kwargs, "batch_size": len(chunk)},
+                    )
+                    part = enriched.get(step.table)
+                    self._validate_enrichment_chunk(step.table, schema, chunk_keys, part)
+                    replaced.append(part)
+            except Exception:  # A failed repair keeps the rows as they were; the checks report them.
+                break
+            retried += len(keys)
+            fresh = pd.concat(replaced, ignore_index=True)
+            fresh[_ROW_KEY_FIELD] = fresh[_ROW_KEY_FIELD].astype(str)
+            generated[_ROW_KEY_FIELD] = generated[_ROW_KEY_FIELD].astype(str)
+            kept = generated[~generated[_ROW_KEY_FIELD].isin(set(fresh[_ROW_KEY_FIELD]))]
+            generated = pd.concat([kept, fresh[kept.columns]], ignore_index=True)
+            tables[step.table] = self._merge_enrichment_table(definition, step.table, ledger, schema, row_keys, generated)
+        if first:
+            instances = [str(value) for value in tables[step.table][instance_field].tolist()]
+            still = self._failing_rows(definition, tables, step.table, done)
+            remaining = {key for key, instance in zip(row_keys, instances) if instance in still} & first
+            repairs[step.table] = {"retried": retried, "fixed": len(first - remaining), "stillFailing": len(remaining)}
 
     def plan(
         self,

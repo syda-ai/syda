@@ -222,6 +222,10 @@ export function EvaluationsEditor({ scenario, onChange }: { scenario: ScenarioCo
         <CardDescription>Rules Syda checks against every generated row, under Declared rule checks.{rulesOn ? "" : " Declared rule checks is off, so these won't run."}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
+        <div className="flex flex-col gap-1 rounded-xl border p-3">
+          <Toggle checked={scenario.autoFix !== false} label="Auto-fix rows that break a check" onChange={(autoFix) => onChange({ ...scenario, autoFix })} />
+          <p className="text-xs text-muted-foreground">While generating, rows that break one of these checks are generated again (at most twice) with the problem explained to the model. Adds a little model cost; the report says how many rows were fixed.</p>
+        </div>
         {conflicts.length > 0 && (
           <div className="rounded-xl border border-warning/40 bg-warning/5 p-3 text-sm" role="status">
             <p className="font-medium text-warning">{conflicts.length === 1 ? "These checks can't all pass" : `${conflicts.length} conflicts: these checks can't all pass`}</p>

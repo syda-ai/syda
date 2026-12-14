@@ -29,6 +29,7 @@ export function ScenarioTests({ scenario, onAddCheck, onOpenEditor }: {
           <span className="text-muted-foreground">
             {tests.checkCount} {tests.checkCount === 1 ? "check" : "checks"} + {tests.builtInCount} built-in · {tests.mustPassCount} must pass
             {tests.offCount ? ` · ${tests.offCount} off` : ""}
+            {scenario.autoFix === false ? " · Auto-fix off" : " · Auto-fix on"}
           </span>
           <span aria-hidden className="ml-auto text-muted-foreground transition-transform group-open:rotate-180">▾</span>
         </summary>

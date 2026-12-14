@@ -208,3 +208,32 @@ def test_model_generation_sets_an_output_token_limit(monkeypatch, tmp_path):
             output_dir=tmp_path, update_job=lambda *_: None,
         )
     assert seen["max_tokens"] == 20000
+
+
+@pytest.mark.parametrize("auto_fix,attempts", [(True, 2), (False, 0)])
+def test_model_runs_auto_fix_rows_that_break_checks_and_report_it(monkeypatch, tmp_path, auto_fix, attempts):
+    from syda.scenarios import ScenarioEngine
+
+    seen = {}
+    original = ScenarioEngine.generate
+
+    def recording_generate(self, definition, count, **kwargs):
+        seen["attempts"] = kwargs.get("repair_attempts")
+        result = original(self, definition, count, **{**kwargs, "repair_attempts": 0})
+        result.repairs = {"T": {"retried": 3, "fixed": 2, "stillFailing": 1}} if kwargs.get("repair_attempts") else {}
+        return result
+
+    monkeypatch.setattr(generation, "SyntheticDataGenerator", lambda model_config: generation._LocalTableGenerator())
+    monkeypatch.setattr(ScenarioEngine, "generate", recording_generate)
+    scenario = ScenarioConfiguration.model_validate({
+        "title": "Fix", "description": "Auto-fix", "recordCount": 2, "autoFix": auto_fix,
+        "secondaryMetric": {"label": "Tables", "value": "1"}, "workflow": ["T"], "rules": [],
+        "schemas": {"T": {"id": {"type": "integer", "constraints": {"primary_key": True}}, "note": "text"}},
+    })
+    updates = []
+    generation.run_generation(
+        "test-job", scenario, {"id": "anthropic", "model": "m", "key": "k"},
+        output_dir=tmp_path, update_job=lambda _job, update: updates.append(update),
+    )
+    assert seen["attempts"] == attempts
+    assert updates[-1]["stats"]["autoFix"] == ({"retried": 3, "fixed": 2, "stillFailing": 1} if auto_fix else None)
