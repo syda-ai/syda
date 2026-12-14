@@ -150,6 +150,7 @@ def test_schema_diagnostic_cap_keeps_exact_totals_and_reports_omissions():
 def test_generation_withholds_files_when_reference_code_check_fails(monkeypatch, tmp_path, code, expected_status):
     scenario = ScenarioConfiguration.model_validate({
         "title": "Diagnosis codes", "description": "Reference list quality gate",
+        "evaluations": {"semantic_correctness": {"mustPass": True}},
         "recordCount": 1, "secondaryMetric": {"label": "Tables", "value": "1"},
         "workflow": ["Encounter"], "rules": [],
         "schemas": {"Encounter": {

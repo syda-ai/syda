@@ -179,25 +179,36 @@ dataset. To inspect existing data without generating or exporting anything, use
 `ScenarioEngine.validate_causal_workflow(definition, tables)` to obtain check
 results and structured violations.
 
-The platform persists failed evaluations as failed jobs, retains their JSON/HTML
-reports at `/api/evaluation/{job_id}/report`, and blocks dataset previews and
-downloads. Rejected data is not exported as CSV. The run's Evaluation tab remains
-available so users can inspect the rule, table, instance, and reason before retrying.
+The platform reports every evaluation, but only a failed **must-pass** evaluation
+withholds the files. By default referential integrity and scenario coverage must
+pass; the others only report. A scenario's `evaluations` setting changes this per
+evaluation key, e.g. `{"declared_rules": {"mustPass": true}, "privacy_leakage":
+{"enabled": false}}`. Each metric in job stats carries `mustPass`. A run whose
+must-pass evaluation fails is stored as a failed job with its JSON/HTML report at
+`/api/evaluation/{job_id}/report`, and its previews and downloads are blocked; no
+CSV is written. Any other failure leaves a complete run marked "Needs review"
+whose files can be downloaded. The run's Evaluation tab shows the rule, table,
+instance, and reason either way.
 
 The platform also verifies scenario path coverage against the deterministic plan.
 `pathCounts` remains the planned allocation; `pathCoverage` in job stats and the
 evaluation report lists each path's expected and observed instance counts, status,
 and any missing or extra step rows. The observed counts come from generated
-`scenario_instance_id` and `scenario_path` values. A mismatch fails the quality
-gate and appears in the violation report. Every declared path needs at least one
+`scenario_instance_id` and `scenario_path` values. A mismatch fails this
+must-pass evaluation and appears in the violation report. Every declared path needs at least one
 instance. If a path was allocated zero instances, increase the batch size or
 adjust the path weights. Runs without tracking fields report path coverage as
 `not_evaluated`.
 
-The privacy check counts distinct subjects within each quasi-identifier group
-when a recognized subject ID is present, such as `patient_id`. Repeated claims
-for the same patient contribute one subject. The reported risk percentage is
-the share of evaluated rows in undersized groups.
+The privacy check looks for generated rows that copy a real row. Generation never
+sees the reference sample, and without one every row is made up, so the check
+reports "No real data used" and is not evaluated. With a reference sample, each
+reference table is compared with the generated table of the same name on the
+columns they share, ignoring IDs, keys and Syda's tracking columns. A generated
+row counts as a copy when all of those columns match the same real row (values
+are compared as text, numbers by value). The comparison needs at least three
+shared columns, and the sample's rows must be at least 90% distinct on them;
+otherwise a match would not single out anyone and the table is skipped.
 
 ### Schema semantic checks in the platform
 

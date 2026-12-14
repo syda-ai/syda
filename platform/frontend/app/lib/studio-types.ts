@@ -16,6 +16,8 @@ export interface ScenarioConfiguration {
   checks?: Record<string, unknown>[];
   /** Rows per lifecycle instance for repeating tables; unlisted tables get one (or one per parent row). */
   rowsPerInstance?: Record<string, RowRange>;
+  /** Per-evaluation choices keyed by evaluation key; unlisted evaluations keep their defaults. */
+  evaluations?: Record<string, { enabled?: boolean; mustPass?: boolean | null }>;
 }
 
 export interface RowRange {
@@ -50,7 +52,8 @@ export interface JobStats {
   pathCounts: Record<string, number>;
   pathCoverage?: { path: string; expectedInstances: number; actualInstances: number; status: "pass" | "fail"; detail: string }[];
   evaluationResult: "pass" | "fail" | "partial";
-  evaluationMetrics: { key: string; label: string; status: "pass" | "fail" | "not_evaluated"; value: string; detail: string; violations: number; omittedViolations?: number }[];
+  /** A failed metric with mustPass withholds the files; other failures are reported only. */
+  evaluationMetrics: { key: string; label: string; status: "pass" | "fail" | "not_evaluated"; value: string; detail: string; violations: number; omittedViolations?: number; mustPass?: boolean }[];
   violations?: ViolationRecord[];
 }
 

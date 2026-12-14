@@ -38,6 +38,19 @@ class ScenarioPathConfiguration(BaseModel):
     model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
 
 
+class EvaluationSetting(BaseModel):
+    """How one evaluation is used for a scenario. Unset fields keep the defaults."""
+
+    enabled: bool = True
+    must_pass: Optional[bool] = Field(
+        default=None,
+        alias="mustPass",
+        description="When true, a failed evaluation withholds the files. Unset uses the evaluation's default.",
+    )
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+
+
 class ScenarioConfiguration(BaseModel):
     title: str = Field(description="Title of the synthetic data scenario")
     description: str = Field(description="Summary description of what the dataset models")
@@ -74,6 +87,13 @@ class ScenarioConfiguration(BaseModel):
             "Map each table name to an object of field definitions and optional __foreign_keys__. "
             "Every table value must be an object, never null. Field definitions are a type string "
             "or an object such as {type: date, constraints: {...}}."
+        ),
+    )
+    evaluations: Dict[str, EvaluationSetting] = Field(
+        default_factory=dict,
+        description=(
+            "Per-evaluation settings keyed by evaluation key, e.g. {'privacy_leakage': {'enabled': false}}. "
+            "Evaluations not listed use their defaults."
         ),
     )
 
@@ -173,6 +193,8 @@ class EvaluationMetric(BaseModel):
         exclude_if=lambda value: value is None,
     )
     omitted_violations: int = Field(default=0, alias="omittedViolations", ge=0)
+    # A failed must-pass evaluation withholds the files; any other failure is reported only.
+    must_pass: bool = Field(default=False, alias="mustPass")
 
     model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
 

@@ -55,24 +55,6 @@ function displayStatus(metric: EvaluationMetric): DisplayStatus {
   return metric.status;
 }
 
-function privacySummary(metric: EvaluationMetric) {
-  const value = /k=(\d+);\s*risk=([\d.]+)%/i.exec(metric.value);
-  const evaluated = /Evaluated\s+([\d,]+)\s+records\s+using\s+(.+?)\.(?:\s|$)/i.exec(metric.detail);
-  const threshold = /smaller than\s+(\d+)/i.exec(metric.detail);
-  const source = evaluated?.[2];
-  const sourceParts = source ? /^(.+?)\s+\((.+)\)$/.exec(source) : null;
-
-  return {
-    evaluatedRecords: evaluated?.[1],
-    minimumK: value?.[1],
-    risk: value?.[2],
-    threshold: threshold?.[1],
-    quasiIdentifiers: sourceParts
-      ? `${sourceParts[1]}: ${sourceParts[2].split(",").map((item) => item.trim()).join(" + ")}`
-      : source,
-  };
-}
-
 export function EvaluationReport({ stats, jobId }: { stats?: JobStats; jobId?: string }) {
   const { resolvedTheme } = useTheme();
 
@@ -92,12 +74,8 @@ export function EvaluationReport({ stats, jobId }: { stats?: JobStats; jobId?: s
     );
   }
 
-  const privacyMetric = stats.evaluationMetrics.find((metric) => metric.key === "privacy_leakage");
-  const showPrivacyFailure = privacyMetric?.status === "fail";
-  const privacy = privacyMetric ? privacySummary(privacyMetric) : undefined;
-  const displayedMetrics = showPrivacyFailure
-    ? stats.evaluationMetrics.filter((metric) => metric.key !== "privacy_leakage")
-    : stats.evaluationMetrics;
+  const failed = stats.evaluationMetrics.filter((metric) => metric.status === "fail");
+  const withheldBy = failed.filter((metric) => metric.mustPass);
   const reportPassed = stats.evaluationResult === "pass";
   const reportFailed = stats.evaluationResult === "fail";
 
@@ -115,52 +93,30 @@ export function EvaluationReport({ stats, jobId }: { stats?: JobStats; jobId?: s
         </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        {showPrivacyFailure && privacyMetric && privacy && (
-          <section className="rounded-xl border border-destructive/40 bg-destructive/5 p-4" role="alert" aria-labelledby="privacy-failure-title">
+        {failed.length > 0 && (
+          <section
+            className={withheldBy.length ? "rounded-xl border border-destructive/40 bg-destructive/5 p-4" : "rounded-xl border border-warning/40 bg-warning/5 p-4"}
+            role="alert"
+          >
             <div className="flex items-start gap-3">
-              <HugeiconsIcon className="mt-0.5 shrink-0 text-destructive" icon={AlertCircleIcon} strokeWidth={2} />
-              <div>
-                <Badge variant="destructive">Privacy check failed</Badge>
-                <h3 className="mt-3 text-lg font-semibold" id="privacy-failure-title">
-                  {privacy.evaluatedRecords
-                    ? `${privacyMetric.violations.toLocaleString()} of ${privacy.evaluatedRecords} evaluated records are vulnerable`
-                    : `${privacyMetric.violations.toLocaleString()} vulnerable records detected`}
+              <HugeiconsIcon className={withheldBy.length ? "mt-0.5 shrink-0 text-destructive" : "mt-0.5 shrink-0 text-warning"} icon={AlertCircleIcon} strokeWidth={2} />
+              <div className="min-w-0">
+                <h3 className="font-semibold">
+                  {withheldBy.length
+                    ? `Files withheld: ${withheldBy.map((metric) => metric.label).join(", ")} must pass`
+                    : `${failed.length} evaluation${failed.length === 1 ? "" : "s"} failed. The files were kept`}
                 </h3>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  {privacy.evaluatedRecords
-                    ? `The privacy check evaluated ${privacy.evaluatedRecords} records from ${stats.recordsGenerated.toLocaleString()} total generated rows.`
-                    : privacyMetric.detail}
+                  {withheldBy.length
+                    ? "A must-pass evaluation failed, so the data was not saved. Fix the scenario or turn off Must pass for it, then generate again."
+                    : "None of the failed evaluations must pass, so you can download the data and review the failures below."}
                 </p>
+                <ul className="mt-2 flex flex-col gap-1 text-sm">
+                  {failed.map((metric) => (
+                    <li key={metric.key}><span className="font-medium">{metric.label}</span>: {metric.value}</li>
+                  ))}
+                </ul>
               </div>
-            </div>
-
-            <dl className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              <div className="rounded-lg border bg-background/60 p-3">
-                <dt className="text-xs text-muted-foreground">Minimum group size</dt>
-                <dd className="mt-1 text-xl font-semibold tabular-nums">{privacy.minimumK ? `k = ${privacy.minimumK}` : privacyMetric.value}</dd>
-                {privacy.threshold && <p className="mt-1 text-xs text-destructive">Required: k ≥ {privacy.threshold}</p>}
-              </div>
-              <div className="rounded-lg border bg-background/60 p-3">
-                <dt className="text-xs text-muted-foreground">Vulnerable records</dt>
-                <dd className="mt-1 text-xl font-semibold tabular-nums">
-                  {privacyMetric.violations.toLocaleString()}{privacy.evaluatedRecords ? ` of ${privacy.evaluatedRecords}` : ""}
-                </dd>
-                <p className="mt-1 text-xs text-muted-foreground">Records below the k threshold</p>
-              </div>
-              <div className="rounded-lg border bg-background/60 p-3">
-                <dt className="text-xs text-muted-foreground">Privacy risk</dt>
-                <dd className="mt-1 text-xl font-semibold tabular-nums">{privacy.risk ? `${privacy.risk}%` : privacyMetric.value}</dd>
-                <p className="mt-1 text-xs text-muted-foreground">Vulnerable ÷ evaluated</p>
-              </div>
-              <div className="rounded-lg border bg-background/60 p-3">
-                <dt className="text-xs text-muted-foreground">Quasi-identifiers</dt>
-                <dd className="mt-1 break-words text-sm font-medium">{privacy.quasiIdentifiers ?? "See evaluation detail"}</dd>
-              </div>
-            </dl>
-
-            <div className="mt-4 rounded-lg border bg-background/40 p-3">
-              <h4 className="text-sm font-medium">How this was calculated</h4>
-              <p className="mt-1 text-xs text-muted-foreground">{privacyMetric.detail}</p>
             </div>
           </section>
         )}
@@ -198,20 +154,23 @@ export function EvaluationReport({ stats, jobId }: { stats?: JobStats; jobId?: s
           <div className="border-l pl-3"><dt className="text-xs text-muted-foreground">Total violations</dt><dd className="mt-1 text-lg font-semibold tabular-nums">{stats.flaggedRecords}</dd></div>
         </dl>
         <div className="flex items-center justify-between gap-3">
-          <h3 className="text-sm font-medium">{showPrivacyFailure ? "Other quality checks" : "Quality checks"}</h3>
-          {showPrivacyFailure && <span className="text-xs text-muted-foreground">Privacy result summarized above</span>}
+          <h3 className="text-sm font-medium">Evaluations</h3>
+          <span className="text-xs text-muted-foreground">Only a failed must-pass evaluation withholds the files</span>
         </div>
         <Table>
           <TableHeader>
             <TableRow><TableHead>Metric</TableHead><TableHead>Status</TableHead><TableHead>Value</TableHead><TableHead>Violations</TableHead><TableHead>Detail</TableHead></TableRow>
           </TableHeader>
           <TableBody>
-            {displayedMetrics.map((metric) => {
+            {stats.evaluationMetrics.map((metric) => {
               const status = displayStatus(metric);
               const presentation = statusPresentation[status];
               return (
                 <TableRow className={metric.status === "not_evaluated" ? "bg-muted/20" : undefined} key={metric.key}>
-                  <TableCell className="font-medium">{metric.label}</TableCell>
+                  <TableCell className="font-medium">
+                    {metric.label}
+                    {metric.mustPass && <Badge className="ml-2" variant="outline">Must pass</Badge>}
+                  </TableCell>
                   <TableCell>
                     <StatusBadge sign={presentation.sign} tone={presentation.tone}>
                       {presentation.label}

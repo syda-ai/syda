@@ -31,8 +31,10 @@ _TEST_USER = User(
 )
 
 
-@pytest.mark.parametrize("amount,expected_status", [(0, "failed"), (25, "complete")])
-def test_worker_enforces_causal_gate_and_retains_report(monkeypatch, tmp_path, amount, expected_status):
+@pytest.mark.parametrize("amount,must_pass,expected_status", [
+    (0, True, "failed"), (0, None, "complete"), (25, None, "complete"),
+])
+def test_worker_enforces_causal_gate_and_retains_report(monkeypatch, tmp_path, amount, must_pass, expected_status):
     scenario = _scenario(record_count=3, paths=[{
         "name": "paid", "steps": ["Parent", "Child"], "weight": 1,
         "overrides": {"Parent": {"status": "paid", "amount": amount}},
@@ -42,12 +44,16 @@ def test_worker_enforces_causal_gate_and_retains_report(monkeypatch, tmp_path, a
         "name": "positive_payment<script>", "kind": "semantic_invariant", "table": "Parent",
         "condition": "status == 'paid'", "assertion": "amount > 0",
     }]
+    if must_pass:
+        scenario["evaluations"] = {"declared_rules": {"mustPass": True}}
     with _client(monkeypatch, tmp_path) as client:
         response = client.post("/api/generate", json={"scenario": scenario})
         assert response.status_code == 200
         job_id = response.json()["jobId"]
         job = client.get(f"/api/status/{job_id}").json()
         assert job["status"] == expected_status
+        rules = next(m for m in job["stats"]["evaluationMetrics"] if m["key"] == "declared_rules")
+        assert rules["mustPass"] is bool(must_pass)
         report = client.get(f"/api/evaluation/{job_id}/report")
         assert report.status_code == 200
         html_report = client.get(f"/api/evaluation/{job_id}/report?format=html")
@@ -64,6 +70,13 @@ def test_worker_enforces_causal_gate_and_retains_report(monkeypatch, tmp_path, a
             assert not list((tmp_path / "jobs").rglob("*.csv"))
             with database.SessionLocal() as db:
                 assert db.get(JobRecord, job_id).attempt_count == 1
+            assert "Declared rule checks must pass" in job["currentStage"]
+        elif amount == 0:
+            # Nothing blocks by default: the failure is reported and the files are kept.
+            assert job["stats"]["evaluationResult"] == "fail"
+            assert report.json()["violations"][0]["rule"] == "positive_payment<script>"
+            assert "some evaluations failed" in job["currentStage"]
+            assert client.get(f"/api/download/{job_id}").status_code == 200
         else:
             assert report.json()["violations"] == []
             assert job["stats"]["evaluationResult"] == "partial"
@@ -157,6 +170,7 @@ def test_generation_reports_and_downloads_the_rows_it_created(monkeypatch, tmp_p
             "violations": 0,
             "omittedViolations": 0,
             "fieldResults": [],
+            "mustPass": False,
         }
         declared_rules = next(
             metric for metric in stats["evaluationMetrics"]
@@ -167,15 +181,11 @@ def test_generation_reports_and_downloads_the_rows_it_created(monkeypatch, tmp_p
             metric for metric in stats["evaluationMetrics"]
             if metric["key"] == "privacy_leakage"
         )
-        assert privacy == {
-            "key": "privacy_leakage",
-            "label": "Privacy leakage risk",
-            "status": "not_evaluated",
-            "value": "No quasi-identifiers detected",
-            "detail": "No populated table contains a recognized quasi-identifier column.",
-            "violations": 0,
-            "omittedViolations": 0,
-        }
+        assert privacy["status"] == "not_evaluated"
+        assert privacy["value"] == "No real data used"
+        assert privacy["label"] == "Privacy: copies of real rows"
+        must_pass = {m["key"] for m in stats["evaluationMetrics"] if m["mustPass"]}
+        assert must_pass == {"referential_integrity", "scenario_coverage"}
 
         download = client.get(result["downloadUrl"])
         assert download.status_code == 200
@@ -229,7 +239,8 @@ def test_generation_reports_and_downloads_the_rows_it_created(monkeypatch, tmp_p
         assert '<meta name="viewport"' in inline_report.text
         assert "Metric scorecards" in inline_report.text
         assert "Quality status chart" in inline_report.text
-        assert "Privacy leakage risk" in inline_report.text
+        assert "Privacy: copies of real rows" in inline_report.text
+        assert "Must pass: files are withheld if it fails" in inline_report.text
         assert "Statistical similarity" in inline_report.text
         assert '<html lang="en" data-theme="light">' in inline_report.text
         assert 'class="report-brand"' in inline_report.text
@@ -269,79 +280,70 @@ def test_generation_reports_and_downloads_the_rows_it_created(monkeypatch, tmp_p
         assert invalid_theme.status_code == 422
 
 
-def test_privacy_leakage_passes_when_every_equivalence_class_has_three_records():
-    records = pd.DataFrame(
-        {
-            "age": [30, 30, 30, 45, 45, 45],
-            "gender": ["F", "F", "F", "M", "M", "M"],
-            "diagnosis": ["A", "B", "C", "D", "E", "F"],
-        }
-    )
-    original = records.copy(deep=True)
-
-    metric = generation._privacy_leakage_metric({"Patient": records})
-
-    assert metric.status == "pass"
-    assert metric.value == "k=3; risk=0.0%"
-    assert metric.violations == 0
-    assert "Patient (age, gender)" in metric.detail
-    pd.testing.assert_frame_equal(records, original)
+def test_privacy_is_not_checked_without_real_data():
+    patients = pd.DataFrame({"dob": ["1980-01-02", "1975-03-04"], "gender": ["F", "M"]})
+    metric = generation._privacy_leakage_metric({"Patient": patients})
+    assert (metric.status, metric.value, metric.violations) == ("not_evaluated", "No real data used", 0)
+    assert "no real person can appear" in metric.detail
 
 
-def test_privacy_leakage_fails_and_counts_vulnerable_records():
-    records = pd.DataFrame(
-        {
-            "age": [30, 30, 30, 30, 30, 40],
-            "gender": ["F", "F", "F", "M", "M", "M"],
-        }
-    )
-
-    metric = generation._privacy_leakage_metric({"Patient": records})
-
+def test_privacy_counts_generated_rows_that_copy_a_real_row():
+    schemas = {"Member": {
+        "member_id": {"type": "integer", "constraints": {"primary_key": True}},
+        "plan_id": "integer", "dob": "date", "gender": "text", "zip": "text", "premium": "float",
+        "__foreign_keys__": {"plan_id": "Plan.plan_id"},
+    }}
+    real = [
+        {"member_id": 900, "plan_id": 7, "dob": "1980-01-02", "gender": "F", "zip": "10001", "premium": "50"},
+        {"member_id": 901, "plan_id": 7, "dob": "1975-03-04", "gender": "M", "zip": "60601", "premium": "75.5"},
+    ]
+    generated = pd.DataFrame({
+        # IDs and keys differ, but row 1 repeats a real member's details (50.0 equals "50").
+        "member_id": [1, 2, 3], "plan_id": [1, 2, 3],
+        "dob": ["1980-01-02", "1975-03-04", "1990-05-06"],
+        "gender": ["F", "F", "M"], "zip": ["10001", "60601", "94105"], "premium": [50.0, 75.5, 20.0],
+    })
+    metric = generation._privacy_leakage_metric({"Member": generated}, schemas, {"member": real})
     assert metric.status == "fail"
-    assert metric.value == "k=1; risk=50.0%"
-    assert metric.violations == 3
-    assert "3 records are in equivalence classes smaller than 3" in metric.detail
+    assert metric.violations == 1
+    assert metric.value == "1 of 3 rows copy a real row"
+    assert "Member (dob, gender, zip, premium)" in metric.detail
+
+    generated.loc[0, "zip"] = "10002"
+    assert generation._privacy_leakage_metric({"Member": generated}, schemas, {"Member": real}).status == "pass"
 
 
-def test_privacy_leakage_is_not_evaluated_without_quasi_identifiers():
-    metric = generation._privacy_leakage_metric(
-        {"Claim": pd.DataFrame({"claim_id": [1, 2, 3], "status": ["paid"] * 3})}
+def test_privacy_skips_samples_that_cannot_single_anyone_out():
+    generated = pd.DataFrame({"gender": ["F", "M"], "state": ["NY", "IL"], "plan": ["gold", "silver"], "member_id": [1, 2]})
+    too_few = [{"gender": "F", "state": "NY", "member_id": 5}]
+    metric = generation._privacy_leakage_metric({"Member": generated}, {}, {"Member": too_few})
+    assert metric.status == "not_evaluated" and "only 2 shared non-key columns" in metric.detail
+
+    alike = [{"gender": "F", "state": "NY", "plan": "gold"}] * 4
+    metric = generation._privacy_leakage_metric({"Member": generated}, {}, {"Member": alike})
+    assert metric.status == "not_evaluated" and "not distinct" in metric.detail
+
+
+def test_switched_off_evaluations_do_not_count_and_must_pass_follows_the_scenario():
+    scenario = generation.ScenarioConfiguration.model_validate({
+        "title": "Settings", "description": "Evaluation settings", "recordCount": 2,
+        "secondaryMetric": {"label": "Tables", "value": "1"}, "workflow": ["Patient"], "rules": [],
+        "schemas": {"Patient": {"id": {"type": "integer", "constraints": {"primary_key": True}},
+                                "name": {"type": "text", "constraints": {"unique": True}}}},
+        "evaluations": {"semantic_correctness": {"enabled": False},
+                        "referential_integrity": {"mustPass": False},
+                        "declared_rules": {"mustPass": True}},
+    })
+    frames = {"Patient": pd.DataFrame({"id": [1, 2], "name": ["same", "same"]})}
+    metrics, result, violations, records = generation._evaluation_metrics(
+        frames, scenario.schemas, scenario, return_details=True,
     )
-
-    assert metric.status == "not_evaluated"
-    assert metric.value == "No quasi-identifiers detected"
-    assert metric.violations == 0
-
-
-def test_evaluation_metrics_include_computed_privacy_result():
-    scenario = generation.ScenarioConfiguration.model_validate(
-        {
-            "title": "Privacy evaluation",
-            "description": "Evaluate a generated patient table",
-            "recordCount": 3,
-            "secondaryMetric": {"label": "Tables", "value": "1"},
-            "workflow": ["Patient"],
-            "rules": [],
-            "schemas": {"Patient": {"age": "integer", "gender": "text"}},
-        }
-    )
-    metrics, result, violations = generation._evaluation_metrics(
-        {
-            "Patient": pd.DataFrame(
-                {"age": [30, 30, 30], "gender": ["F", "F", "F"]}
-            )
-        },
-        scenario.schemas or {},
-        scenario,
-    )
-
-    privacy = next(metric for metric in metrics if metric.key == "privacy_leakage")
-    assert privacy.status == "pass"
-    assert privacy.value == "k=3; risk=0.0%"
-    assert privacy.violations == 0
-    assert result == "partial"
-    assert violations == 0
+    by_key = {metric.key: metric for metric in metrics}
+    assert by_key["semantic_correctness"].value == "Switched off"
+    assert by_key["semantic_correctness"].status == "not_evaluated"
+    assert not any(record.rule.startswith("schema.") for record in records)
+    assert violations == 0 and result != "fail"
+    assert {key for key, metric in by_key.items() if metric.must_pass} == {"scenario_coverage", "declared_rules"}
 
 
 def test_generation_evaluates_reference_data_and_surfaces_reports(monkeypatch, tmp_path):
@@ -493,6 +495,7 @@ def test_schema_semantic_failure_is_reported_and_blocks_download(monkeypatch, tm
     scenario["schemas"]["Parent"]["name"] = {
         "type": "text", "constraints": {"unique": True},
     }
+    scenario["evaluations"] = {"semantic_correctness": {"mustPass": True}}
     with _client(monkeypatch, tmp_path) as client:
         response = client.post("/api/generate", json={"scenario": scenario})
         assert response.status_code == 200
@@ -1063,16 +1066,6 @@ def test_preview_pages_one_table_filtered_by_column_value(monkeypatch, tmp_path)
         assert client.get(f"/api/preview/{job_id}?table=Child").status_code == 404
 
 
-def test_privacy_leakage_counts_distinct_patients_in_a_claim_group():
-    claims = pd.DataFrame({"patient_id": [42, 42, 42], "age": [40, 40, 40]})
-    metric = generation._privacy_leakage_metric({"Claim": claims})
-    assert metric.status == "fail"
-    assert metric.value == "k=1; risk=100.0%"
-
-    claims["patient_id"] = [42, 43, 44]
-    assert generation._privacy_leakage_metric({"Claim": claims}).status == "pass"
-
-
 def _claims_demo(count: int, amount: int) -> dict:
     return {
         "title": "Synthetic claims outcomes",
@@ -1120,7 +1113,9 @@ def _claims_demo(count: int, amount: int) -> dict:
 
 @pytest.mark.parametrize(
     "count, amount, expected, missing_paths",
-    [(12, 100, "pass", set()), (12, 0, "fail", set()), (1, 100, "fail", {"denied", "review"})],
+    # The reference sample has only "age", too little to tell a copied patient, so privacy stays
+    # unchecked and a clean run is "partial". Only missing paths (coverage must pass) withhold files.
+    [(12, 100, "partial", set()), (12, 0, "fail", set()), (1, 100, "fail", {"denied", "review"})],
 )
 def test_claims_evaluation_reports_integrate_all_metrics(
     monkeypatch, tmp_path, count, amount, expected, missing_paths,
@@ -1177,13 +1172,15 @@ def test_claims_evaluation_reports_integrate_all_metrics(
             assert metrics["semantic_correctness"]["status"] == "fail"
             assert "schema.amount.min" in html_report
             assert "payment_is_positive" in html_report
-        if expected == "pass":
-            assert all(metric["status"] == "pass" for metric in metrics.values())
-            assert status["status"] == "complete"
-            assert client.get(f"/api/download/{job_id}?table=Claim&format=json").status_code == 200
-        else:
+        assert metrics["privacy_leakage"]["value"] == "Nothing to compare"
+        if expected == "partial":
+            assert all(metric["status"] == "pass" for key, metric in metrics.items() if key != "privacy_leakage")
+        if missing_paths:
             assert status["status"] == "failed"
             assert client.get(f"/api/download/{job_id}").status_code == 409
+        else:
+            assert status["status"] == "complete"
+            assert client.get(f"/api/download/{job_id}?table=Claim&format=json").status_code == 200
 
 
 def test_validation_accepts_sql_style_rules_and_rejects_unknown_fields(monkeypatch, tmp_path):

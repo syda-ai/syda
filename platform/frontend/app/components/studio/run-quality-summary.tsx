@@ -10,28 +10,6 @@ type RunQualitySummaryProps = {
   presentation?: "default" | "run-detail";
 };
 
-type EvaluationMetric = JobStats["evaluationMetrics"][number];
-
-function privacySummary(metric: EvaluationMetric) {
-  const value = /k=(\d+);\s*risk=([\d.]+)%/i.exec(metric.value);
-  const evaluated = /Evaluated\s+([\d,]+)\s+records\s+using\s+(.+?)\.(?:\s|$)/i.exec(metric.detail);
-  const threshold = /smaller than\s+(\d+)/i.exec(metric.detail);
-  const source = evaluated?.[2];
-  const sourceParts = source ? /^(.+?)\s+\((.+)\)$/.exec(source) : null;
-
-  return {
-    evaluatedRecords: evaluated?.[1],
-    minimumK: value?.[1],
-    risk: value?.[2],
-    threshold: threshold?.[1],
-    sourceName: sourceParts?.[1],
-    quasiIdentifiers: sourceParts?.[2]
-      .split(",")
-      .map((item) => item.trim())
-      .join(" + "),
-  };
-}
-
 export function RunQualitySummary({
   stats,
   scenario,
@@ -66,11 +44,7 @@ export function RunQualitySummary({
 
   const failures = stats.evaluationMetrics.filter(m => m.status === "fail");
   const unchecked = stats.evaluationMetrics.filter(m => m.status === "not_evaluated");
-  const privacyMetric = stats.evaluationMetrics.find((metric) => metric.key === "privacy_leakage");
-  const privacyFailed = privacyMetric?.status === "fail";
-  const privacyPassed = privacyMetric?.status === "pass";
-  const otherFailures = failures.filter((metric) => metric.key !== "privacy_leakage");
-  const privacy = privacyMetric ? privacySummary(privacyMetric) : undefined;
+  const withheldBy = failures.filter((metric) => metric.mustPass);
   const integrityPassed = stats.referentialIntegrity === "100%" || stats.referentialIntegrity === "100.0%";
   const evaluationLabel = stats.evaluationResult === "partial" ? "Partial evaluation" : `Evaluation ${stats.evaluationResult}`;
 
@@ -94,52 +68,12 @@ export function RunQualitySummary({
       </StatusBadge>
     </div>
 
-    {privacyFailed && privacyMetric && privacy && (
-      <div className="flex flex-col gap-2 rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-xs sm:flex-row sm:items-center sm:justify-between" role="alert">
-        <div className="min-w-0">
-          <p className="flex items-center gap-1.5 font-medium text-destructive">
-            <HugeiconsIcon className="shrink-0" icon={AlertCircleIcon} size={18} strokeWidth={2} />
-            Privacy leakage risk
-          </p>
-          <p className="mt-1 font-medium">
-            {privacy.evaluatedRecords
-              ? `${privacyMetric.violations.toLocaleString()} of ${privacy.evaluatedRecords} ${privacy.sourceName ?? "evaluated"} records are vulnerable`
-              : `${privacyMetric.violations.toLocaleString()} vulnerable records detected`}
-          </p>
-          {privacy.quasiIdentifiers && <p className="mt-1 text-muted-foreground">Quasi-identifiers: {privacy.quasiIdentifiers}</p>}
-        </div>
-        <dl className="flex shrink-0 items-center gap-3 border-destructive/30 sm:border-l sm:pl-3">
-          <div>
-            <dt className="sr-only">Minimum group size</dt>
-            <dd className="font-semibold text-destructive">{privacy.minimumK ? `k = ${privacy.minimumK}` : privacyMetric.value}</dd>
-          </div>
-          {privacy.threshold && (
-            <div>
-              <dt className="sr-only">Required group size</dt>
-              <dd className="text-muted-foreground">Required k ≥ {privacy.threshold}</dd>
-            </div>
-          )}
-        </dl>
-      </div>
-    )}
-
-    {privacyPassed && privacyMetric && privacy && (
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs" role="status">
-        <span className="inline-flex items-center gap-1.5 font-semibold text-success">
-          <HugeiconsIcon icon={CheckmarkCircle02Icon} size={18} strokeWidth={2} />
-          Privacy check passed
+    {failures.length > 0 && (
+      <div className={`text-xs ${withheldBy.length ? "text-destructive" : "text-warning"}`} role="alert">
+        <span className="font-medium">
+          {withheldBy.length ? `Files withheld: ${withheldBy.map((metric) => metric.label).join(", ")} must pass. ` : "Failed, files kept: "}
         </span>
-        <span aria-hidden="true" className="hidden h-4 w-px bg-border sm:block" />
-        <span className="font-medium">{privacy.minimumK ? `k = ${privacy.minimumK}` : privacyMetric.value}</span>
-        {privacy.risk && <><span aria-hidden="true" className="hidden h-4 w-px bg-border sm:block" /><span className="text-muted-foreground">Risk {privacy.risk}%</span></>}
-        {privacy.quasiIdentifiers && <><span aria-hidden="true" className="hidden h-4 w-px bg-border sm:block" /><span className="text-muted-foreground">{privacy.quasiIdentifiers}</span></>}
-      </div>
-    )}
-
-    {otherFailures.length > 0 && (
-      <div className="text-xs text-destructive" role="alert">
-        <span className="font-medium">Other validation failures: </span>
-        {otherFailures.map((metric) => `${metric.label} (${metric.violations})`).join(" · ")}
+        {failures.map((metric) => `${metric.label} (${metric.value})`).join(" · ")}
       </div>
     )}
     {unchecked.length > 0 && <p className="text-xs text-muted-foreground">Not evaluated: {unchecked.map(m => m.label).join(" · ")}</p>}

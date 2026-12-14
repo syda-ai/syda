@@ -1,5 +1,6 @@
 """Generation and evaluation, independent of HTTP routes and task transport."""
 import tempfile
+import math
 import time
 import random
 import logging
@@ -29,11 +30,16 @@ from ..models.scenario import (
 from .schema_evaluation import evaluate_schema_constraints, normalize_schema_constraints
 logger = logging.getLogger(__name__)
 
-_K_ANONYMITY_THRESHOLD = 3
-_SUBJECT_ID_NAMES = ("patient_id", "member_id", "person_id", "customer_id")
-_QUASI_IDENTIFIER_NAMES = frozenset(
-    {"age", "birth_date", "date_of_birth", "dob", "gender", "postal_code", "sex", "zip", "zip_code"}
+# Every evaluation reports; only a failed must-pass evaluation withholds the files.
+EVALUATION_KEYS = (
+    "statistical_similarity", "semantic_correctness", "causal_consistency", "scenario_coverage",
+    "privacy_leakage", "referential_integrity", "declared_rules",
 )
+MUST_PASS_BY_DEFAULT = frozenset({"referential_integrity", "scenario_coverage"})
+# A copy needs this many shared descriptive columns, and the sample's rows must be this distinct on them.
+_PRIVACY_MIN_COLUMNS = 3
+_PRIVACY_DISTINCT_SHARE = 0.9
+_PRIVACY_BOOKKEEPING_COLUMNS = frozenset({"scenario_instance_id", "scenario_path"})
 
 class _PendingUniqueValues:
     """Stage one call's allocations without copying the accumulated value pool."""
@@ -401,62 +407,121 @@ def _temporal_consistency(
     return f"{consistency:.1f}%", violations, checked
 
 
-def _privacy_leakage_metric(dfs: Dict[str, pd.DataFrame]) -> EvaluationMetric:
-    """Measure k-anonymity using recognized quasi-identifier columns."""
-    evaluated_records = 0
-    vulnerable_records = 0
-    minimum_k: Optional[int] = None
-    detected_columns: list[str] = []
+def _privacy_cell(value: Any) -> str:
+    """Compare CSV text and generated values alike: 50, 50.0 and "50" are the same cell."""
+    if value is None or (isinstance(value, float) and math.isnan(value)) or value is pd.NaT:
+        return ""
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, (int, float)):
+        return f"{float(value):.10g}"
+    text = str(value).strip()
+    try:
+        return f"{float(text):.10g}"
+    except ValueError:
+        return text.lower()
 
-    for table_name, df in dfs.items():
-        if df is None or df.empty:
+
+def _identity_free_columns(schema: Dict[str, Any], columns) -> list[str]:
+    """Columns that describe a person or thing, not keys Syda assigns itself."""
+    foreign_keys = set((schema or {}).get("__foreign_keys__", {}) or {})
+    kept = []
+    for column in columns:
+        name = str(column)
+        lowered = name.lower()
+        field = (schema or {}).get(name)
+        constraints = field.get("constraints", {}) if isinstance(field, dict) else {}
+        if (
+            name.startswith("__") or lowered in _PRIVACY_BOOKKEEPING_COLUMNS or name in foreign_keys
+            or constraints.get("primary_key") or lowered == "id" or lowered.endswith("_id")
+        ):
             continue
-        quasi_identifiers = [
-            column for column in df.columns
-            if str(column).lower() in _QUASI_IDENTIFIER_NAMES
-        ]
-        if not quasi_identifiers:
-            continue
+        kept.append(name)
+    return kept
 
-        columns_by_name = {str(column).lower(): column for column in df}
-        subject_id = next(
-            (columns_by_name[name] for name in _SUBJECT_ID_NAMES if name in columns_by_name), None,
-        )
-        groups = df.groupby(quasi_identifiers, dropna=False, sort=False, observed=True)
-        if subject_id is None:
-            group_sizes = groups[quasi_identifiers[0]].transform("size")
-            subject_detail = ""
-        else:
-            group_sizes = groups[subject_id].transform("nunique")
-            subject_detail = f"; distinct subjects by {subject_id}"
-        table_minimum_k = int(group_sizes.min())
-        minimum_k = table_minimum_k if minimum_k is None else min(minimum_k, table_minimum_k)
-        evaluated_records += len(df)
-        vulnerable_records += int((group_sizes < _K_ANONYMITY_THRESHOLD).sum())
-        detected_columns.append(f"{table_name} ({', '.join(map(str, quasi_identifiers))}{subject_detail})")
 
-    if minimum_k is None or evaluated_records == 0:
+def _privacy_leakage_metric(
+    dfs: Dict[str, pd.DataFrame],
+    schemas: Optional[Dict[str, Any]] = None,
+    reference_data: Optional[Dict[str, list[Dict[str, Any]]]] = None,
+) -> EvaluationMetric:
+    """Count generated rows that copy a real row from the reference sample.
+
+    Generation never sees the reference sample, and without one no real record is involved,
+    so there is nothing a generated row could reveal about a real person.
+    """
+    label = "Privacy: copies of real rows"
+    if not reference_data:
         return EvaluationMetric(
-            key="privacy_leakage",
-            label="Privacy leakage risk",
-            status="not_evaluated",
-            value="No quasi-identifiers detected",
-            detail="No populated table contains a recognized quasi-identifier column.",
+            key="privacy_leakage", label=label, status="not_evaluated",
+            value="No real data used",
+            detail=(
+                "No reference sample was attached, so every row was made up and no real person can appear "
+                "in this dataset. Attach a sample of real rows to check that none of them is copied."
+            ),
         )
 
-    risk_percentage = 100 * vulnerable_records / evaluated_records
+    schemas = schemas or {}
+    tables_by_name = {str(name).lower(): name for name in dfs}
+    compared: list[str] = []
+    skipped: list[str] = []
+    copied = 0
+    evaluated = 0
+    for reference_table, rows in reference_data.items():
+        table = tables_by_name.get(str(reference_table).lower())
+        generated = dfs.get(table) if table is not None else None
+        if generated is None or generated.empty or not rows:
+            continue
+        reference = pd.DataFrame(rows)
+        shared = [column for column in generated.columns if column in reference.columns]
+        columns = _identity_free_columns(schemas.get(table, {}), shared)
+        if len(columns) < _PRIVACY_MIN_COLUMNS:
+            skipped.append(f"{table} (only {len(columns)} shared non-key column{'s' if len(columns) != 1 else ''})")
+            continue
+        real_rows = list(zip(*(reference[column].map(_privacy_cell) for column in columns)))
+        if len(set(real_rows)) < _PRIVACY_DISTINCT_SHARE * len(real_rows):
+            # Many real rows share the same values, so a match does not single anyone out.
+            skipped.append(f"{table} (the sample's rows are not distinct on {', '.join(columns)})")
+            continue
+        real = set(real_rows)
+        candidates = zip(*(generated[column].map(_privacy_cell) for column in columns))
+        copied += sum(row in real for row in candidates)
+        evaluated += len(generated)
+        compared.append(f"{table} ({', '.join(columns)})")
+
+    if not compared:
+        return EvaluationMetric(
+            key="privacy_leakage", label=label, status="not_evaluated",
+            value="Nothing to compare",
+            detail=(
+                "The reference sample has no table with enough descriptive columns in common with the "
+                f"generated data to tell whether a real row was copied (at least {_PRIVACY_MIN_COLUMNS} "
+                "shared columns, ignoring IDs and keys)."
+                + (f" Skipped: {'; '.join(skipped)}." if skipped else "")
+            ),
+        )
     return EvaluationMetric(
-        key="privacy_leakage",
-        label="Privacy leakage risk",
-        status="pass" if minimum_k >= _K_ANONYMITY_THRESHOLD else "fail",
-        value=f"k={minimum_k}; risk={risk_percentage:.1f}%",
+        key="privacy_leakage", label=label,
+        status="pass" if copied == 0 else "fail",
+        value=f"{copied:,} of {evaluated:,} rows copy a real row",
         detail=(
-            f"Evaluated {evaluated_records} records using {'; '.join(detected_columns)}. "
-            f"{vulnerable_records} records are in equivalence classes smaller than "
-            f"{_K_ANONYMITY_THRESHOLD}."
+            f"Compared generated rows with the reference sample on {'; '.join(compared)}. "
+            "A row counts as a copy when every one of these columns matches the same real row."
+            + (f" Skipped: {'; '.join(skipped)}." if skipped else "")
         ),
-        violations=vulnerable_records,
+        violations=copied,
     )
+
+
+def _evaluation_settings(scenario: ScenarioConfiguration) -> Dict[str, tuple[bool, bool]]:
+    """(enabled, must_pass) for each evaluation key, with the scenario's choices over the defaults."""
+    settings = {}
+    for key in EVALUATION_KEYS:
+        chosen = scenario.evaluations.get(key)
+        enabled = chosen.enabled if chosen else True
+        must_pass = chosen.must_pass if chosen and chosen.must_pass is not None else key in MUST_PASS_BY_DEFAULT
+        settings[key] = (enabled, enabled and must_pass)
+    return settings
 
 
 def _evaluation_metrics(
@@ -469,7 +534,8 @@ def _evaluation_metrics(
 ) -> tuple:
     referential_value, referential_violations = _referential_integrity(dfs, schemas)
     semantic_value, semantic_violations, semantic_checked, semantic_details = evaluate_schema_constraints(dfs, schemas)
-    privacy_metric = _privacy_leakage_metric(dfs)
+    privacy_metric = _privacy_leakage_metric(dfs, schemas, reference_data)
+    settings = _evaluation_settings(scenario)
     statistical_result = evaluate_statistical_similarity(dfs, schemas, reference_data)
     definition = _scenario_definition(scenario, schemas)
     executable_checks = ScenarioEngine.evaluate_checks(definition, dfs)
@@ -549,7 +615,11 @@ def _evaluation_metrics(
     )
 
     violation_records: list[ViolationRecord] = []
+    rules_on = settings["declared_rules"][0]
+    causal_on = settings["causal_consistency"][0]
     for check_item in executable_checks:
+        if not (rules_on or (causal_on and check_item["name"] in causal_names)):
+            continue
         for detail in check_item.get("details", []):
             violation_records.append(
                 ViolationRecord(
@@ -559,12 +629,13 @@ def _evaluation_metrics(
                     error=detail["error"],
                 )
             )
-    for path in path_coverage:
+    for path in path_coverage if settings["scenario_coverage"][0] else []:
         if path.status == "fail":
             violation_records.append(ViolationRecord(
                 table="Scenario", row=path.path, rule="scenario_coverage", error=path.detail,
             ))
-    violation_records.extend(semantic_details)
+    if settings["semantic_correctness"][0]:
+        violation_records.extend(semantic_details)
 
     def measured_status(violations: int, checked: int) -> Literal["not_evaluated", "pass", "fail"]:
         if checked == 0:
@@ -650,9 +721,19 @@ def _evaluation_metrics(
             violations=check_violations,
         ),
     ]
-    evaluated = [metric for metric in metrics if metric.status != "not_evaluated"]
+    switched_on = []
+    for metric in metrics:
+        enabled, must_pass = settings.get(metric.key, (True, False))
+        if not enabled:
+            metric.status, metric.value, metric.violations, metric.omitted_violations = "not_evaluated", "Switched off", 0, 0
+            metric.detail = "Switched off in this scenario's evaluations."
+            metric.field_results = None
+            continue
+        metric.must_pass = must_pass
+        switched_on.append(metric)
+    evaluated = [metric for metric in switched_on if metric.status != "not_evaluated"]
     result = "fail" if any(metric.status == "fail" for metric in evaluated) else (
-        "pass" if len(evaluated) == len(metrics) else "partial"
+        "pass" if len(evaluated) == len(switched_on) else "partial"
     )
     total_violations = sum(metric.violations for metric in metrics)
     if return_details:
@@ -920,11 +1001,14 @@ def run_generation(
         violations=violation_records,
     )
 
-    if evaluation_result == "fail":
+    must_pass_failures = [metric.label for metric in metrics if metric.must_pass and metric.status == "fail"]
+    if must_pass_failures:
         update_job(job_id, {
             "status": "failed",
             "progress": 100,
-            "current_stage": "Dataset rejected by validation; review the evaluation report",
+            "current_stage": (
+                f"Files withheld: {', '.join(must_pass_failures)} must pass; review the evaluation report"
+            ),
             "stats": stats.model_dump(by_alias=True),
             "download_url": None,
         })
@@ -941,7 +1025,10 @@ def run_generation(
     update_job(job_id, {
         "status": "complete",
         "progress": 100,
-        "current_stage": "Generation and referential evaluation complete",
+        "current_stage": (
+            "Generated; some evaluations failed, review the evaluation report"
+            if evaluation_result == "fail" else "Generation and evaluation complete"
+        ),
         "stats": stats.model_dump(by_alias=True),
         "download_url": f"/api/download/{job_id}",
     })
