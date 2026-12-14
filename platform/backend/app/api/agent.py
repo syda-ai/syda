@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from .auth import require_authenticated
+from .. import chat_drafts
 from ..limits import check_chat_rate
 from ..database import SessionLocal, get_db
 from ..job_queue import DATA_DIR, output_directory
@@ -152,6 +153,30 @@ def _latest_dataset_dir(db: Session, conversation: ChatConversation, user_id: An
     return None
 
 
+def _shown_drafts(response: Any, active_draft_id: str | None) -> list[tuple[str, ScenarioConfiguration]]:
+    """The drafts a reply shows, by draft id: those created or changed this turn, or the re-shown active one."""
+    if response.scenarios:
+        return [(draft.draft_id, draft.scenario) for draft in response.scenarios]
+    if response.scenario is not None:
+        # A reply without tool changes (or without an AI model) shows or replaces the active draft.
+        return [(active_draft_id or chat_drafts.new_draft_id(), response.scenario)]
+    return []
+
+
+def _scenario_parts(response: Any, active_draft_id: str | None) -> list[dict[str, Any]]:
+    parts: list[dict[str, Any]] = [
+        {"type": "data-scenario", "id": chat_drafts.part_id(draft_id), "data": scenario.model_dump(by_alias=True)}
+        for draft_id, scenario in _shown_drafts(response, active_draft_id)
+    ]
+    if response.shortlist:
+        parts.append({
+            "type": "data-shortlist",
+            "id": "shortlist",
+            "data": {"ideas": [idea.model_dump() for idea in response.shortlist]},
+        })
+    return parts
+
+
 def _sse(chunk: dict[str, Any]) -> str:
     return f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
 
@@ -210,24 +235,13 @@ async def chat_with_agent(
         conversation.updated_at = datetime.now(timezone.utc)
         db.commit()
 
-    current_scenario = None
-    if conversation and conversation.scenario_draft:
-        try:
-            saved_draft = ScenarioConfiguration.model_validate(conversation.scenario_draft)
-            if _scenario_is_valid_draft(saved_draft):
-                current_scenario = saved_draft
-        except Exception:
-            logger.warning("Ignoring invalid saved draft for conversation %s", conversation.id)
-
-    if current_scenario is None:
-        current_scenario = _latest_scenario(messages[:-1])
-        # One-time migration for existing chats whose latest valid draft only
-        # exists as a data-scenario part in the transcript.
-        if conversation and current_scenario:
-            conversation.scenario_draft = current_scenario.model_dump(by_alias=True)
-            conversation.draft_version = (conversation.draft_version or 0) + 1
-            conversation.updated_at = datetime.now(timezone.utc)
-            db.commit()
+    # Every scenario in the chat, most recently changed last (the last one is the active draft).
+    drafts = chat_drafts.load(conversation, messages[:-1])
+    if not drafts:
+        legacy = _latest_scenario(messages[:-1])
+        if legacy is not None:
+            drafts = {chat_drafts.MAIN: legacy}
+    active_draft_id = next(reversed(drafts), None) if drafts else None
 
     conv_id = conversation.id if conversation else None
     user_id = user.id
@@ -242,11 +256,12 @@ async def chat_with_agent(
     async def run_compilation_and_persist():
         response = await compile_scenario_agent(
             prompt=prompt,
-            current_scenario=current_scenario,
+            current_scenario=drafts[active_draft_id] if active_draft_id else None,
             history=history,
             provider_selection=provider_selection,
             dataset_dir=dataset_dir,
             on_status=report_status,
+            drafts=drafts,
         )
         if conv_id:
             try:
@@ -260,21 +275,14 @@ async def chat_with_agent(
                         .first()
                     )
                     if target_conv:
-                        if response.scenario and _scenario_is_valid_draft(response.scenario):
-                            serialized_draft = response.scenario.model_dump(by_alias=True)
-                            if target_conv.scenario_draft != serialized_draft:
-                                target_conv.scenario_draft = serialized_draft
-                                target_conv.draft_version = (target_conv.draft_version or 0) + 1
+                        for draft_id, scenario in _shown_drafts(response, active_draft_id):
+                            if scenario and _scenario_is_valid_draft(scenario):
+                                chat_drafts.upsert(target_conv, draft_id, scenario.model_dump(by_alias=True))
 
                         assistant_parts: list[dict[str, Any]] = [
-                            {"type": "text", "text": response.message, "state": "done"}
+                            {"type": "text", "text": response.message, "state": "done"},
+                            *_scenario_parts(response, active_draft_id),
                         ]
-                        if response.scenario is not None:
-                            assistant_parts.append({
-                                "type": "data-scenario",
-                                "id": "scenario",
-                                "data": response.scenario.model_dump(by_alias=True),
-                            })
                         assistant_msg = {
                             "id": f"asst-{uuid.uuid4().hex[:12]}",
                             "role": "assistant",
@@ -335,12 +343,8 @@ async def chat_with_agent(
             yield _sse({"type": "text-start", "id": text_id})
             yield _sse({"type": "text-delta", "id": text_id, "delta": response.message})
             yield _sse({"type": "text-end", "id": text_id})
-            if response.scenario is not None:
-                yield _sse({
-                    "type": "data-scenario",
-                    "id": "scenario",
-                    "data": response.scenario.model_dump(by_alias=True),
-                })
+            for part in _scenario_parts(response, active_draft_id):
+                yield _sse(part)
             yield _sse({"type": "finish", "finishReason": "stop"})
         except Exception as error:
             yield _sse({"type": "error", "errorText": str(error)})

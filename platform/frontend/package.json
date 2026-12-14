@@ -12,7 +12,8 @@
     "test:auth": "node --experimental-strip-types --test tests/auth-errors.test.mjs",
     "test:fields": "node --experimental-strip-types --test tests/describe-field.test.mjs",
     "test:frames": "node --experimental-strip-types --test tests/frame-guard.test.mjs",
-    "test:words": "node --experimental-strip-types --test tests/scenario-words.test.mjs"
+    "test:words": "node --experimental-strip-types --test tests/scenario-words.test.mjs",
+    "test:drafts": "node --experimental-strip-types --test tests/chat-drafts.test.mjs"
   },
   "dependencies": {
     "@ai-sdk/react": "^4.0.97",

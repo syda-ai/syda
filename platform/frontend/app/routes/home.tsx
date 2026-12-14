@@ -4,7 +4,9 @@ import { DatabaseMenu } from "~/components/studio/database-menu";
 import { RunQualitySummary } from "~/components/studio/run-quality-summary";
 import { createChatFetch } from "~/lib/chat-fetch";
 import { saveScenario } from "~/lib/save-scenario";
+import { applySavedDrafts, draftIdOf, MAIN_DRAFT, shortlistRequest } from "~/lib/chat-drafts";
 import {
+  Fragment,
   lazy,
   useCallback,
   Suspense,
@@ -72,7 +74,7 @@ import { CleanMessageText } from "~/components/studio/clean-message-text";
 import { DataPreview } from "~/components/studio/data-preview";
 import { DocumentViewer, documentTables } from "~/components/studio/document-viewer";
 import { instanceNoun } from "~/lib/scenario-words";
-import type { ChatRunReference, CostEstimate, GenerationJob, ReferenceAttachment, ReferenceData, SavedConversation, ScenarioConfiguration } from "~/lib/studio-types";
+import type { ChatRunReference, CostEstimate, GenerationJob, ReferenceAttachment, ReferenceData, SavedConversation, ScenarioConfiguration, ScenarioIdea } from "~/lib/studio-types";
 
 export function meta({}: Route.MetaArgs) {
   return [
@@ -116,7 +118,7 @@ function AgentAvatar({ working = false, paused = false }: { working?: boolean; p
   );
 }
 
-type SydaMessage = UIMessage<{ scenarioId?: string }, { scenario: ScenarioConfiguration; status: { message: string } }>;
+type SydaMessage = UIMessage<{ scenarioId?: string; scenarioIds?: Record<string, string> }, { scenario: ScenarioConfiguration; status: { message: string }; shortlist: { ideas: ScenarioIdea[] } }>;
 
 type ChatRun = ChatRunReference;
 
@@ -560,6 +562,47 @@ function ScenarioCard({
   );
 }
 
+/** Brainstormed scenario ideas: tick the ones to create, and the agent builds one scenario each. */
+function ScenarioShortlist({ ideas, disabled, onCreate }: {
+  ideas: ScenarioIdea[];
+  disabled: boolean;
+  onCreate: (picked: ScenarioIdea[]) => void;
+}) {
+  const [picked, setPicked] = useState<number[]>([]);
+  const toggle = (index: number) => setPicked((current) => current.includes(index) ? current.filter((item) => item !== index) : [...current, index].sort((a, b) => a - b));
+  return (
+    <Card className="w-full">
+      <CardHeader>
+        <CardTitle>Scenario ideas</CardTitle>
+        <CardDescription>Tick the ones to create. Each becomes its own scenario in this chat, with its own Edit and Generate.</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-2">
+        {ideas.map((idea, index) => (
+          <label className="flex cursor-pointer items-start gap-3 rounded-xl border p-3 has-checked:border-ring has-checked:bg-selected has-disabled:cursor-default" key={`${index}-${idea.title}`}>
+            <input checked={picked.includes(index)} className="mt-1 size-4 shrink-0 accent-[var(--link)]" disabled={disabled} onChange={() => toggle(index)} type="checkbox" />
+            <span className="flex min-w-0 flex-col gap-1">
+              <span className="text-sm font-semibold">{idea.title}</span>
+              {idea.description && <span className="text-xs text-muted-foreground">{idea.description}</span>}
+              {(idea.outcomes?.length || idea.tables?.length) ? (
+                <span className="flex flex-wrap gap-1">
+                  {idea.outcomes?.map((outcome) => <Badge key={`o-${outcome}`} variant="secondary">{outcome}</Badge>)}
+                  {idea.tables?.map((table) => <Badge className="font-mono" key={`t-${table}`} variant="outline">{table}</Badge>)}
+                </span>
+              ) : null}
+            </span>
+          </label>
+        ))}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <p className="text-xs text-muted-foreground">{disabled ? "Ask in the chat to change or create more." : "You can also reply in the chat, e.g. \u201ccreate 1 and 3\u201d."}</p>
+          <Button disabled={disabled || picked.length === 0} onClick={() => onCreate(picked.map((index) => ideas[index]))} size="sm" type="button">
+            {picked.length > 1 ? `Create ${picked.length} scenarios` : "Create scenario"}
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 function GenerationRunCard({ run }: { run: ChatRun }) {
   const [job, setJob] = useState<GenerationJob>();
   const [error, setError] = useState<string>();
@@ -644,11 +687,14 @@ export default function Home() {
   const [conversationLoading, setConversationLoading] = useState(false);
   const [conversationError, setConversationError] = useState<string>();
   const [linkedScenarioId, setLinkedScenarioId] = useState<string>();
+  // The saved scenario of each of the chat's drafts, by draft id.
+  const [draftLinks, setDraftLinks] = useState<Record<string, string>>({});
   const skipConversationLoadRef = useRef<string | undefined>(undefined);
   const editorReturnRef = useRef<{
     editedScenario?: ScenarioConfiguration;
     scenarioId?: string;
     messageId: string;
+    draftId?: string;
     generatedRun?: ChatRun;
     referenceAttachment?: ReferenceAttachment;
   } | undefined>(undefined);
@@ -685,6 +731,7 @@ export default function Home() {
       editedScenario?: ScenarioConfiguration;
       scenarioId?: string;
       messageId?: string;
+      draftId?: string;
       generatedRun?: ChatRun;
       referenceAttachment?: ReferenceAttachment;
     } | null;
@@ -702,12 +749,20 @@ export default function Home() {
     const returnState = editorReturnRef.current;
     if (!returnState || (conversationId && loadedConversationId !== conversationId)) return;
     const savedId = returnState.scenarioId ?? returnState.generatedRun?.scenarioId;
+    // Only the card the editor was opened from changes; a reply can hold several scenarios.
+    const draftId = returnState.draftId;
+    const isEditedCard = (partId?: string) => !draftId || draftIdOf(partId) === draftId;
+    if (savedId && draftId) setDraftLinks((links) => ({ ...links, [draftId]: savedId }));
     setMessages((currentMessages) => currentMessages.map((message) => message.id === returnState.messageId
       ? {
           ...message,
-          metadata: savedId ? { ...message.metadata, scenarioId: savedId } : message.metadata,
+          metadata: savedId
+            ? draftId && draftId !== MAIN_DRAFT
+              ? { ...message.metadata, scenarioIds: { ...message.metadata?.scenarioIds, [draftId]: savedId } }
+              : { ...message.metadata, scenarioId: savedId }
+            : message.metadata,
           parts: returnState.editedScenario
-            ? message.parts.map((part) => part.type === "data-scenario" ? { ...part, data: returnState.editedScenario! } : part)
+            ? message.parts.map((part) => part.type === "data-scenario" && isEditedCard(part.id) ? { ...part, data: returnState.editedScenario! } : part)
             : message.parts,
         }
       : message));
@@ -741,6 +796,7 @@ export default function Home() {
       setConversationTitle("");
       setLoadedConversationId(undefined);
       setLinkedScenarioId(undefined);
+      setDraftLinks({});
       conversationIdRef.current = undefined;
       persistedSnapshotRef.current = "";
       setSource(readNewChatSchema());
@@ -796,29 +852,13 @@ export default function Home() {
       })
       .then((conversation) => {
         if (!active) return;
-        const restoredMessages = [...conversation.messages] as SydaMessage[];
+        let restoredMessages = [...conversation.messages] as SydaMessage[];
         const lastMsg = restoredMessages.length > 0 ? restoredMessages[restoredMessages.length - 1] : null;
         setIsAwaitingResponse(lastMsg?.role === "user");
-        if (conversation.scenarioDraft) {
-          let assistantIndex = -1;
-          for (let index = restoredMessages.length - 1; index >= 0; index -= 1) {
-            if (restoredMessages[index].role === "assistant") {
-              assistantIndex = index;
-              break;
-            }
-          }
-          const assistantMessage = assistantIndex >= 0
-            ? restoredMessages[assistantIndex]
-            : { id: crypto.randomUUID(), role: "assistant" as const, parts: [] };
-          const scenarioPart = { type: "data-scenario" as const, id: "scenario", data: conversation.scenarioDraft };
-          const parts = assistantMessage.parts.filter((part) => part.type !== "data-scenario") as SydaMessage["parts"];
-          parts.push(scenarioPart as SydaMessage["parts"][number]);
-          const restoredAssistant = { ...assistantMessage, parts } as SydaMessage;
-          if (assistantIndex >= 0) restoredMessages[assistantIndex] = restoredAssistant;
-          else restoredMessages.push(restoredAssistant);
-        }
+        restoredMessages = applySavedDrafts(restoredMessages, conversation);
         const restoredRuns = conversation.runs ?? [];
         setLinkedScenarioId(conversation.scenarioId ?? undefined);
+        setDraftLinks(Object.fromEntries((conversation.scenarioDrafts ?? []).filter((draft) => draft.scenarioId).map((draft) => [draft.draftId, draft.scenarioId as string])));
         setSource(conversation.schemaSource ?? null);
         setConversationTitle(conversation.title);
         setMessages(restoredMessages);
@@ -849,28 +889,11 @@ export default function Home() {
           if (!response.ok) return;
           const conversation = await response.json() as SavedConversation;
           if (!active) return;
-          const restoredMessages = [...conversation.messages] as SydaMessage[];
+          let restoredMessages = [...conversation.messages] as SydaMessage[];
           const lastMsg = restoredMessages.length > 0 ? restoredMessages[restoredMessages.length - 1] : null;
           if (lastMsg?.role === "assistant") {
             setIsAwaitingResponse(false);
-            if (conversation.scenarioDraft) {
-              let assistantIndex = -1;
-              for (let index = restoredMessages.length - 1; index >= 0; index -= 1) {
-                if (restoredMessages[index].role === "assistant") {
-                  assistantIndex = index;
-                  break;
-                }
-              }
-              const assistantMessage = assistantIndex >= 0
-                ? restoredMessages[assistantIndex]
-                : { id: crypto.randomUUID(), role: "assistant" as const, parts: [] };
-              const scenarioPart = { type: "data-scenario" as const, id: "scenario", data: conversation.scenarioDraft };
-              const parts = assistantMessage.parts.filter((part) => part.type !== "data-scenario") as SydaMessage["parts"];
-              parts.push(scenarioPart as SydaMessage["parts"][number]);
-              const restoredAssistant = { ...assistantMessage, parts } as SydaMessage;
-              if (assistantIndex >= 0) restoredMessages[assistantIndex] = restoredAssistant;
-              else restoredMessages.push(restoredAssistant);
-            }
+            restoredMessages = applySavedDrafts(restoredMessages, conversation);
             setMessages(restoredMessages);
             setChatRuns(conversation.runs ?? []);
             persistedSnapshotRef.current = JSON.stringify({
@@ -974,38 +997,50 @@ export default function Home() {
     setConversationTitle("");
     setLoadedConversationId(undefined);
     setLinkedScenarioId(undefined);
+    setDraftLinks({});
     setConversationError(undefined);
     conversationIdRef.current = undefined;
     persistedSnapshotRef.current = "";
     navigate("/app");
   };
 
-  const saveMessageScenario = async (scenario: ScenarioConfiguration, messageId: string) => {
-    // Later replies in the same chat update the scenario it already saved instead of making a copy.
-    const savedId = messages.find((message) => message.id === messageId)?.metadata?.scenarioId
-      ?? linkedScenarioId
-      ?? messages.map((message) => message.metadata?.scenarioId).filter(Boolean).at(-1);
-    const id = await saveScenario(scenario, savedId, fetch, conversationIdRef.current);
-    setLinkedScenarioId(id);
+  const saveMessageScenario = async (scenario: ScenarioConfiguration, messageId: string, draftId: string = MAIN_DRAFT) => {
+    // Later replies about the same scenario update the copy it already saved instead of making another.
+    // Each of the chat's scenarios has its own saved copy; never borrow another draft's.
+    const savedId = draftLinks[draftId]
+      ?? messages.map((message) => message.metadata?.scenarioIds?.[draftId]).filter(Boolean).at(-1)
+      ?? (draftId === MAIN_DRAFT
+        ? messages.find((message) => message.id === messageId)?.metadata?.scenarioId
+          ?? linkedScenarioId
+          ?? messages.map((message) => message.metadata?.scenarioId).filter(Boolean).at(-1)
+        : undefined);
+    const id = await saveScenario(scenario, savedId, fetch, conversationIdRef.current, draftId);
+    setDraftLinks((links) => ({ ...links, [draftId]: id }));
+    if (draftId === MAIN_DRAFT) setLinkedScenarioId(id);
     window.dispatchEvent(new Event("syda:scenarios-changed"));
     if (id !== savedId) {
       setMessages((currentMessages) => currentMessages.map((message) => message.id === messageId
-        ? { ...message, metadata: { ...message.metadata, scenarioId: id } }
+        ? {
+            ...message,
+            metadata: draftId === MAIN_DRAFT
+              ? { ...message.metadata, scenarioId: id }
+              : { ...message.metadata, scenarioIds: { ...message.metadata?.scenarioIds, [draftId]: id } },
+          }
         : message));
     }
     return id;
   };
 
-  const openEditor = async (scenario: ScenarioConfiguration, messageId: string) => {
+  const openEditor = async (scenario: ScenarioConfiguration, messageId: string, draftId: string = MAIN_DRAFT) => {
     // ponytail: the editor hands scenarioId back on return; leaving it with browser Back loses that link for a first save.
-    const id = await saveMessageScenario(scenario, messageId);
+    const id = await saveMessageScenario(scenario, messageId, draftId);
     const returnTo = conversationId ? `/app/${conversationId}` : "/app";
-    navigate(`/scenarios/${id}?returnTo=${encodeURIComponent(returnTo)}&messageId=${encodeURIComponent(messageId)}`, {
+    navigate(`/scenarios/${id}?returnTo=${encodeURIComponent(returnTo)}&messageId=${encodeURIComponent(messageId)}&draftId=${encodeURIComponent(draftId)}`, {
       state: { referenceAttachment },
     });
   };
 
-  const startGeneration = async (scenario: ScenarioConfiguration, messageId: string) => {
+  const startGeneration = async (scenario: ScenarioConfiguration, messageId: string, draftId: string = MAIN_DRAFT) => {
     const validationResponse = await fetch("/api/validate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1015,7 +1050,7 @@ export default function Home() {
     const validation = await validationResponse.json() as { valid: boolean; schema_errors?: string[] };
     if (!validation.valid) throw new Error(validation.schema_errors?.join(" ") || "Fix the scenario before generating.");
 
-    const scenarioId = await saveMessageScenario(scenario, messageId);
+    const scenarioId = await saveMessageScenario(scenario, messageId, draftId);
 
     try {
       const response = await fetch("/api/generate", {
@@ -1032,7 +1067,7 @@ export default function Home() {
         throw new Error(body?.detail ?? `Could not start generation (${response.status}).`);
       }
       const job = await response.json() as { jobId: string };
-      setChatRuns((runs) => [...runs, { messageId, jobId: job.jobId, scenarioId, scenario }]);
+      setChatRuns((runs) => [...runs, { messageId, jobId: job.jobId, scenarioId, scenario, draftId }]);
     } catch (error) {
       throw new Error(`The scenario was saved, but generation could not start. ${error instanceof Error ? error.message : "Try again from the scenario editor."}`);
     }
@@ -1075,14 +1110,18 @@ export default function Home() {
                         .filter((part) => part.type === "text")
                         .map((part) => part.text)
                         .join("");
-                      const scenarioPart = message.parts.find((part) => part.type === "data-scenario");
-                      const candidateScenario = scenarioPart?.data;
-                      const scenario = candidateScenario
-                        && candidateScenario.workflow?.length >= 2
-                        && candidateScenario.rules?.length > 0
-                        && Object.keys(candidateScenario.schemas ?? {}).length > 0
-                        ? candidateScenario
-                        : undefined;
+                      // A reply can hold several scenarios (one card each) and a brainstormed shortlist.
+                      const scenarioCards = message.parts.flatMap((part) => part.type === "data-scenario"
+                        && part.data?.workflow?.length >= 2
+                        && part.data.rules?.length > 0
+                        && Object.keys(part.data.schemas ?? {}).length > 0
+                        ? [{ draftId: draftIdOf(part.id), scenario: part.data }]
+                        : []);
+                      const scenario = scenarioCards[0]?.scenario;
+                      const shortlist = message.parts.find((part) => part.type === "data-shortlist")?.data.ideas;
+                      const runsFor = (draftId?: string) => chatRuns.filter((run) => run.messageId === message.id
+                        && (draftId === undefined || (run.draftId ?? scenarioCards[0]?.draftId) === draftId));
+                      const sourceName = messages.slice(0, index).reverse().find(item => item.role === "user")?.parts.filter(part => part.type === "text").map(part => part.text).join(" ").match(/Database schema context \(([^;]*); [^)]*output CSV\):/)?.[1] ?? "Chat instructions";
                       const isStreamingThis = status === "streaming" && index === messages.length - 1 && message.role === "assistant";
 
                       return (
@@ -1099,8 +1138,8 @@ export default function Home() {
                               </MessageAvatar>
                             )}
                             <MessageContent>
-                              <Bubble align={message.role === "user" ? "end" : "start"} className={scenario ? "w-full" : undefined} variant={message.role === "user" ? "secondary" : "ghost"}>
-                                <BubbleContent className={scenario ? "w-full" : undefined}>
+                              <Bubble align={message.role === "user" ? "end" : "start"} className={scenario || shortlist ? "w-full" : undefined} variant={message.role === "user" ? "secondary" : "ghost"}>
+                                <BubbleContent className={scenario || shortlist ? "w-full" : undefined}>
                                   <CleanMessageText
                                     text={text}
                                     isStreaming={isStreamingThis}
@@ -1108,16 +1147,26 @@ export default function Home() {
                                     hasScenario={Boolean(scenario)}
                                   />
                                   <div className="flex flex-col gap-6">
-                                    {scenario && (
-                                      <ScenarioCard
-                                        sourceName={messages.slice(0, index).reverse().find(item => item.role === "user")?.parts.filter(part => part.type === "text").map(part => part.text).join(" ").match(/Database schema context \(([^;]*); [^)]*output CSV\):/)?.[1] ?? "Chat instructions"}
-                                        messageId={message.id}
-                                        onEdit={openEditor}
-                                        onGenerate={(nextScenario) => startGeneration(nextScenario, message.id)}
-                                        scenario={scenario}
+                                    {scenarioCards.map((card) => (
+                                      <Fragment key={card.draftId}>
+                                        <ScenarioCard
+                                          sourceName={sourceName}
+                                          messageId={message.id}
+                                          onEdit={(nextScenario, messageId) => openEditor(nextScenario, messageId, card.draftId)}
+                                          onGenerate={(nextScenario) => startGeneration(nextScenario, message.id, card.draftId)}
+                                          scenario={card.scenario}
+                                        />
+                                        {runsFor(card.draftId).map((run) => <GenerationRunCard key={run.jobId} run={run} />)}
+                                      </Fragment>
+                                    ))}
+                                    {scenarioCards.length === 0 && runsFor().map((run) => <GenerationRunCard key={run.jobId} run={run} />)}
+                                    {shortlist && shortlist.length > 0 && (
+                                      <ScenarioShortlist
+                                        disabled={index !== messages.length - 1 || isThinking}
+                                        ideas={shortlist}
+                                        onCreate={(picked) => void submitPrompt(shortlistRequest(picked))}
                                       />
                                     )}
-                                    {chatRuns.filter((run) => run.messageId === message.id).map((run) => <GenerationRunCard key={run.jobId} run={run} />)}
                                   </div>
                                 </BubbleContent>
                               </Bubble>

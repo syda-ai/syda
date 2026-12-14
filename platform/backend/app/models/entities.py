@@ -132,6 +132,8 @@ class ChatConversation(Base):
     messages: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
     runs: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
     scenario_draft: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    # Every scenario in the chat: [{draftId, scenarioId, scenario}], most recently changed last.
+    scenario_drafts: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
     draft_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # The saved scenario this chat designs; editor saves flow back into scenario_draft.
     scenario_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
@@ -153,6 +155,7 @@ class ChatConversation(Base):
             payload["messages"] = self.messages or []
             payload["runs"] = self.runs or []
             payload["scenarioDraft"] = self.scenario_draft
+            payload["scenarioDrafts"] = self.scenario_drafts or []
             payload["draftVersion"] = self.draft_version or 0
             payload["schemaSource"] = self.schema_source
         return payload

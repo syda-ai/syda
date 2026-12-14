@@ -7,7 +7,8 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, Json, field_validator
 
 from syda.schemas import validate_schema
-from ..models.scenario import RowRange, ScenarioConfiguration, ScenarioPathConfiguration, ScenarioCheck, SecondaryMetric, ChatResponse
+from ..models.scenario import RowRange, ScenarioConfiguration, ScenarioPathConfiguration, ScenarioCheck, SecondaryMetric, ChatResponse, ChatDraft, ScenarioIdea
+from ..chat_drafts import new_draft_id
 from ..document_templates import DOCUMENT_TYPES, ancestry, build_document_table, default_table_name, foreign_keys, primary_key
 from ..provider_settings import model_max_tokens, provider_model_config, resolve_provider
 from ..scenario_definition import scenario_definition, scenario_validation_message
@@ -49,6 +50,12 @@ Natural business language translation:
      - "__row_count__" is the database's approximate row count, not a target. Use the ratios between tables to set realistic rows_per_instance ranges (for example about 3 orders per customer when orders has about three times the rows of customers). Never copy a production row count into record_count.
      - Keep max_length, decimals, min and max so generated values fit the database.
      In your reply, say briefly what you used from the database, for example "I used the 5 tables in syda_test and their column comments; orders has about 3 per customer there, so each customer gets 1–5 orders."
+  9. Several Scenarios in One Chat: A chat can hold several scenarios; the context lists each with its scenario_id.
+     - Outcomes of the same process (approved, denied, appealed claims; paid and cancelled orders) are paths inside ONE scenario, not separate scenarios.
+     - A different process or a different set of tables (member enrollment vs claims processing vs prior authorization) is a separate scenario: call create_scenario_draft. It adds a scenario and never replaces the others.
+     - To change a scenario, call update_scenario_draft with its scenario_id. When the chat has several and the user doesn't say which one they mean, ask instead of guessing.
+     - Brainstorming: when the user asks which scenarios to test, asks for ideas or a list of scenarios, or describes a domain without asking for one specific scenario, call propose_scenarios with 3 to 6 ideas (title, one-line description, main outcomes with rough shares, tables) and create nothing. Then ask which ones to create.
+     - When the user picks ideas (for example "Create these scenarios: …"), call create_scenario_draft once for each picked idea, with that idea's title and description, and summarise each in your reply.
 
 A scenario consists of:
 1. title: A concise, professional title.
@@ -111,6 +118,10 @@ class ScenarioDraftPatch(_SchemaPatch):
 
     model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
 
+    scenario_id: Optional[str] = Field(
+        default=None,
+        description="Which of the chat's scenarios to change (its scenario_id). Required when the chat has several.",
+    )
     title: Optional[str] = None
     description: Optional[str] = None
     record_count: Optional[int] = Field(default=None, alias="recordCount", ge=1, le=1_000_000)
@@ -1056,6 +1067,7 @@ async def compile_scenario_agent(
     provider_selection: Optional[dict[str, Any]] = None,
     dataset_dir: Optional[str] = None,
     on_status: Optional[Callable[[str], None]] = None,
+    drafts: Optional[Dict[str, ScenarioConfiguration]] = None,
 ) -> ChatResponse:
     """
     Uses the configured conversational agent and validated draft tools. Safe fallback replies
@@ -1066,6 +1078,13 @@ async def compile_scenario_agent(
         # switch model calls to streaming requests, which this doesn't need.
         if on_status:
             on_status(text)
+
+    # Every scenario in the chat, most recently changed last; the last one is the active draft.
+    if drafts is None:
+        drafts = {"main": current_scenario} if current_scenario is not None else {}
+    drafts = dict(drafts)
+    active_id = next(reversed(drafts), None) if drafts else None
+    current_scenario = drafts[active_id] if active_id else None
 
     provider = provider_selection or resolve_provider()
     recent_user_context = "\n".join(
@@ -1097,8 +1116,21 @@ async def compile_scenario_agent(
                     for item in history[-12:]
                     if isinstance(item.get("content"), str) and item["content"].strip()
                 )
-            if current_scenario:
-                context_str += f"\nExisting Scenario Configuration:\n{current_scenario.model_dump_json(indent=2)}\n"
+            if len(drafts) > 1:
+                context_str += (
+                    "\nScenarios in this chat (most recently changed last; the last one is the one the user "
+                    "worked on most recently). Pass scenario_id to update_scenario_draft:\n"
+                )
+                for draft_key, draft in drafts.items():
+                    context_str += f"\n--- scenario_id: {draft_key} · {draft.title}\n{draft.model_dump_json()}\n"
+            elif current_scenario:
+                context_str += f"\nExisting Scenario Configuration (scenario_id: {active_id}):\n{current_scenario.model_dump_json(indent=2)}\n"
+            if drafts:
+                starter = _starter_scenario_for_context(conversation_context)
+                context_str += (
+                    "\nTo add a different scenario, create_scenario_draft starts from a domain starter with tables: "
+                    f"{', '.join(starter.schemas or {})}. Pass `tables` to keep some of them, or complete `schemas`.\n"
+                )
             elif should_attach_scenario:
                 starter = _starter_scenario_for_context(conversation_context)
                 context_str += (
@@ -1112,7 +1144,32 @@ async def compile_scenario_agent(
             # The model decides which fields to change; tools merge and validate
             # that intent against the canonical draft loaded for this turn.
             staged_candidate: dict[str, Optional[ScenarioConfiguration]] = {"scenario": None}
+            # Each draft created or changed this turn, by draft id, most recent last.
+            staged_drafts: dict[str, ScenarioConfiguration] = {}
+            shortlist: dict[str, Optional[list[ScenarioIdea]]] = {"ideas": None}
             dataset_queried = {"used": False}
+
+            def stage(draft_key: str, scenario: ScenarioConfiguration) -> None:
+                staged_drafts.pop(draft_key, None)
+                staged_drafts[draft_key] = scenario
+                staged_candidate["scenario"] = scenario
+
+            def respond(message: str, scenario: Optional[ScenarioConfiguration] = None) -> ChatResponse:
+                return ChatResponse(
+                    message=message,
+                    scenario=scenario,
+                    scenarios=[ChatDraft(draft_id=key, scenario=value) for key, value in staged_drafts.items()],
+                    shortlist=shortlist["ideas"],
+                )
+
+            @agent.tool_plain
+            def propose_scenarios(ideas: List[ScenarioIdea]) -> dict[str, Any]:
+                """Show the user a shortlist of scenario ideas to pick from, for brainstorming. Creates nothing."""
+                status("Listing scenario ideas…")
+                if not ideas:
+                    return {"shown": 0, "errors": ["Give at least one idea."]}
+                shortlist["ideas"] = list(ideas[:8])
+                return {"shown": len(shortlist["ideas"]), "next": "Ask which ideas to create. Do not create drafts this turn."}
 
             if dataset_dir:
                 context_str += (
@@ -1133,7 +1190,9 @@ async def compile_scenario_agent(
             def create_scenario_draft(patch: ScenarioCreationPatch) -> dict[str, Any]:
                 """Apply requested changes to a validated domain starter, then validate and stage the new draft."""
                 status("Drafting the scenario…")
-                candidate_data = _starter_scenario_for_context(conversation_context).model_dump(by_alias=True)
+                # The new scenario's own title and description pick the starter first.
+                patch_context = f"{patch.title or ''} {patch.description or ''}\n{conversation_context}"
+                candidate_data = _starter_scenario_for_context(patch_context).model_dump(by_alias=True)
                 changes = patch.model_dump(by_alias=True, exclude_unset=True)
                 _catalog_requests_for_model_templates(changes, {})
                 documents = changes.pop("documents", None) or []
@@ -1184,9 +1243,11 @@ async def compile_scenario_agent(
                 if validated is None:
                     status("Fixing validation issues…")
                     return {"valid": False, "errors": errors}
-                staged_candidate["scenario"] = validated
+                draft_key = new_draft_id()
+                stage(draft_key, validated)
                 return {
                     "valid": True,
+                    "scenario_id": draft_key,
                     "title": validated.title,
                     "tables": list(validated.schemas or {}),
                     **_removed_tables_note(starter_tables, validated),
@@ -1196,14 +1257,24 @@ async def compile_scenario_agent(
 
             @agent.tool_plain
             def update_scenario_draft(patch: ScenarioDraftPatch) -> dict[str, Any]:
-                """Apply only the model-selected fields to the saved draft, preserving all unspecified values."""
+                """Apply only the model-selected fields to one of the chat's scenarios (scenario_id; required when the chat has several), preserving all unspecified values."""
                 status("Updating the draft…")
-                if current_scenario is None:
+                scenario_id = patch.scenario_id
+                known = {**drafts, **staged_drafts}
+                if not known:
                     return {"valid": False, "errors": ["There is no saved scenario to update. Create a new draft instead."]}
-                changes = patch.model_dump(by_alias=True, exclude_unset=True)
+                if scenario_id is None:
+                    if len(known) > 1:
+                        listed = "; ".join(f"{key} ({value.title})" for key, value in known.items())
+                        return {"valid": False, "errors": [f"This chat has several scenarios. Pass scenario_id, one of: {listed}."]}
+                    scenario_id = next(iter(known))
+                base = known.get(scenario_id)
+                if base is None:
+                    return {"valid": False, "errors": [f"Unknown scenario_id {scenario_id!r}. Use one of: {', '.join(known)}."]}
+                changes = patch.model_dump(by_alias=True, exclude_unset=True, exclude={"scenario_id"})
                 if not changes:
                     return {"valid": False, "errors": ["The update patch is empty."]}
-                merged = current_scenario.model_dump(by_alias=True)
+                merged = base.model_dump(by_alias=True)
                 _catalog_requests_for_model_templates(changes, merged.get("schemas") or {})
                 documents = changes.pop("documents", None) or []
                 _without_document_steps(changes, documents, merged.get("schemas") or {})
@@ -1225,9 +1296,10 @@ async def compile_scenario_agent(
                 if validated is None:
                     status("Fixing validation issues…")
                     return {"valid": False, "errors": errors}
-                staged_candidate["scenario"] = validated
+                stage(scenario_id, validated)
                 return {
                     "valid": True,
+                    "scenario_id": scenario_id,
                     "changed_fields": sorted([*changes.keys(), *(["documents"] if documents else [])]),
                     "title": validated.title,
                     "table_count": len(validated.schemas or {}),
@@ -1239,6 +1311,7 @@ async def compile_scenario_agent(
                 if (
                     should_attach_scenario and current_scenario is None
                     and staged_candidate["scenario"] is None and not dataset_queried["used"]
+                    and shortlist["ideas"] is None
                 ):
                     raise ModelRetry(
                         "No scenario has been created. Call create_scenario_draft and correct any "
@@ -1250,7 +1323,7 @@ async def compile_scenario_agent(
             # The agent is not capped at 120 seconds; it runs until completion unless an error occurs.
             result = await agent.run(
                 context_str,
-                usage_limits=UsageLimits(request_limit=30, tool_calls_limit=25),
+                usage_limits=UsageLimits(request_limit=40, tool_calls_limit=40),
             )
             request_count, tool_call_count = _run_usage_counts(result)
             logger.info(
@@ -1267,14 +1340,14 @@ async def compile_scenario_agent(
                 clean_msg = _clean_agent_message(reply.message)
                 # The keyword gate decides when a draft is *required*; it must never
                 # discard one the model actually staged ("split Payment" has no keyword).
-                if not should_attach_scenario and staged_candidate["scenario"] is None:
-                    return ChatResponse(message=clean_msg, scenario=None)
+                if (not should_attach_scenario or shortlist["ideas"] is not None) and staged_candidate["scenario"] is None:
+                    return respond(clean_msg)
                 validated_output = staged_candidate["scenario"]
                 if validated_output is None and dataset_queried["used"]:
                     # A data question that happened to match change-intent words.
-                    return ChatResponse(
-                        message=clean_msg,
-                        scenario=current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
+                    return respond(
+                        clean_msg,
+                        current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
                     )
                 if validated_output is None:
                     return ChatResponse(
@@ -1285,7 +1358,7 @@ async def compile_scenario_agent(
                         ),
                         scenario=current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
                     )
-                return ChatResponse(message=clean_msg, scenario=validated_output)
+                return respond(clean_msg, validated_output)
         except Exception as e:
             response = getattr(e, "response", None)
             status_code = getattr(e, "status_code", None) or getattr(response, "status_code", None)

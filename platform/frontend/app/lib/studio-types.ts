@@ -57,6 +57,8 @@ export interface JobStats {
 export interface GenerationJob {
   jobId: string;
   scenarioId?: string | null;
+  /** The chat the run was started from, when there is one. */
+  chat?: { id: string; title: string } | null;
   status: string;
   progress: number;
   currentStage: string;
@@ -92,6 +94,16 @@ export interface ChatRunReference {
   jobId: string;
   scenarioId: string;
   scenario: ScenarioConfiguration;
+  /** Which of the chat's scenarios the run is for; runs from before several scenarios have none. */
+  draftId?: string;
+}
+
+/** One idea in a brainstormed shortlist; nothing is created until the user picks it. */
+export interface ScenarioIdea {
+  title: string;
+  description?: string;
+  outcomes?: string[];
+  tables?: string[];
 }
 
 export interface SavedConversationSummary {
@@ -106,6 +118,8 @@ export interface SavedConversation extends SavedConversationSummary {
   messages: UIMessage<unknown, { scenario: ScenarioConfiguration }>[];
   runs: ChatRunReference[];
   scenarioDraft?: ScenarioConfiguration | null;
+  /** Every scenario in the chat, most recently changed last. */
+  scenarioDrafts?: { draftId: string; scenarioId?: string | null; scenario: ScenarioConfiguration }[];
   draftVersion: number;
   /** The saved scenario this chat designs. */
   scenarioId?: string | null;

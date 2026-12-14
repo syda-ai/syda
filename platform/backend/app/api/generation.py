@@ -13,7 +13,7 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException, Depends, Query
 from fastapi.responses import StreamingResponse, FileResponse, HTMLResponse, JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from syda.schemas import validate_schema
 from syda.scenarios import ScenarioEngine
@@ -219,7 +219,22 @@ async def get_job_status(job_id: str, db: Session = Depends(get_db), user: User 
 async def list_jobs(db: Session = Depends(get_db), user: User = Depends(require_authenticated), limit: int = 50):
     """Return the persisted history of synthetic generation jobs."""
     jobs = db.query(JobRecord).filter(JobRecord.user_id == user.id).order_by(JobRecord.created_at.desc()).limit(limit).all()
-    return [_job_payload(job) for job in jobs]
+    chats = _chats_by_job(db, user)
+    return [{**_job_payload(job), "chat": chats.get(job.id)} for job in jobs]
+
+
+def _chats_by_job(db: Session, user: User) -> Dict[str, Dict[str, str]]:
+    """The chat each run was started from ({id, title}), so history can group a brainstorm's runs together."""
+    conversations = db.query(ChatConversation).options(
+        load_only(ChatConversation.id, ChatConversation.title, ChatConversation.runs)
+    ).filter(ChatConversation.user_id == user.id).all()
+    chats: Dict[str, Dict[str, str]] = {}
+    for conversation in conversations:
+        for run in conversation.runs or []:
+            job_id = run.get("jobId") if isinstance(run, dict) else None
+            if isinstance(job_id, str):
+                chats[job_id] = {"id": conversation.id, "title": conversation.title}
+    return chats
 
 
 def _job_payload(job: JobRecord) -> Dict[str, Any]:

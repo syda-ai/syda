@@ -33,6 +33,8 @@ export default function ScenarioEditor() {
   const requestedReturnTo = search.get("returnTo");
   const returnTo = requestedReturnTo?.startsWith("/app") ? requestedReturnTo : undefined;
   const returnMessageId = search.get("messageId") ?? undefined;
+  // Which of the chat's scenarios this is; a chat can hold several.
+  const returnDraftId = search.get("draftId") ?? undefined;
   const [draft, setDraft] = useState<ScenarioConfiguration>();
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -109,11 +111,13 @@ export default function ScenarioEditor() {
             editedScenario: draft,
             referenceAttachment,
             messageId: returnMessageId,
+            draftId: returnDraftId,
             generatedRun: {
               messageId: returnMessageId,
               jobId: job.jobId,
               scenarioId,
               scenario: draft,
+              draftId: returnDraftId,
             },
           },
         });
@@ -132,7 +136,7 @@ export default function ScenarioEditor() {
     try {
       if (dirty) await save();
       navigate(returnTo, {
-        state: draft && returnMessageId ? { editedScenario: draft, messageId: returnMessageId, scenarioId, referenceAttachment } : null,
+        state: draft && returnMessageId ? { editedScenario: draft, messageId: returnMessageId, draftId: returnDraftId, scenarioId, referenceAttachment } : null,
       });
     } catch {
       // Keep the editor open so the user can correct or retry a failed save.

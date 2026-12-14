@@ -93,12 +93,33 @@ class ChatRequest(BaseModel):
         serialize_by_alias=True,
     )
 
+class ScenarioIdea(BaseModel):
+    """One candidate scenario in a brainstormed shortlist; nothing is created until the user picks it."""
+
+    title: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=400, description="One line: what happens in this scenario")
+    outcomes: List[str] = Field(default_factory=list, max_length=8, description='Main outcomes with rough shares, e.g. "approved 70%"')
+    tables: List[str] = Field(default_factory=list, max_length=30, description="Tables the scenario uses")
+
+
+class ChatDraft(BaseModel):
+    """A scenario in a chat. A chat can hold several; draft_id tells them apart."""
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+
+    draft_id: str = Field(alias="draftId")
+    scenario: ScenarioConfiguration
+
+
 class ChatResponse(BaseModel):
     message: str = Field(description="Conversational explanation of the scenario generated or modified")
     scenario: Optional[ScenarioConfiguration] = Field(
         default=None,
         description="Structured scenario configuration, only when the conversation has enough detail to draft one",
     )
+    # Every scenario created or changed this turn, in order. Empty when the turn only re-shows `scenario`.
+    scenarios: List[ChatDraft] = Field(default_factory=list)
+    shortlist: Optional[List[ScenarioIdea]] = Field(default=None, description="Brainstormed scenario ideas for the user to pick from")
 
 class GenerateRequest(BaseModel):
     scenario: ScenarioConfiguration
