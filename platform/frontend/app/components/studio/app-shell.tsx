@@ -133,6 +133,13 @@ export function AppShell({
         </SidebarHeader>
 
         <SidebarContent>
+          {/* What you work on sits at the top; Connections, theme and log out stay in the footer. */}
+          <SidebarGroup>
+            <SidebarGroupContent><SidebarMenu>
+              <SidebarMenuItem><SidebarMenuButton isActive={pathname === "/scenarios"} render={<Link to="/scenarios" />} tooltip="Scenarios"><HugeiconsIcon icon={AiMagicIcon} strokeWidth={2} /><span>Scenarios</span></SidebarMenuButton></SidebarMenuItem>
+              <SidebarMenuItem><SidebarMenuButton isActive={pathname.startsWith("/history") || pathname.startsWith("/runs/")} render={<Link to="/history" />} tooltip="Generation history"><HugeiconsIcon icon={Analytics01Icon} strokeWidth={2} /><span>Generation history</span></SidebarMenuButton></SidebarMenuItem>
+            </SidebarMenu></SidebarGroupContent>
+          </SidebarGroup>
           <SidebarGroup>
             <SidebarGroupLabel>Recent chats</SidebarGroupLabel>
             <SidebarGroupContent>
@@ -161,11 +168,8 @@ export function AppShell({
 
         <SidebarFooter className="border-t border-sidebar-border p-1">
           <SidebarGroup className="p-1">
-            <SidebarGroupLabel>Workspace</SidebarGroupLabel>
             <SidebarGroupContent><SidebarMenu>
-              <SidebarMenuItem><SidebarMenuButton isActive={pathname === "/scenarios"} render={<Link to="/scenarios" />} tooltip="Scenarios"><HugeiconsIcon icon={AiMagicIcon} strokeWidth={2} /><span>Scenarios</span></SidebarMenuButton></SidebarMenuItem>
-              <SidebarMenuItem><SidebarMenuButton isActive={pathname.startsWith("/history") || pathname.startsWith("/runs/")} render={<Link to="/history" />} tooltip="Generation history"><HugeiconsIcon icon={Analytics01Icon} strokeWidth={2} /><span>Generation history</span></SidebarMenuButton></SidebarMenuItem>
-              <SidebarMenuItem><SidebarMenuButton isActive={pathname === "/connections" || pathname === "/settings"} render={<Link to="/connections" />} tooltip="Connections"><Database /><span>Connections</span></SidebarMenuButton></SidebarMenuItem>
+              <SidebarMenuItem><SidebarMenuButton isActive={pathname === "/connections" || pathname === "/settings"} render={<Link to="/connections" />} tooltip="Connections and settings"><Database /><span>Connections &amp; settings</span></SidebarMenuButton></SidebarMenuItem>
               {extensionNav.map(({ to, label, icon: Icon }) => <SidebarMenuItem key={to}><SidebarMenuButton isActive={pathname === to || pathname.startsWith(`${to}/`)} render={<Link to={to} />} tooltip={label}>{Icon ? <Icon /> : <Puzzle />}<span>{label}</span></SidebarMenuButton></SidebarMenuItem>)}
               <SidebarMenuItem><SidebarMenuButton onClick={toggleTheme} tooltip={resolvedTheme === "dark" ? "Switch to light mode" : "Switch to dark mode"}>{resolvedTheme === "dark" ? <Sun /> : <Moon />}<span>{resolvedTheme === "dark" ? "Light mode" : "Dark mode"}</span></SidebarMenuButton></SidebarMenuItem>
               <SidebarMenuItem><SidebarMenuButton onClick={async () => { await fetch("/api/auth/cookie/logout", { method: "POST" }); navigate("/", { replace: true }); }} tooltip={`Log out ${displayName}`}><HugeiconsIcon icon={Logout01Icon} strokeWidth={2} /><span>Log out</span></SidebarMenuButton></SidebarMenuItem>

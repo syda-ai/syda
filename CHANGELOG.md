@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Studio cross-user isolation tests** — a test suite signs in as two users and checks every route that takes an id returns 404 to the other user, and 401 without a session.
 
 ### Changed
+- **Studio sidebar: your work at the top, connections at the bottom** — Scenarios and Generation history now sit at the top of the sidebar, above Recent chats. The footer keeps only Connections & settings (databases and AI providers), extension pages, the theme switch and Log out.
 - **Studio database migrations** — the Studio backend now manages its schema with Alembic instead of `ALTER TABLE` statements at startup. Existing databases are brought to the baseline and stamped on first start, then upgraded; new databases are created by the migrations.
 - **Studio home page covers more than healthcare** — the hero rotates between retail, lending, healthcare and SaaS record chains (pausing for reduced motion), and an industry switcher drives the interactive record map, the example brief, the scenario constraints and the relationship checks. Each sample's references and checks are computed from its own synthetic data. A new "Models & data" section and FAQ entries cover choosing an AI provider (OpenAI, Anthropic, Google Gemini, xAI or any OpenAI-compatible API), importing a schema from a live database or DDL and writing results back, and generating linked documents.
 
