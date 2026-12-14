@@ -9,6 +9,7 @@ import { Button } from "~/components/ui/button";
 import { Card, CardContent } from "~/components/ui/card";
 import { Spinner } from "~/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/components/ui/tabs";
+import { instanceNoun } from "~/lib/scenario-words";
 import type { CostEstimate, ReferenceAttachment, SavedScenario, ScenarioConfiguration } from "~/lib/studio-types";
 
 export function meta({}: Route.MetaArgs) {
@@ -157,7 +158,7 @@ export default function ScenarioEditor() {
             </Tabs>
             <Card className="xl:sticky xl:top-0">
               <CardContent className="space-y-4">
-                <dl className="space-y-2 text-xs"><div className="flex justify-between gap-3"><dt className="text-muted-foreground">Instances</dt><dd className="font-medium tabular-nums">{draft.recordCount.toLocaleString()}</dd></div><div className="flex justify-between gap-3"><dt className="text-muted-foreground">Tables</dt><dd className="font-medium tabular-nums">{Object.keys(draft.schemas ?? {}).length}</dd></div><div className="flex justify-between gap-3"><dt className="text-muted-foreground">Workflow steps</dt><dd className="font-medium tabular-nums">{draft.workflow.length}</dd></div><div className="flex justify-between gap-3"><dt className="text-muted-foreground">Estimated cost</dt><dd className="font-medium tabular-nums">{estimate?.estimatedCostUsd == null ? "Unavailable" : `$${estimate.estimatedCostUsd.toFixed(4)}`}</dd></div></dl>
+                <dl className="space-y-2 text-xs"><div className="flex justify-between gap-3"><dt className="text-muted-foreground first-letter:uppercase">{instanceNoun(draft).many}</dt><dd className="font-medium tabular-nums">{draft.recordCount.toLocaleString()}</dd></div><div className="flex justify-between gap-3"><dt className="text-muted-foreground">Tables</dt><dd className="font-medium tabular-nums">{Object.keys(draft.schemas ?? {}).length}</dd></div><div className="flex justify-between gap-3"><dt className="text-muted-foreground">Workflow steps</dt><dd className="font-medium tabular-nums">{draft.workflow.length}</dd></div><div className="flex justify-between gap-3"><dt className="text-muted-foreground">Estimated cost</dt><dd className="font-medium tabular-nums">{estimate?.estimatedCostUsd == null ? "Unavailable" : `$${estimate.estimatedCostUsd.toFixed(4)}`}</dd></div></dl>
                 {estimate?.note && <p className="text-xs text-muted-foreground">{estimate.note}</p>}
                 <Button className="w-full" disabled={generating || saving} onClick={() => void generate()}>{generating ? <Spinner data-icon="inline-start" /> : null}{generating ? "Starting run…" : "Generate dataset"}</Button>
               </CardContent>

@@ -18,6 +18,7 @@ import { Skeleton } from "~/components/ui/skeleton";
 import { Spinner } from "~/components/ui/spinner";
 import { Textarea } from "~/components/ui/textarea";
 import { SchemaEditor } from "~/components/studio/schema-editor";
+import { instanceNoun } from "~/lib/scenario-words";
 import type { CostEstimate, RowRange, ScenarioConfiguration } from "~/lib/studio-types";
 
 type ValidationResult = {
@@ -194,6 +195,13 @@ export function ScenarioConfigurator({
     onChange({ ...scenario, paths });
   };
 
+  const noun = instanceNoun(scenario);
+  const laterTables = scenario.workflow.slice(1).map((step) => step.replace(/_/g, " "));
+  // Without paths, a rule that leaves tables out for some outcomes splits instances by the share the assistant set.
+  const inferredShare = !(scenario.paths?.length) && scenario.checks?.some((check) => check.kind === "absence_by_value")
+    ? scenario.secondaryMetric?.value?.match(/^\s*(\d+(?:\.\d+)?)\s*%\s*$/)?.[1]
+    : undefined;
+
   return (
     <div className="flex flex-col gap-4">
       {(section === "all" || section === "overview") && <Card>
@@ -208,7 +216,7 @@ export function ScenarioConfigurator({
               <Textarea id="scenario-description" value={scenario.description} onChange={(event) => onChange({ ...scenario, description: event.target.value })} />
             </Field>
             <Field>
-              <FieldLabel htmlFor="record-count">Scenario instances</FieldLabel>
+              <FieldLabel htmlFor="record-count">How many {noun.many}?</FieldLabel>
               <Input
                 id="record-count"
                 min={1}
@@ -216,12 +224,10 @@ export function ScenarioConfigurator({
                 value={scenario.recordCount}
                 onChange={(event) => onChange({ ...scenario, recordCount: Math.max(1, Number(event.target.value) || 1) })}
               />
-              <FieldDescription>Each instance follows the full workflow and stays linked across its tables.</FieldDescription>
+              <FieldDescription>{laterTables.length
+                ? <>Each {noun.one} is one complete story: Syda makes its own rows in {laterTables.join(", ")}, all linked to it. Set how many rows each {noun.one} gets in Workflow.</>
+                : <>Each {noun.one} is one complete story.</>}</FieldDescription>
             </Field>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field><FieldLabel htmlFor="metric-label">Key metric</FieldLabel><Input id="metric-label" value={scenario.secondaryMetric?.label ?? ""} onChange={(event) => onChange({ ...scenario, secondaryMetric: { ...scenario.secondaryMetric, label: event.target.value } })} /></Field>
-              <Field><FieldLabel htmlFor="metric-value">Target value</FieldLabel><Input id="metric-value" value={scenario.secondaryMetric?.value ?? ""} onChange={(event) => onChange({ ...scenario, secondaryMetric: { ...scenario.secondaryMetric, value: event.target.value } })} /></Field>
-            </div>
           </FieldGroup>
         </CardContent>
       </Card>}
@@ -255,7 +261,8 @@ export function ScenarioConfigurator({
           </FieldSet>
           <FieldSet>
             <FieldLegend>Scenario paths</FieldLegend>
-            <FieldDescription>Use weighted branches for normal and edge cases. Leave empty to use the full workflow for every instance.</FieldDescription>
+            <FieldDescription>Use weighted branches for normal and edge cases. Leave empty to use the full workflow for every {noun.one}.</FieldDescription>
+            {inferredShare && <FieldDescription>No paths yet, so Syda sends {inferredShare}% of {noun.many} down the outcome that skips tables ({scenario.secondaryMetric.label || "the assistant's rate"}). Add paths to set the shares yourself.</FieldDescription>}
             <div className="mt-3 space-y-3">{(scenario.paths ?? []).map((path, index) => <div className="space-y-3 border p-3" key={index}>
               <div className="grid gap-2 sm:grid-cols-[1fr_110px_auto]"><Input aria-label={`Path ${index + 1} name`} onChange={(event) => updatePath(index, { name: event.target.value })} value={path.name} /><PathWeightEditor index={index} onChange={(weight) => updatePath(index, { weight })} value={path.weight} /><Button aria-label={`Remove path ${path.name}`} onClick={() => onChange({ ...scenario, paths: (scenario.paths ?? []).filter((_, pathIndex) => pathIndex !== index) })} size="icon-sm" type="button" variant="ghost"><HugeiconsIcon icon={Delete02Icon} strokeWidth={2} /></Button></div>
               <PathStepsEditor index={index} onChange={(steps) => updatePath(index, { steps })} value={path.steps} />

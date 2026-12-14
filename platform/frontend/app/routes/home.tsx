@@ -71,6 +71,7 @@ import { JobStatusBadge, RunMark, StatusMessage, SydaMark } from "~/components/s
 import { CleanMessageText } from "~/components/studio/clean-message-text";
 import { DataPreview } from "~/components/studio/data-preview";
 import { DocumentViewer, documentTables } from "~/components/studio/document-viewer";
+import { instanceNoun } from "~/lib/scenario-words";
 import type { ChatRunReference, CostEstimate, GenerationJob, ReferenceAttachment, ReferenceData, SavedConversation, ScenarioConfiguration } from "~/lib/studio-types";
 
 export function meta({}: Route.MetaArgs) {
@@ -473,7 +474,7 @@ function ScenarioCard({
             </div>
             <div className="flex flex-wrap gap-2">
               <Badge variant="secondary">Draft plan</Badge>
-              <Badge variant="outline">{scenario.recordCount.toLocaleString()} instances</Badge>
+              <Badge variant="outline">{scenario.recordCount.toLocaleString()} {instanceNoun(scenario).many}</Badge>
               <Badge variant="outline">{Object.keys(scenario.schemas ?? {}).length} tables</Badge>
             </div>
           </div>
@@ -531,7 +532,7 @@ function ScenarioCard({
           </DialogHeader>
           <div className="space-y-5">
             <dl className="grid grid-cols-2 gap-3 rounded-2xl border bg-muted/30 p-4 text-xs">
-              <div><dt className="text-muted-foreground">Scenario instances</dt><dd className="mt-1 font-medium tabular-nums">{scenario.recordCount.toLocaleString()}</dd></div>
+              <div><dt className="text-muted-foreground first-letter:uppercase">{instanceNoun(scenario).many}</dt><dd className="mt-1 font-medium tabular-nums">{scenario.recordCount.toLocaleString()}</dd></div>
               <div><dt className="text-muted-foreground">Connected tables</dt><dd className="mt-1 font-medium tabular-nums">{tableEntries.length || scenario.workflow.length}</dd></div>
               <div><dt className="text-muted-foreground">Workflow steps</dt><dd className="mt-1 font-medium tabular-nums">{scenario.workflow.length}</dd></div>
               <div><dt className="text-muted-foreground">Rules</dt><dd className="mt-1 font-medium tabular-nums">{scenario.rules.length}</dd></div>
