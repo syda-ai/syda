@@ -1596,3 +1596,16 @@ def test_no_repair_by_default():
     with pytest.raises(ScenarioValidationError) as error:
         ScenarioEngine(generator).generate(_amount_definition(), 2)
     assert error.value.result.repairs == {} and generator.repair_prompts == []
+
+
+def test_repair_skips_values_the_plan_sets():
+    from syda.scenarios import ScenarioCheck, ScenarioValidationError
+
+    definition = _amount_definition().model_copy(update={
+        "paths": [ScenarioPath(name="default", steps=["claim"], overrides={"claim": {"note": "fixed"}})],
+        "checks": [ScenarioCheck(name="note", kind="allowed_values", table="Claim", field="note", values=["other"])],
+    })
+    generator = _AmountGenerator()
+    with pytest.raises(ScenarioValidationError) as error:
+        ScenarioEngine(generator).generate(definition, 2, repair_attempts=2)
+    assert generator.repair_prompts == [] and error.value.result.repairs == {}

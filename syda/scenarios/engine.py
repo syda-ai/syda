@@ -87,6 +87,21 @@ class ScenarioValidationError(ValueError):
         )
 
 
+def _reads_any(check: ScenarioCheck, table: str, fields: Set[str]) -> bool:
+    """Whether a check reads one of ``table``'s ``fields``."""
+    if check.kind in ("allowed_values", "state_machine", "state_transition"):
+        return (check.table or "").lower() == table.lower() and check.field in fields
+    if check.kind == "temporal_order":
+        references = check.chain or [check.before, check.after]
+        return any(
+            reference and "." in reference and reference.split(".", 1)[0].lower() == table.lower()
+            and reference.split(".", 1)[1] in fields
+            for reference in references
+        )
+    text = " ".join(part for part in (check.expression, check.condition, check.assertion) if part)
+    return any(re.search(rf"\b{re.escape(field)}\b", text) for field in fields)
+
+
 class _RestrictedExpressionEvaluator(ast.NodeVisitor):
     """Safely evaluates expressions for semantic invariants and custom rules without using eval().
     Prevents arbitrary code execution and restricts syntax to safe comparisons, logic, and arithmetic.
@@ -662,14 +677,21 @@ class ScenarioEngine:
         tables: Dict[str, pd.DataFrame],
         table: str,
         done: Set[str],
+        generated_fields: Set[str],
     ) -> Dict[str, List[str]]:
-        """Scenario instances whose rows in ``table`` break a check on tables already generated, with the errors."""
+        """Scenario instances whose rows in ``table`` break a check that generating them again could fix.
+
+        Only checks on tables already generated that read at least one of this table's generated
+        fields count: values set by the plan (paths, timestamps, keys) and missing rows can't change.
+        """
         checks = {check.name: check for check in [*definition.checks, *self.infer_causal_checks(definition)]}
         failing: Dict[str, List[str]] = {}
         for result in self.evaluate_checks(definition, tables):
             check = checks.get(result.get("name"))
-            # A missing row (absence) comes from the plan, not from generated values.
-            if check is None or check.kind == "absence_by_value" or not check.tables() <= done:
+            if (
+                check is None or check.kind == "absence_by_value" or not check.tables() <= done
+                or not _reads_any(check, table, generated_fields)
+            ):
                 continue
             for detail in result.get("details", []):
                 row = detail.get("row")
@@ -698,10 +720,11 @@ class ScenarioEngine:
         step = definition.steps[step_index]
         done = {item.table for item in definition.steps[: step_index + 1]}
         instance_field = definition.instance_id_field
+        generated_fields = set(_schema_fields(schema))
         first: Optional[Set[str]] = None
         retried = 0
         for _ in range(attempts):
-            failing = self._failing_rows(definition, tables, step.table, done)
+            failing = self._failing_rows(definition, tables, step.table, done, generated_fields)
             if not failing:
                 break
             instances = [str(value) for value in tables[step.table][instance_field].tolist()]
@@ -747,7 +770,7 @@ class ScenarioEngine:
             tables[step.table] = self._merge_enrichment_table(definition, step.table, ledger, schema, row_keys, generated)
         if first:
             instances = [str(value) for value in tables[step.table][instance_field].tolist()]
-            still = self._failing_rows(definition, tables, step.table, done)
+            still = self._failing_rows(definition, tables, step.table, done, generated_fields)
             remaining = {key for key, instance in zip(row_keys, instances) if instance in still} & first
             repairs[step.table] = {"retried": retried, "fixed": len(first - remaining), "stillFailing": len(remaining)}
 
