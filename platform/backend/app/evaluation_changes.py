@@ -53,6 +53,17 @@ class SettingChange(BaseModel):
     mode: Mode
 
 
+class EvaluationChange(BaseModel):
+    """One change to a scenario's tests. Pass scenario_id when the chat has several scenarios."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    scenario_id: Optional[str] = Field(default=None, description="Which scenario to change (its scenario_id). Required when the chat has several.")
+    add_checks: list[CheckToAdd] = Field(default_factory=list, description="Checks to add, or to replace (same name).")
+    remove_checks: list[str] = Field(default_factory=list, description="Names of checks to remove.")
+    settings: list[SettingChange] = Field(default_factory=list, description="Built-in evaluations or checks to set to off, report or must_pass.")
+
+
 def describe_check(check: dict[str, Any]) -> str:
     """A check as a sentence, the same way Studio shows it."""
     kind = check.get("kind")

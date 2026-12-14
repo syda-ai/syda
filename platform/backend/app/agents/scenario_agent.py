@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, Json, field_validator
 
 from syda.schemas import validate_schema
-from ..evaluation_changes import CheckToAdd, SettingChange, apply_changes as apply_evaluation_changes, conflicts_with, summary as evaluation_summary
+from ..evaluation_changes import EvaluationChange, apply_changes as apply_evaluation_changes, conflicts_with, summary as evaluation_summary
 from ..models.scenario import RowRange, ScenarioConfiguration, ScenarioPathConfiguration, ScenarioCheck, SecondaryMetric, ChatResponse, ChatDraft, ScenarioIdea
 from ..chat_drafts import new_draft_id
 from ..document_templates import DOCUMENT_TYPES, ancestry, build_document_table, default_table_name, foreign_keys, primary_key
@@ -1331,14 +1331,16 @@ async def compile_scenario_agent(
                 }
 
             @agent.tool_plain
-            def change_evaluations(
-                scenario_id: Optional[str] = None,
-                add_checks: Optional[List[CheckToAdd]] = None,
-                remove_checks: Optional[List[str]] = None,
-                settings: Optional[List[SettingChange]] = None,
-            ) -> dict[str, Any]:
+            def change_evaluations(change: EvaluationChange) -> dict[str, Any]:
                 """Add, replace (same name) or remove one scenario's checks, and set built-in evaluations or checks to off, report or must_pass. Changes only what is passed."""
                 status("Updating the evaluations…")
+                scenario_id, add_checks, remove_checks, settings = (
+                    change.scenario_id, change.add_checks, change.remove_checks, change.settings,
+                )
+                if not (add_checks or remove_checks or settings):
+                    return {"valid": False, "errors": [
+                        "Nothing to change. Pass add_checks, remove_checks or settings (and scenario_id when the chat has several scenarios)."
+                    ]}
                 known = {**drafts, **staged_drafts}
                 if not known:
                     return {"valid": False, "errors": ["There is no scenario yet. Create one first."]}

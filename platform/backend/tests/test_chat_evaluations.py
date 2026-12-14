@@ -81,10 +81,10 @@ def test_sentences_match_studio():
 def test_agent_changes_evaluations_and_returns_what_to_undo(monkeypatch):
     model = _ScenarioToolTestModel(
         tool_name="change_evaluations",
-        tool_args={
+        tool_args={"change": {
             "add_checks": [{"check": AGE_CHECK, "meaning": "Every patient has a date of birth"}],
             "settings": [{"target": "privacy_leakage", "mode": "off"}],
-        },
+        }},
         final_message="Added the check and switched off the privacy test.",
     )
     _fake_llm(monkeypatch, model)
@@ -107,7 +107,7 @@ def test_agent_changes_evaluations_and_returns_what_to_undo(monkeypatch):
 def test_agent_rejects_a_check_on_a_missing_column(monkeypatch):
     model = _ScenarioToolTestModel(
         tool_name="change_evaluations",
-        tool_args={"add_checks": [{"check": {**AGE_CHECK, "expression": "shoe_size > 3"}, "meaning": "Shoe size"}]},
+        tool_args={"change": {"add_checks": [{"check": {**AGE_CHECK, "expression": "shoe_size > 3"}, "meaning": "Shoe size"}]}},
         final_message="I couldn't add that.",
     )
     _fake_llm(monkeypatch, model)
@@ -177,8 +177,8 @@ def test_conflicts_between_checks_and_with_paths():
 def test_agent_reports_a_conflict_but_still_adds_the_check(monkeypatch):
     model = _ScenarioToolTestModel(
         tool_name="change_evaluations",
-        tool_args={"add_checks": [{"check": {"name": "only_paid", "kind": "allowed_values", "table": "Claim",
-                                             "field": "status", "values": ["paid"]}, "meaning": "Claims are only paid"}]},
+        tool_args={"change": {"add_checks": [{"check": {"name": "only_paid", "kind": "allowed_values", "table": "Claim",
+                                                        "field": "status", "values": ["paid"]}, "meaning": "Claims are only paid"}]}},
         final_message="Added, but it conflicts with the existing status check.",
     )
     _fake_llm(monkeypatch, model)
