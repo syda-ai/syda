@@ -62,6 +62,17 @@ class EvaluationSetting(BaseModel):
     model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
 
 
+class DocumentReview(BaseModel):
+    """A rule about what a document says, checked by the AI model reading a sample of the run's documents."""
+
+    name: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_]+$")
+    table: str = Field(min_length=1, description="The document table, e.g. ClinicalNote.")
+    rule: str = Field(min_length=3, max_length=500, description="What every document must do, in plain words.")
+    sample: int = Field(default=10, ge=1, le=50, description="How many documents the model reads per run.")
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class ScenarioConfiguration(BaseModel):
     title: str = Field(description="Title of the synthetic data scenario")
     description: str = Field(description="Summary description of what the dataset models")
@@ -99,6 +110,11 @@ class ScenarioConfiguration(BaseModel):
             "Every table value must be an object, never null. Field definitions are a type string "
             "or an object such as {type: date, constraints: {...}}."
         ),
+    )
+    document_reviews: List[DocumentReview] = Field(
+        default_factory=list,
+        alias="documentReviews",
+        description="Rules about what documents say, read by the AI model on a sample of documents after each run.",
     )
     auto_fix: bool = Field(
         default=True,

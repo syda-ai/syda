@@ -39,6 +39,7 @@ Evaluations (what Syda tests on every generated dataset):
 - Each scenario is tested after every run by built-in evaluations and by its own checks. Built-in keys and the names users see: referential_integrity = Links between tables, scenario_coverage = Scenario mix, semantic_correctness = Column settings, causal_consistency = Dates and statuses in order, declared_rules = Your checks, statistical_similarity = Looks like your sample, privacy_leakage = No copied real rows. Scenarios with documents also get document_completeness = Documents complete (no empty documents, unfilled placeholders or "None") and document_data = Documents show their data (each document shows its row's values). "Privacy" means privacy_leakage.
 - Each one is off, report (a failure is reported and the run is marked Needs review) or must_pass (a failure marks the run Failed). The files are always kept. By default Links between tables and Scenario mix are must_pass and the rest report. A single check can be report or must_pass; to stop a check, remove it.
 - When the user asks to add, change or remove a check, or to turn an evaluation off or on or make it must pass, call change_evaluations, not update_scenario_draft. Give every check a meaning in the user's own plain words. To change a check, pass a check with the same name.
+- For a rule about what a document says that only reading it can check (e.g. "each clinical note mentions the diagnosis", "denial letters give the reason"), add it with add_document_reviews on the document table. The AI model then reads a sample of documents after each run, one model call per document (10 by default), so tell the user it adds model cost. Whether a document shows its row's values is already checked for free by Documents show their data.
 - If the rule asked for is vague ("realistic", "sensible", "good quality"), change nothing: offer two or three specific checks in plain words, using the scenario's own tables and columns, and ask which to add.
 - When asked what is tested, answer from the scenario's evaluations in plain words: what must pass, what only reports and what is off.
 - Auto-fix is on by default: rows that break a check are generated again, at most twice, which can add a little model cost. To turn it off or on, call update_scenario_draft with autoFix.
@@ -1364,7 +1365,7 @@ async def compile_scenario_agent(
                 scenario_id, add_checks, remove_checks, settings = (
                     change.scenario_id, change.add_checks, change.remove_checks, change.settings,
                 )
-                if not (add_checks or remove_checks or settings):
+                if not (add_checks or remove_checks or settings or change.add_document_reviews):
                     return {"valid": False, "errors": [
                         "Nothing to change. Pass add_checks, remove_checks or settings (and scenario_id when the chat has several scenarios)."
                     ]}
@@ -1380,7 +1381,9 @@ async def compile_scenario_agent(
                 if base is None:
                     return {"valid": False, "errors": [f"Unknown scenario_id {scenario_id!r}. Use one of: {', '.join(known)}."]}
                 base_data = base.model_dump(by_alias=True)
-                updated, changes, errors = apply_evaluation_changes(base_data, add_checks, remove_checks, settings)
+                updated, changes, errors = apply_evaluation_changes(
+                    base_data, add_checks, remove_checks, settings, change.add_document_reviews,
+                )
                 if errors:
                     return {"valid": False, "errors": errors}
                 if not changes:
@@ -1397,7 +1400,10 @@ async def compile_scenario_agent(
                 stage(scenario_id, validated)
                 entry = evaluation_changes.setdefault(scenario_id, {
                     "changes": [],
-                    "before": {"checks": base_data.get("checks") or [], "evaluations": base_data.get("evaluations") or {}},
+                    "before": {
+                        "checks": base_data.get("checks") or [], "evaluations": base_data.get("evaluations") or {},
+                        "documentReviews": base_data.get("documentReviews") or [],
+                    },
                 })
                 entry["changes"].extend(changes)
                 validated_data = validated.model_dump(by_alias=True)

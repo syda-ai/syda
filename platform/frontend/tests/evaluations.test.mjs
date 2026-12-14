@@ -141,3 +141,17 @@ test("document evaluations only show for scenarios with documents", () => {
   assert.equal(scenarioTests(withDocs).builtInCount, 8);
   assert.ok(scenarioTests(withDocs).items.some((item) => item.label === "Documents show their data"));
 });
+
+test("rules the AI reads in documents show on the card and come back on undo", () => {
+  const withDocs = scenario({
+    schemas: { ...scenario().schemas, Note: { __template__: true, text: "text" } },
+    documentReviews: [{ name: "mentions_diagnosis", table: "Note", rule: "Each note mentions the diagnosis", sample: 5 }],
+    evaluations: { "check:mentions_diagnosis": { mustPass: true } },
+  });
+  const tests = scenarioTests(withDocs);
+  assert.equal(tests.checkCount, 1);
+  assert.deepEqual(tests.items[0], { key: "check:mentions_diagnosis", builtIn: false, mode: "must_pass", label: "Read by AI: Each note mentions the diagnosis (5 Note documents per run)" });
+  assert.equal(tests.builtInCount, 8);
+  const undone = undoEvaluationChanges(withDocs, { checks: [], evaluations: {}, documentReviews: [] });
+  assert.deepEqual(undone.documentReviews, []);
+});

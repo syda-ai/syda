@@ -28,6 +28,8 @@ export interface BuiltInEvaluation {
   needsSample?: boolean;
   /** Only for scenarios that produce documents. */
   needsDocuments?: boolean;
+  /** Only when the scenario has rules the AI reads in its documents. */
+  needsReviews?: boolean;
 }
 
 /** The evaluations every run gets, in the order the editor lists them. Keys match the backend's. */
@@ -50,6 +52,8 @@ export const BUILT_IN_EVALUATIONS: BuiltInEvaluation[] = [
     summary: "Reads every rendered document: none may be empty, show unfilled placeholders or print a missing value as None or nan." },
   { key: "document_data", name: "Documents show their data", label: "Documents show their data", mustPassByDefault: false, needsDocuments: true,
     summary: "Checks that each document shows the values of the fields its template prints, from its own row." },
+  { key: "document_review", name: "Documents read by AI", label: "Documents read by AI", mustPassByDefault: false, needsDocuments: true, needsReviews: true,
+    summary: "The AI model reads a sample of documents after each run and checks them against your rules in words. One model call per document read." },
 ];
 
 /** Whether the scenario renders documents (a table with a template). */
@@ -58,9 +62,10 @@ export function hasDocuments(scenario: Pick<ScenarioConfiguration, "schemas">): 
 }
 
 /** The built-in evaluations that apply to this scenario. */
-export function builtInsFor(scenario: Pick<ScenarioConfiguration, "schemas">): BuiltInEvaluation[] {
+export function builtInsFor(scenario: Pick<ScenarioConfiguration, "schemas" | "documentReviews">): BuiltInEvaluation[] {
   const documents = hasDocuments(scenario);
-  return BUILT_IN_EVALUATIONS.filter((item) => documents || !item.needsDocuments);
+  const reviews = Boolean((scenario as ScenarioConfiguration).documentReviews?.length);
+  return BUILT_IN_EVALUATIONS.filter((item) => (documents || !item.needsDocuments) && (reviews || !item.needsReviews));
 }
 
 export const DEFAULT_SIMILARITY_THRESHOLD = 0.8;
@@ -284,14 +289,20 @@ export function scenarioTests(scenario: ScenarioConfiguration) {
       key: checkKey(check.name), label: checkMeaning(scenario, check), builtIn: false,
       mode: checksOn ? (evaluationSetting(scenario, checkKey(check.name)).mustPass ? "must_pass" : "report") : "off",
     } as TestItem)),
-    ...builtInsFor(scenario).filter((item) => item.key !== "declared_rules").map((item) => ({
+    ...(scenario.documentReviews ?? []).map((review) => ({
+      key: checkKey(review.name), builtIn: false,
+      label: `Read by AI: ${review.rule} (${review.sample ?? 10} ${review.table} documents per run)`,
+      mode: evaluationSetting(scenario, "document_review").enabled
+        ? (evaluationSetting(scenario, checkKey(review.name)).mustPass ? "must_pass" : "report") : "off",
+    } as TestItem)),
+    ...builtInsFor(scenario).filter((item) => item.key !== "declared_rules" && item.key !== "document_review").map((item) => ({
       key: item.key, label: item.name, builtIn: true, needsSample: item.needsSample, mode: evaluationMode(scenario, item.key),
     })),
   ];
   return {
     items,
-    checkCount: checks.length,
-    builtInCount: builtInsFor(scenario).length - 1,
+    checkCount: checks.length + (scenario.documentReviews?.length ?? 0),
+    builtInCount: builtInsFor(scenario).filter((item) => item.key !== "declared_rules" && item.key !== "document_review").length,
     mustPassCount: items.filter((item) => item.mode === "must_pass").length,
     offCount: items.filter((item) => item.mode === "off").length,
   };
@@ -300,9 +311,14 @@ export function scenarioTests(scenario: ScenarioConfiguration) {
 /** The scenario as it was before the chat's evaluation changes: its checks and evaluation settings. */
 export function undoEvaluationChanges(
   scenario: ScenarioConfiguration,
-  before: { checks?: unknown[]; evaluations?: Record<string, EvaluationSetting> },
+  before: { checks?: unknown[]; evaluations?: Record<string, EvaluationSetting>; documentReviews?: unknown[] },
 ): ScenarioConfiguration {
-  return { ...scenario, checks: (before.checks ?? []) as ScenarioConfiguration["checks"], evaluations: before.evaluations ?? {} };
+  return {
+    ...scenario,
+    checks: (before.checks ?? []) as ScenarioConfiguration["checks"],
+    evaluations: before.evaluations ?? {},
+    ...(before.documentReviews ? { documentReviews: before.documentReviews as ScenarioConfiguration["documentReviews"] } : {}),
+  };
 }
 
 /** Run a scenario's current tests on a finished run's saved files. Nothing is generated. */

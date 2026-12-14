@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 EVALUATION_KEYS = (
     "statistical_similarity", "semantic_correctness", "causal_consistency", "scenario_coverage",
-    "privacy_leakage", "referential_integrity", "declared_rules", "document_completeness", "document_data",
+    "privacy_leakage", "referential_integrity", "declared_rules", "document_completeness", "document_data", "document_review",
 )
 MUST_PASS_BY_DEFAULT = frozenset({"referential_integrity", "scenario_coverage"})
 
@@ -27,6 +27,7 @@ BUILT_IN_NAMES = {
     "privacy_leakage": "No copied real rows",
     "document_completeness": "Documents complete",
     "document_data": "Documents show their data",
+    "document_review": "Documents read by AI",
 }
 
 Mode = Literal["off", "report", "must_pass"]
@@ -48,6 +49,18 @@ class CheckToAdd(BaseModel):
     mode: Optional[Mode] = Field(default=None, description="report (default) or must_pass.")
 
 
+class DocumentReviewToAdd(BaseModel):
+    """A rule about what documents say, read by the AI model on a sample of each run's documents."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(description="snake_case name, e.g. notes_mention_diagnosis")
+    table: str = Field(description="The document table (one with a template), e.g. ClinicalNote")
+    rule: str = Field(description="What every document must do, in the user's plain words")
+    sample: int = Field(default=10, ge=1, le=50, description="Documents the model reads per run (each is one model call)")
+    mode: Optional[Mode] = Field(default=None, description="report (default) or must_pass")
+
+
 class SettingChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -62,7 +75,11 @@ class EvaluationChange(BaseModel):
 
     scenario_id: Optional[str] = Field(default=None, description="Which scenario to change (its scenario_id). Required when the chat has several.")
     add_checks: list[CheckToAdd] = Field(default_factory=list, description="Checks to add, or to replace (same name).")
-    remove_checks: list[str] = Field(default_factory=list, description="Names of checks to remove.")
+    add_document_reviews: list[DocumentReviewToAdd] = Field(
+        default_factory=list,
+        description="Rules about what documents say that only reading them can check, e.g. 'each note mentions the diagnosis'. Costs model calls.",
+    )
+    remove_checks: list[str] = Field(default_factory=list, description="Names of checks or document reviews to remove.")
     settings: list[SettingChange] = Field(default_factory=list, description="Built-in evaluations or checks to set to off, report or must_pass.")
 
 
@@ -128,16 +145,24 @@ def apply_changes(
     add: list[CheckToAdd] | None = None,
     remove: list[str] | None = None,
     settings: list[SettingChange] | None = None,
+    reviews_to_add: list[DocumentReviewToAdd] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, str]], list[str]]:
     """Return (changed scenario, what changed in words, errors). Nothing changes when there are errors."""
     result = {**scenario, "checks": [dict(c) for c in scenario.get("checks") or []],
+              "documentReviews": [dict(r) for r in scenario.get("documentReviews") or []],
               "evaluations": {k: dict(v) for k, v in (scenario.get("evaluations") or {}).items()}}
-    checks, evaluations = result["checks"], result["evaluations"]
+    checks, evaluations, reviews = result["checks"], result["evaluations"], result["documentReviews"]
     changes: list[dict[str, str]] = []
     errors: list[str] = []
 
     for name in remove or []:
         index = next((i for i, c in enumerate(checks) if c.get("name") == name), None)
+        review_index = next((i for i, r in enumerate(reviews) if r.get("name") == name), None)
+        if index is None and review_index is not None:
+            removed_review = reviews.pop(review_index)
+            changes.append({"action": "removed", "label": f"Read by AI: {removed_review.get('rule')}"})
+            evaluations.pop(_check_key(name), None)
+            continue
         if index is None:
             errors.append(f"There is no check named {name!r}. Checks: {', '.join(c.get('name', '') for c in checks) or 'none'}.")
             continue
@@ -168,11 +193,39 @@ def apply_changes(
             "mode": MODE_WORDS[mode_of(result, key)],
         })
 
+    templates = {table for table, schema in (scenario.get("schemas") or {}).items() if isinstance(schema, dict) and schema.get("__template__")}
+    for item in reviews_to_add or []:
+        if item.table not in templates:
+            errors.append(
+                f"{item.table!r} isn't a document table. Document tables: {', '.join(sorted(templates)) or 'none (add documents first)'}."
+            )
+            continue
+        review = {"name": item.name.strip(), "table": item.table, "rule": item.rule.strip(), "sample": item.sample}
+        index = next((i for i, r in enumerate(reviews) if r.get("name") == review["name"]), None)
+        if index is None:
+            reviews.append(review)
+        else:
+            reviews[index] = review
+        key = _check_key(review["name"])
+        if item.mode:
+            _set_mode(evaluations, key, item.mode)
+        changes.append({
+            "action": "changed" if index is not None else "added",
+            "label": f"Read by AI: {review['rule']} ({review['sample']} {item.table} documents per run)",
+            "mode": MODE_WORDS[mode_of(result, key)],
+        })
+
     names = {c.get("name") for c in checks}
+    review_rules = {r.get("name"): r.get("rule") for r in reviews}
     for change in settings or []:
         target = change.target.strip()
         if target in EVALUATION_KEYS:
             key, label = target, BUILT_IN_NAMES[target]
+        elif target in review_rules:
+            key, label = _check_key(target), f"Read by AI: {review_rules[target]}"
+            if change.mode == "off":
+                errors.append(f"A document review can't be switched off; remove {target!r} or switch off document_review.")
+                continue
         elif target in names:
             key = _check_key(target)
             check = next(c for c in checks if c.get("name") == target)
@@ -203,6 +256,11 @@ def summary(scenario: dict[str, Any]) -> dict[str, Any]:
         "checks": [
             {"name": c.get("name"), "meaning": check_meaning(scenario, c), "mode": mode_of(scenario, _check_key(str(c.get("name"))))}
             for c in scenario.get("checks") or []
+        ],
+        "document_reviews": [
+            {"name": r.get("name"), "table": r.get("table"), "rule": r.get("rule"), "sample": r.get("sample"),
+             "mode": mode_of(scenario, _check_key(str(r.get("name"))))}
+            for r in scenario.get("documentReviews") or []
         ],
     }
 

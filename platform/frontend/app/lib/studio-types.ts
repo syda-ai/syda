@@ -18,9 +18,13 @@ export interface ScenarioConfiguration {
   rowsPerInstance?: Record<string, RowRange>;
   /** Per-evaluation choices keyed by evaluation key, or "check:<name>" for one check; unlisted ones keep their defaults. */
   evaluations?: Record<string, EvaluationSetting>;
+  /** Rules about what documents say, read by the AI model on a sample of each run's documents. */
+  documentReviews?: DocumentReview[];
   /** Generate rows that break a check again (up to twice). On unless false. */
   autoFix?: boolean;
 }
+
+export interface DocumentReview { name: string; table: string; rule: string; sample?: number }
 
 export interface EvaluationSetting {
   enabled?: boolean;

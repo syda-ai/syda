@@ -20,6 +20,7 @@ from ..document_templates import schema_fields
 from ..scenario_definition import document_links, scenario_definition as _scenario_definition
 from ..evaluation.statistical_similarity import evaluate_statistical_similarity
 from ..evaluation.documents import evaluate_documents
+from ..evaluation.document_review import review_documents
 from ..evaluation_changes import EVALUATION_KEYS, MUST_PASS_BY_DEFAULT
 from ..models.scenario import (
     ScenarioConfiguration,
@@ -513,6 +514,11 @@ def _privacy_leakage_metric(
     )
 
 
+def settings_enabled(scenario: ScenarioConfiguration, key: str) -> bool:
+    chosen = scenario.evaluations.get(key)
+    return chosen.enabled if chosen else True
+
+
 def _evaluation_settings(scenario: ScenarioConfiguration) -> Dict[str, tuple[bool, bool]]:
     """(enabled, must_pass) for each evaluation key, with the scenario's choices over the defaults."""
     settings = {}
@@ -532,6 +538,7 @@ def _evaluation_metrics(
     return_details: bool = False,
     return_path_coverage: bool = False,
     documents_dir: Optional[Path] = None,
+    document_reviews: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> tuple:
     referential_value, referential_violations = _referential_integrity(dfs, schemas)
     semantic_value, semantic_violations, semantic_checked, semantic_details = evaluate_schema_constraints(dfs, schemas)
@@ -647,6 +654,9 @@ def _evaluation_metrics(
         key = "document_completeness" if problem["rule"] == "documents.complete" else "document_data"
         if settings[key][0]:
             violation_records.append(ViolationRecord(**problem))
+    if settings["document_review"][0]:
+        for review in (document_reviews or {}).values():
+            violation_records.extend(ViolationRecord(**problem) for problem in review.get("problems", []))
 
     def measured_status(violations: int, checked: int) -> Literal["not_evaluated", "pass", "fail"]:
         if checked == 0:
@@ -755,6 +765,25 @@ def _evaluation_metrics(
                 violations=missing,
             ),
         ]
+    if scenario.document_reviews:
+        read = sum(review.get("read", 0) for review in (document_reviews or {}).values())
+        failed = sum(review.get("failed", 0) for review in (document_reviews or {}).values())
+        errors = [review["error"] for review in (document_reviews or {}).values() if review.get("error")]
+        metrics.append(EvaluationMetric(
+            key="document_review",
+            label="Documents read by AI",
+            status=measured_status(failed, read) if document_reviews is not None else "not_evaluated",
+            value=(
+                f"{read - failed}/{read} documents read pass" if read
+                else "Not read" if document_reviews is None or not errors else "Could not read"
+            ),
+            detail=(
+                "The AI model reads a sample of documents and checks each against your rules in words. "
+                + (" ".join(errors) if errors else "" if document_reviews is not None
+                   else "Documents are read only while generating with a model, not offline or on Re-test.")
+            ).strip(),
+            violations=failed,
+        ))
     switched_on = []
     for metric in metrics:
         enabled, must_pass = settings.get(metric.key, (True, False))
@@ -770,6 +799,14 @@ def _evaluation_metrics(
                 item["name"] for item in executable_checks
                 if item["violations"] and (setting := scenario.evaluations.get(f"check:{item['name']}"))
                 and setting.must_pass
+            ]
+            if required:
+                metric.must_pass = True
+                metric.detail += f"{_FAILED_CHECKS}{', '.join(required)}."
+        if metric.key == "document_review":
+            required = [
+                name for name, review in (document_reviews or {}).items()
+                if review.get("failed") and (setting := scenario.evaluations.get(f"check:{name}")) and setting.must_pass
             ]
             if required:
                 metric.must_pass = True
@@ -939,7 +976,7 @@ def evaluation_stage(metrics: List[EvaluationMetric], evaluation_result: str, do
     """The run's status line after evaluation: which must-pass evaluations failed, if any."""
     must_pass_failures = [
         f"check {metric.detail.split(_FAILED_CHECKS, 1)[1].rstrip('.')}"
-        if metric.key == "declared_rules" and _FAILED_CHECKS in metric.detail else metric.label
+        if metric.key in ("declared_rules", "document_review") and _FAILED_CHECKS in metric.detail else metric.label
         for metric in metrics if metric.must_pass and metric.status == "fail"
     ]
     if must_pass_failures:
@@ -970,6 +1007,10 @@ def retest_saved_dataset(
         dfs, schemas, scenario, reference_data=reference_data, return_details=True, return_path_coverage=True,
         documents_dir=job_dir,
     )
+    previous_review = next((m for m in previous_stats.get("evaluationMetrics") or [] if m.get("key") == "document_review"), None)
+    if previous_review:
+        # Re-test doesn't call the model: keep the last reading of the documents.
+        metrics = [EvaluationMetric.model_validate(previous_review) if m.key == "document_review" else m for m in metrics]
     by_key = {metric.key: metric for metric in metrics}
     stats = JobStats.model_validate({
         **previous_stats,
@@ -1085,9 +1126,13 @@ def run_generation(
 
     elapsed = round(time.time() - t0, 1)
     total_records = sum(len(df) for df in dfs.values())
+    reviews = None
+    if scenario.document_reviews and provider["id"] != "offline" and settings_enabled(scenario, "document_review"):
+        update_job(job_id, {"current_stage": "Reading a sample of documents with the AI model"})
+        reviews = review_documents(job_dir, scenario.document_reviews, provider)
     metrics, evaluation_result, total_violations, violation_records, path_coverage = _evaluation_metrics(
         dfs, schemas, scenario, reference_data=reference_data,
-        return_details=True, return_path_coverage=True, documents_dir=job_dir,
+        return_details=True, return_path_coverage=True, documents_dir=job_dir, document_reviews=reviews,
     )
     metric_by_key = {metric.key: metric for metric in metrics}
     table_row_counts = {name: len(df) for name, df in dfs.items()}

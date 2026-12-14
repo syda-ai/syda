@@ -9,6 +9,7 @@ import { Input } from "~/components/ui/input";
 import { Textarea } from "~/components/ui/textarea";
 import {
   builtInsFor,
+  hasDocuments,
   CHECK_KINDS,
   checkKey,
   checkProblem,
@@ -260,7 +261,66 @@ export function EvaluationsEditor({ scenario, onChange }: { scenario: ScenarioCo
         <ChecksJson onChange={onChange} scenario={scenario} />
       </CardContent>
     </Card>
+    {hasDocuments(scenario) && <DocumentReviews onChange={onChange} scenario={scenario} />}
   </div>;
+}
+
+/** Rules about what documents say, which the AI model checks by reading a sample of documents. */
+function DocumentReviews({ scenario, onChange }: { scenario: ScenarioConfiguration; onChange: (scenario: ScenarioConfiguration) => void }) {
+  const reviews = scenario.documentReviews ?? [];
+  const tables = Object.entries(scenario.schemas ?? {}).filter(([, schema]) => (schema as Record<string, unknown>).__template__).map(([name]) => name);
+  const [draft, setDraft] = useState({ table: tables[0] ?? "", rule: "", sample: 10 });
+  const on = evaluationSetting(scenario, "document_review").enabled;
+  const add = () => {
+    const base = draft.rule.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 40) || "document_rule";
+    let name = base;
+    for (let n = 2; reviews.some((review) => review.name === name); n += 1) name = `${base}_${n}`;
+    onChange({ ...scenario, documentReviews: [...reviews, { name, table: draft.table, rule: draft.rule.trim(), sample: draft.sample }] });
+    setDraft({ ...draft, rule: "" });
+  };
+  const remove = (name: string) => {
+    const evaluations = { ...scenario.evaluations };
+    delete evaluations[checkKey(name)];
+    onChange({ ...scenario, documentReviews: reviews.filter((review) => review.name !== name), evaluations });
+  };
+  return <Card>
+    <CardHeader>
+      <CardTitle>Rules the AI reads in documents</CardTitle>
+      <CardDescription>
+        For what only reading can tell, e.g. "each clinical note mentions the diagnosis". After each run the AI model reads a sample of documents and checks each one: one model call per document, so this adds model cost. Whether documents show their row's values is already checked for free.
+      </CardDescription>
+    </CardHeader>
+    <CardContent className="flex flex-col gap-3">
+      {reviews.length > 0 && <ul className="flex flex-col gap-2">
+        {reviews.map((review) => <li className="flex flex-col gap-2 rounded-xl border p-3 sm:flex-row sm:items-center sm:justify-between" key={review.name}>
+          <div className="min-w-0">
+            <p className="break-words text-sm">{review.rule}</p>
+            <p className="text-xs text-muted-foreground">{review.table} · reads {review.sample ?? 10} documents per run</p>
+          </div>
+          <div className="flex items-center gap-3">
+            <Toggle checked={on && evaluationSetting(scenario, checkKey(review.name)).mustPass} disabled={!on} label="Must pass" onChange={(mustPass) => onChange(withEvaluation(scenario, checkKey(review.name), { mustPass }))} />
+            <Button aria-label={`Delete rule ${review.rule}`} onClick={() => remove(review.name)} size="icon-sm" type="button" variant="ghost"><HugeiconsIcon icon={Delete02Icon} strokeWidth={2} /></Button>
+          </div>
+        </li>)}
+      </ul>}
+      <div className="flex flex-col gap-2 rounded-xl border border-dashed p-3">
+        <label className="flex flex-col gap-1 text-xs font-medium">Rule, in plain words
+          <Input onChange={(event) => setDraft({ ...draft, rule: event.target.value })} placeholder="e.g. Each note mentions the claim's diagnosis" value={draft.rule} />
+        </label>
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="flex flex-col gap-1 text-xs font-medium">Documents
+            <select className="h-9 rounded-md border border-input bg-background px-2 text-sm" onChange={(event) => setDraft({ ...draft, table: event.target.value })} value={draft.table}>
+              {tables.map((table) => <option key={table}>{table}</option>)}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-xs font-medium">Read per run
+            <Input className="w-20" max={50} min={1} onChange={(event) => setDraft({ ...draft, sample: Math.min(50, Math.max(1, Number(event.target.value) || 1)) })} type="number" value={draft.sample} />
+          </label>
+          <Button disabled={draft.rule.trim().length < 3 || !draft.table} onClick={add} size="sm" type="button" variant="outline"><HugeiconsIcon data-icon="inline-start" icon={Add01Icon} strokeWidth={2} />Add rule</Button>
+        </div>
+      </div>
+    </CardContent>
+  </Card>;
 }
 
 type Conflict = { checks: string[]; message: string };
