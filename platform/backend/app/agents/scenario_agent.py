@@ -43,7 +43,7 @@ Evaluations (what Syda tests on every generated dataset):
 - When asked what is tested, answer from the scenario's evaluations in plain words: what must pass, what only reports and what is off.
 - Auto-fix is on by default: rows that break a check are generated again, at most twice, which can add a little model cost. To turn it off or on, call update_scenario_draft with autoFix.
 - If change_evaluations returns conflicts, the change was still made: say plainly which checks can't both pass and why, and ask whether to replace the older check or keep both.
-- After a change, confirm it in one or two plain sentences naming what changed. Never show check fields, keys or expressions to the user.
+- After change_evaluations succeeds, reply at once: confirm in one or two plain sentences what changed. Don't call other tools to check it. Never show check fields, keys or expressions to the user.
 - For a new scenario, end the reply with one sentence saying in plain words what its checks will test.
 
 Natural business language translation:
@@ -201,6 +201,25 @@ class ScenarioAgentReply(BaseModel):
     """Small final conversational response; scenario state is returned by tools."""
 
     message: str
+
+
+TESTS_CHANGED = (
+    "The tests were already changed this turn. Don't call more tools: reply to the user now, confirming the change. "
+    "Re-test runs the new tests on an existing dataset."
+)
+
+
+def _evaluation_changes_message(changes: dict[str, dict[str, Any]], drafts: dict[str, ScenarioConfiguration]) -> str:
+    """A plain confirmation of the turn's test changes, for when the model didn't write one."""
+    lines = []
+    for draft_id, entry in changes.items():
+        title = drafts[draft_id].title if draft_id in drafts else "the scenario"
+        done = "; ".join(
+            f"{change['label']} ({change['mode']})" if change.get("mode") else f"{change['action']}: {change['label']}"
+            for change in entry.get("changes", [])
+        )
+        lines.append(f"I changed the tests of {title}: {done}.")
+    return " ".join(lines)
 
 
 def _run_usage_counts(result: Any) -> tuple[int | None, int | None]:
@@ -1119,6 +1138,7 @@ async def compile_scenario_agent(
         try:
             from syda.llm import LLMClient
             from pydantic_ai import ModelRetry, UsageLimits
+            from pydantic_ai.exceptions import UsageLimitExceeded
 
             agent = LLMClient(provider_model_config(provider, max_tokens=model_max_tokens())).create_agent(
                 ScenarioAgentReply, system_prompt=SYSTEM_PROMPT, retries=1
@@ -1189,6 +1209,8 @@ async def compile_scenario_agent(
             @agent.tool_plain
             def propose_scenarios(ideas: List[ScenarioIdea]) -> dict[str, Any]:
                 """Show the user a shortlist of scenario ideas to pick from, for brainstorming. Creates nothing."""
+                if evaluation_changes:
+                    return {"valid": False, "errors": [TESTS_CHANGED]}
                 status("Listing scenario ideas…")
                 if not ideas:
                     return {"shown": 0, "errors": ["Give at least one idea."]}
@@ -1206,6 +1228,9 @@ async def compile_scenario_agent(
                     """Run one read-only SQLite SELECT over this chat's latest generated dataset (each CSV is a table). Omit sql to list tables, columns and row counts."""
                     from syda.query import query_dataset as run_query
 
+                    if evaluation_changes:
+                        # Checking old data against new tests sent the model in circles; Re-test does that.
+                        return {"valid": False, "errors": [TESTS_CHANGED]}
                     dataset_queried["used"] = True
                     status("Querying the generated data…")
                     return run_query(dataset_dir, sql)
@@ -1213,6 +1238,8 @@ async def compile_scenario_agent(
             @agent.tool_plain
             def create_scenario_draft(patch: ScenarioCreationPatch) -> dict[str, Any]:
                 """Apply requested changes to a validated domain starter, then validate and stage the new draft."""
+                if evaluation_changes:
+                    return {"valid": False, "errors": [TESTS_CHANGED]}
                 status("Drafting the scenario…")
                 # The new scenario's own title and description pick the starter first.
                 patch_context = f"{patch.title or ''} {patch.description or ''}\n{conversation_context}"
@@ -1357,7 +1384,8 @@ async def compile_scenario_agent(
                 if errors:
                     return {"valid": False, "errors": errors}
                 if not changes:
-                    return {"valid": True, "changed": [], "note": "Nothing changed: it was already set that way."}
+                    return {"valid": True, "scenario_id": scenario_id, "changed": [],
+                            "next": "Nothing changed: it was already set that way. Tell the user; no other tool call is needed."}
                 try:
                     candidate = ScenarioConfiguration.model_validate(updated)
                 except Exception as error:
@@ -1376,8 +1404,12 @@ async def compile_scenario_agent(
                 touched = {str(item.check.get("name")) for item in add_checks or []}
                 conflicts = [conflict["message"] for conflict in conflicts_with(validated_data, touched)]
                 entry["conflicts"] = conflicts
-                return {"valid": True, "scenario_id": scenario_id, "changed": changes, "conflicts": conflicts,
-                        "now_tests": evaluation_summary(validated_data)}
+                return {
+                    "valid": True, "scenario_id": scenario_id, "title": validated.title,
+                    "table_count": len(validated.schemas or {}), "record_count": validated.record_count,
+                    "changed": changes, "conflicts": conflicts,
+                    "next": "Done. Confirm these changes to the user in plain words; no other tool call is needed.",
+                }
 
             @cast(Any, agent).output_validator
             def require_created_draft(reply: ScenarioAgentReply) -> ScenarioAgentReply:
@@ -1394,10 +1426,17 @@ async def compile_scenario_agent(
                 return reply
 
             # The agent is not capped at 120 seconds; it runs until completion unless an error occurs.
-            result = await agent.run(
-                context_str,
-                usage_limits=UsageLimits(request_limit=40, tool_calls_limit=40),
-            )
+            try:
+                result = await agent.run(
+                    context_str,
+                    usage_limits=UsageLimits(request_limit=40, tool_calls_limit=40),
+                )
+            except UsageLimitExceeded:
+                if not evaluation_changes:
+                    raise
+                # The tests were changed; report that rather than lose it.
+                logger.warning("Scenario agent hit its request limit after changing tests; replying with the changes")
+                return respond(_evaluation_changes_message(evaluation_changes, staged_drafts))
             request_count, tool_call_count = _run_usage_counts(result)
             logger.info(
                 "Scenario agent turn completed (requests=%s, tool_calls=%s)",

@@ -188,3 +188,43 @@ def test_agent_reports_a_conflict_but_still_adds_the_check(monkeypatch):
     ))
     assert response.scenarios[0].scenario.checks[-1].name == "only_paid"
     assert any("Claims are only paid" in message for message in response.evaluation_changes["a1"]["conflicts"])
+
+
+def test_a_test_change_is_kept_when_the_agent_runs_out_of_requests(monkeypatch):
+    import pydantic_ai
+
+    real_limits = pydantic_ai.UsageLimits
+    monkeypatch.setattr(pydantic_ai, "UsageLimits", lambda **_: real_limits(request_limit=1))
+    model = _ScenarioToolTestModel(
+        tool_name="change_evaluations",
+        tool_args={"change": {"settings": [{"target": "privacy_leakage", "mode": "off"}]}},
+        final_message="unused",
+    )
+    _fake_llm(monkeypatch, model)
+    response = asyncio.run(compile_scenario_agent(
+        prompt="turn off the privacy test", provider_selection=PROVIDER,
+        drafts={"a1": ScenarioConfiguration.model_validate(DOMAIN_TEMPLATES[0])},
+    ))
+    assert response.message == "I changed the tests of Insurance claims: No copied real rows (Off)."
+    assert response.scenarios[0].scenario.evaluations["privacy_leakage"].enabled is False
+
+
+def test_other_tools_refuse_after_a_test_change(monkeypatch):
+    from app.agents.scenario_agent import TESTS_CHANGED
+
+    model = _ScenarioToolTestModel(
+        tool_name="change_evaluations",
+        tool_args={"change": {"settings": [{"target": "privacy_leakage", "mode": "off"}]}},
+        final_message="Done.",
+    )
+    model.call_tools = ["change_evaluations", "propose_scenarios"]
+    _fake_llm(monkeypatch, model)
+    seen = []
+    original = model.gen_tool_args
+    model.gen_tool_args = lambda tool_def: seen.append(tool_def.name) or original(tool_def)
+    response = asyncio.run(compile_scenario_agent(
+        prompt="turn off the privacy test", provider_selection=PROVIDER,
+        drafts={"a1": ScenarioConfiguration.model_validate(DOMAIN_TEMPLATES[0])},
+    ))
+    assert response.shortlist is None
+    assert "Don't call more tools" in TESTS_CHANGED
