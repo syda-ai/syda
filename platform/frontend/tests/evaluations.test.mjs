@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  beforeMustPass, checkKey, checkMeaning, failedMustPass, retestRun, scenarioTests, undoEvaluationChanges, withheldBy, checkProblem, describeCheck, evaluationScope, evaluationSetting,
+  beforeMustPass, checkKey, checkMeaning, failedMustPass, hasDocuments, retestRun, scenarioTests, undoEvaluationChanges, withheldBy, checkProblem, describeCheck, evaluationScope, evaluationSetting,
   formatTransitions, parseTransitions, replaceCheck, suggestCheckName, withEvaluation,
 } from "../app/lib/evaluations.ts";
 
@@ -132,4 +132,12 @@ test("re-test sends only the scenario's checks and settings, and explains failur
   assert.deepEqual(sent, ["/api/jobs/j1/retest", { checks: [{ name: "a" }], evaluations: { x: { enabled: false } } }]);
   const refused = async () => new Response(JSON.stringify({ detail: "Only a finished run with its files can be re-tested" }), { status: 409 });
   await assert.rejects(retestRun("j1", scenario(), refused), /Only a finished run/);
+});
+
+test("document evaluations only show for scenarios with documents", () => {
+  assert.equal(scenarioTests(scenario()).builtInCount, 6);
+  const withDocs = scenario({ schemas: { ...scenario().schemas, Letter: { __template__: true, name: "text" } } });
+  assert.equal(hasDocuments(withDocs), true);
+  assert.equal(scenarioTests(withDocs).builtInCount, 8);
+  assert.ok(scenarioTests(withDocs).items.some((item) => item.label === "Documents show their data"));
 });

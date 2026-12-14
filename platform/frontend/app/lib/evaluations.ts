@@ -26,6 +26,8 @@ export interface BuiltInEvaluation {
   mustPassByDefault: boolean;
   /** Only runs when a reference sample is attached in the chat. */
   needsSample?: boolean;
+  /** Only for scenarios that produce documents. */
+  needsDocuments?: boolean;
 }
 
 /** The evaluations every run gets, in the order the editor lists them. Keys match the backend's. */
@@ -44,7 +46,22 @@ export const BUILT_IN_EVALUATIONS: BuiltInEvaluation[] = [
     summary: "Compares the spread of values with a reference sample attached in the chat." },
   { key: "privacy_leakage", name: "No copied real rows", label: "Privacy: copies of real rows", mustPassByDefault: false, needsSample: true,
     summary: "Flags generated rows that copy a row of a reference sample attached in the chat." },
+  { key: "document_completeness", name: "Documents complete", label: "Documents complete", mustPassByDefault: false, needsDocuments: true,
+    summary: "Reads every rendered document: none may be empty, show unfilled placeholders or print a missing value as None or nan." },
+  { key: "document_data", name: "Documents show their data", label: "Documents show their data", mustPassByDefault: false, needsDocuments: true,
+    summary: "Checks that each document shows the values of the fields its template prints, from its own row." },
 ];
+
+/** Whether the scenario renders documents (a table with a template). */
+export function hasDocuments(scenario: Pick<ScenarioConfiguration, "schemas">): boolean {
+  return Object.values(scenario.schemas ?? {}).some((schema) => Boolean((schema as Record<string, unknown>)?.__template__));
+}
+
+/** The built-in evaluations that apply to this scenario. */
+export function builtInsFor(scenario: Pick<ScenarioConfiguration, "schemas">): BuiltInEvaluation[] {
+  const documents = hasDocuments(scenario);
+  return BUILT_IN_EVALUATIONS.filter((item) => documents || !item.needsDocuments);
+}
 
 export const DEFAULT_SIMILARITY_THRESHOLD = 0.8;
 
@@ -267,14 +284,14 @@ export function scenarioTests(scenario: ScenarioConfiguration) {
       key: checkKey(check.name), label: checkMeaning(scenario, check), builtIn: false,
       mode: checksOn ? (evaluationSetting(scenario, checkKey(check.name)).mustPass ? "must_pass" : "report") : "off",
     } as TestItem)),
-    ...BUILT_IN_EVALUATIONS.filter((item) => item.key !== "declared_rules").map((item) => ({
+    ...builtInsFor(scenario).filter((item) => item.key !== "declared_rules").map((item) => ({
       key: item.key, label: item.name, builtIn: true, needsSample: item.needsSample, mode: evaluationMode(scenario, item.key),
     })),
   ];
   return {
     items,
     checkCount: checks.length,
-    builtInCount: BUILT_IN_EVALUATIONS.length - 1,
+    builtInCount: builtInsFor(scenario).length - 1,
     mustPassCount: items.filter((item) => item.mode === "must_pass").length,
     offCount: items.filter((item) => item.mode === "off").length,
   };

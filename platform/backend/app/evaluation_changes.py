@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 EVALUATION_KEYS = (
     "statistical_similarity", "semantic_correctness", "causal_consistency", "scenario_coverage",
-    "privacy_leakage", "referential_integrity", "declared_rules",
+    "privacy_leakage", "referential_integrity", "declared_rules", "document_completeness", "document_data",
 )
 MUST_PASS_BY_DEFAULT = frozenset({"referential_integrity", "scenario_coverage"})
 
@@ -25,6 +25,8 @@ BUILT_IN_NAMES = {
     "declared_rules": "Your checks",
     "statistical_similarity": "Looks like your sample",
     "privacy_leakage": "No copied real rows",
+    "document_completeness": "Documents complete",
+    "document_data": "Documents show their data",
 }
 
 Mode = Literal["off", "report", "must_pass"]
@@ -194,8 +196,10 @@ def apply_changes(
 
 def summary(scenario: dict[str, Any]) -> dict[str, Any]:
     """What the scenario tests, for the agent: each built-in's mode and each check with its mode."""
+    has_documents = any(isinstance(t, dict) and t.get("__template__") for t in (scenario.get("schemas") or {}).values())
+    keys = [key for key in EVALUATION_KEYS if has_documents or not key.startswith("document_")]
     return {
-        "built_in": {key: {"name": BUILT_IN_NAMES[key], "mode": mode_of(scenario, key)} for key in EVALUATION_KEYS},
+        "built_in": {key: {"name": BUILT_IN_NAMES[key], "mode": mode_of(scenario, key)} for key in keys},
         "checks": [
             {"name": c.get("name"), "meaning": check_meaning(scenario, c), "mode": mode_of(scenario, _check_key(str(c.get("name"))))}
             for c in scenario.get("checks") or []

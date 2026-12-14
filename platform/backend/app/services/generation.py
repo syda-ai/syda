@@ -19,6 +19,7 @@ from ..provider_settings import model_max_tokens, provider_model_config
 from ..document_templates import schema_fields
 from ..scenario_definition import document_links, scenario_definition as _scenario_definition
 from ..evaluation.statistical_similarity import evaluate_statistical_similarity
+from ..evaluation.documents import evaluate_documents
 from ..evaluation_changes import EVALUATION_KEYS, MUST_PASS_BY_DEFAULT
 from ..models.scenario import (
     ScenarioConfiguration,
@@ -530,6 +531,7 @@ def _evaluation_metrics(
     reference_data: Optional[Dict[str, list[Dict[str, Any]]]] = None,
     return_details: bool = False,
     return_path_coverage: bool = False,
+    documents_dir: Optional[Path] = None,
 ) -> tuple:
     referential_value, referential_violations = _referential_integrity(dfs, schemas)
     semantic_value, semantic_violations, semantic_checked, semantic_details = evaluate_schema_constraints(dfs, schemas)
@@ -639,6 +641,12 @@ def _evaluation_metrics(
             ))
     if settings["semantic_correctness"][0]:
         violation_records.extend(semantic_details)
+    has_documents = any(isinstance(schema, dict) and schema.get("__template__") for schema in schemas.values())
+    documents = evaluate_documents(documents_dir, dfs, schemas) if has_documents and documents_dir else None
+    for problem in (documents or {}).get("problems", []):
+        key = "document_completeness" if problem["rule"] == "documents.complete" else "document_data"
+        if settings[key][0]:
+            violation_records.append(ViolationRecord(**problem))
 
     def measured_status(violations: int, checked: int) -> Literal["not_evaluated", "pass", "fail"]:
         if checked == 0:
@@ -724,6 +732,29 @@ def _evaluation_metrics(
             violations=check_violations,
         ),
     ]
+    if has_documents:
+        checked = (documents or {}).get("checked", 0)
+        compared = (documents or {}).get("data_checked", 0)
+        incomplete = (documents or {}).get("incomplete", 0)
+        missing = (documents or {}).get("missing_data", 0)
+        metrics += [
+            EvaluationMetric(
+                key="document_completeness",
+                label="Documents complete",
+                status=measured_status(incomplete, checked),
+                value=f"{checked - incomplete}/{checked} complete" if checked else "No documents",
+                detail="Reads every rendered document: none may be empty, show unfilled placeholders or print a missing value as None or nan.",
+                violations=incomplete,
+            ),
+            EvaluationMetric(
+                key="document_data",
+                label="Documents show their data",
+                status=measured_status(missing, compared),
+                value=f"{compared - missing}/{compared} show their data" if compared else "Nothing to compare",
+                detail="Checks that each document shows the values of the fields its template prints, from its own row.",
+                violations=missing,
+            ),
+        ]
     switched_on = []
     for metric in metrics:
         enabled, must_pass = settings.get(metric.key, (True, False))
@@ -937,6 +968,7 @@ def retest_saved_dataset(
             dfs[table] = pd.DataFrame(columns=list(schema_fields(schema)) if isinstance(schema, dict) else [])
     metrics, evaluation_result, total_violations, violation_records, path_coverage = _evaluation_metrics(
         dfs, schemas, scenario, reference_data=reference_data, return_details=True, return_path_coverage=True,
+        documents_dir=job_dir,
     )
     by_key = {metric.key: metric for metric in metrics}
     stats = JobStats.model_validate({
@@ -952,7 +984,7 @@ def retest_saved_dataset(
         "filesKept": True,
         "retestedAt": datetime.now(timezone.utc).isoformat(),
     })
-    return stats, evaluation_stage(metrics, evaluation_result, done="Re-tested: every evaluation passed")
+    return stats, evaluation_stage(metrics, evaluation_result, done="Re-tested: nothing failed")
 
 
 def run_generation(
@@ -1035,6 +1067,15 @@ def run_generation(
     _fill_document_copies(dfs, schemas)
     path_counts = result.path_counts
 
+    # Files are always saved: a failed must-pass evaluation marks the run Failed, it never withholds the data.
+    save_dataframes(
+        {name: df for name, df in dfs.items() if not df.empty},
+        str(job_dir), format="csv",
+    )
+    if any(schema.get("__template__") for schema in schemas.values()):
+        update_job(job_id, {"progress": GENERATION_END_PROGRESS, "current_stage": "Rendering linked documents"})
+        _render_documents(dfs, schemas, job_dir, form_loader)
+
     # Stage 3: Evaluate before publishing any dataset files
     update_job(job_id, {
         "status": "evaluating",
@@ -1046,7 +1087,7 @@ def run_generation(
     total_records = sum(len(df) for df in dfs.values())
     metrics, evaluation_result, total_violations, violation_records, path_coverage = _evaluation_metrics(
         dfs, schemas, scenario, reference_data=reference_data,
-        return_details=True, return_path_coverage=True
+        return_details=True, return_path_coverage=True, documents_dir=job_dir,
     )
     metric_by_key = {metric.key: metric for metric in metrics}
     table_row_counts = {name: len(df) for name, df in dfs.items()}
@@ -1071,15 +1112,6 @@ def run_generation(
     )
 
     stats.files_kept = True
-
-    # Files are always saved: a failed must-pass evaluation marks the run Failed, it never withholds the data.
-    save_dataframes(
-        {name: df for name, df in dfs.items() if not df.empty},
-        str(job_dir), format="csv",
-    )
-    if any(schema.get("__template__") for schema in schemas.values()):
-        update_job(job_id, {"progress": 95, "current_stage": "Rendering linked documents"})
-        _render_documents(dfs, schemas, job_dir, form_loader)
 
     update_job(job_id, {
         "status": "complete",

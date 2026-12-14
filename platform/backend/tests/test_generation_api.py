@@ -1038,6 +1038,10 @@ def test_documents_can_copy_dates_and_grandparent_fields(monkeypatch, tmp_path):
         customers = {row["name"] for row in preview["tables"]["customer"]["rows"]}
         name, date, _ = client.get(preview["documents"][0]["url"]).text.removeprefix("<p>").split("</p>")[0].split("|")
         assert name in customers and date[:10] in orders
+        metrics = {m["key"]: m for m in client.get(f"/api/status/{job_id}").json()["stats"]["evaluationMetrics"]}
+        assert metrics["document_completeness"]["value"] == "4/4 complete"
+        assert metrics["document_data"]["value"] == "4/4 show their data"
+        assert metrics["document_data"]["status"] == "pass"
 
 
 def test_linked_pdf_documents_render_with_weasyprint(monkeypatch, tmp_path):
@@ -1311,3 +1315,27 @@ def test_retest_runs_new_checks_on_the_saved_files(monkeypatch, tmp_path):
         bad = client.post(f"/api/jobs/{job_id}/retest", json={"checks": [{**strict, "expression": "shoe_size > 1"}]})
         assert bad.status_code == 422
         assert client.post("/api/jobs/missing/retest", json={}).status_code == 404
+
+
+def test_document_checks_spot_blanks_and_missing_values(tmp_path):
+    from app.evaluation.documents import evaluate_documents
+
+    schemas = {"Letter": {"__template__": True, "__template_source__": "<p>{{ name }} owes {{ amount }} on {{ due }}</p>",
+                          "name": "text", "amount": "float", "due": "date"}}
+    rows = pd.DataFrame([
+        {"name": "Asha Rao", "amount": 1234.5, "due": "2026-03-05"},
+        {"name": "Ben Ola", "amount": 20.0, "due": "2026-04-01"},
+        {"name": "Cy Lee", "amount": 7.0, "due": "2026-05-01"},
+    ])
+    folder = tmp_path / "Letter"
+    folder.mkdir()
+    (folder / "document_1.html").write_text("<p>Asha Rao owes 1,234.50 on March 5, 2026</p>")
+    (folder / "document_2.html").write_text("<p>Ben Ola owes None on 2026-04-01</p>")
+    (folder / "document_3.html").write_text("<p>Someone else owes {{ amount }}</p>")
+    result = evaluate_documents(tmp_path, {"Letter": rows}, schemas)
+    assert (result["checked"], result["incomplete"], result["data_checked"], result["missing_data"]) == (3, 2, 3, 2)
+    errors = [p["error"] for p in result["problems"]]
+    assert 'Letter document 2: it prints a missing value as "None".' in errors
+    assert "Letter document 3: it has unfilled template placeholders." in errors
+    assert any(e.startswith("Letter document 3 doesn't show name (Cy Lee)") for e in errors)
+    assert evaluate_documents(tmp_path, {}, {"Plain": {"id": "integer"}}) is None

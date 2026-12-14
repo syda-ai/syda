@@ -8,7 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "~/com
 import { Input } from "~/components/ui/input";
 import { Textarea } from "~/components/ui/textarea";
 import {
-  BUILT_IN_EVALUATIONS,
+  builtInsFor,
   CHECK_KINDS,
   checkKey,
   checkProblem,
@@ -186,7 +186,7 @@ export function EvaluationsEditor({ scenario, onChange }: { scenario: ScenarioCo
       </CardHeader>
       <CardContent>
         <ul className="divide-y">
-          {BUILT_IN_EVALUATIONS.map((evaluation) => {
+          {builtInsFor(scenario).map((evaluation) => {
             const setting = evaluationSetting(scenario, evaluation.key);
             const scope = evaluationScope(scenario, evaluation.key);
             return <li className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-start sm:justify-between sm:gap-6" key={evaluation.key}>

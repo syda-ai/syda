@@ -149,7 +149,10 @@ def evaluate_documents(
                 if value is None or (isinstance(value, float) and math.isnan(value)):
                     continue
                 spellings = [_normalize(option) for option in _spellings(value) if str(option).strip()]
-                if spellings and not any(option in flat for option in spellings):
+                # Whole words only, so 20 isn't found inside 2026.
+                if spellings and not any(
+                    re.search(rf"(?<![\w.]){re.escape(option)}(?![\w]|\.\d)", flat) for option in spellings
+                ):
                     missing.append(f"{field} ({value})")
             if missing:
                 missing_data += 1
