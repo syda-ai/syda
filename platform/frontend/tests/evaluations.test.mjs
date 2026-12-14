@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  beforeMustPass, checkKey, checkProblem, describeCheck, evaluationScope, evaluationSetting,
+  formatTransitions, parseTransitions, replaceCheck, suggestCheckName, withEvaluation,
+} from "../app/lib/evaluations.ts";
+
+const scenario = (extra = {}) => ({
+  title: "Claims", description: "", recordCount: 10, secondaryMetric: { label: "", value: "" },
+  workflow: ["Member", "Claim"], rules: [],
+  schemas: { Member: { member_id: "integer" }, Claim: { claim_id: "integer", member_id: "integer", __foreign_keys__: { member_id: "Member.member_id" } } },
+  ...extra,
+});
+
+test("defaults: links and coverage must pass, everything is on", () => {
+  assert.deepEqual(evaluationSetting(scenario(), "referential_integrity"), { enabled: true, mustPass: true, threshold: 0.8 });
+  assert.equal(evaluationSetting(scenario(), "privacy_leakage").mustPass, false);
+  assert.equal(evaluationSetting(scenario(), checkKey("adult")).mustPass, false);
+});
+
+test("settings back at their defaults are dropped", () => {
+  let next = withEvaluation(scenario(), "referential_integrity", { mustPass: false });
+  assert.deepEqual(next.evaluations, { referential_integrity: { mustPass: false } });
+  next = withEvaluation(next, "referential_integrity", { mustPass: true });
+  assert.deepEqual(next.evaluations, {});
+  next = withEvaluation(next, "statistical_similarity", { enabled: false, threshold: 0.9 });
+  assert.deepEqual(next.evaluations, { statistical_similarity: { enabled: false, threshold: 0.9 } });
+});
+
+test("scope names the scenario's own links and paths", () => {
+  assert.equal(evaluationScope(scenario(), "referential_integrity"), "1 link: Claim.member_id → Member");
+  assert.equal(evaluationScope(scenario({ paths: [{ name: "paid", weight: 3 }, { name: "denied", weight: 1 }] }), "scenario_coverage"), "paid 75%, denied 25%");
+  assert.equal(evaluationScope(scenario(), "privacy_leakage"), undefined);
+});
+
+test("checks read as sentences", () => {
+  assert.equal(describeCheck({ name: "a", kind: "allowed_values", table: "Claim", field: "status", values: ["paid", "denied"] }), "Claim.status is one of: paid, denied");
+  assert.equal(describeCheck({ name: "b", kind: "temporal_order", before: "Claim.submitted_on", after: "Payment.paid_on" }), "Claim.submitted_on comes before Payment.paid_on");
+  assert.equal(describeCheck({ name: "c", kind: "absence_by_value", source: "Claim.status", value: "denied", absent_table: "Payment" }), "No Payment row when Claim.status is denied");
+  assert.equal(describeCheck({ name: "d", kind: "state_machine", table: "Claim", field: "status", transitions: { submitted: ["paid", "denied"], paid: [] } }), "Claim.status changes only: submitted → paid or denied; paid → (final)");
+  assert.equal(describeCheck({ name: "e", kind: "semantic_invariant", table: "Payment", condition: "status == 'paid'", assertion: "amount > 0" }), "Payment: if status == 'paid' then amount > 0");
+});
+
+test("a check needs its kind's fields and a unique name", () => {
+  assert.match(checkProblem({ name: "x", kind: "allowed_values", table: "Claim", field: "status", values: [] }), /at least one value/);
+  assert.match(checkProblem({ name: "x", kind: "temporal_order", before: "Claim", after: "Payment.paid_on" }), /earlier and the later/);
+  assert.equal(checkProblem({ name: "x", kind: "custom_rule", table: "Claim", expression: "amount > 0" }), undefined);
+  assert.match(checkProblem({ name: "x", kind: "custom_rule", table: "Claim", expression: "a" }, [{ name: "x", kind: "custom_rule" }]), /already has this name/);
+});
+
+test("transitions round-trip through text", () => {
+  const transitions = parseTransitions("submitted -> approved, denied\napproved → paid\ndenied ->\n");
+  assert.deepEqual(transitions, { submitted: ["approved", "denied"], approved: ["paid"], denied: [] });
+  assert.deepEqual(parseTransitions(formatTransitions(transitions)), transitions);
+});
+
+test("renaming or deleting a check carries its must-pass setting", () => {
+  const check = { name: "adult", kind: "custom_rule", table: "Member", expression: "age >= 18" };
+  let next = withEvaluation(scenario({ checks: [check] }), checkKey("adult"), { mustPass: true });
+  next = replaceCheck(next, 0, { ...check, name: "is_adult" });
+  assert.deepEqual(next.evaluations, { "check:is_adult": { mustPass: true } });
+  next = replaceCheck(next, 0, null);
+  assert.deepEqual(next.checks, []);
+  assert.deepEqual(next.evaluations, {});
+  assert.equal(replaceCheck(next, null, check).checks.length, 1);
+});
+
+test("suggested names are readable and unique", () => {
+  const check = { name: "", kind: "custom_rule", table: "Claim", expression: "amount > 0" };
+  assert.equal(suggestCheckName(check, []), "claim_amount_0");
+  assert.equal(suggestCheckName(check, [{ name: "claim_amount_0" }]), "claim_amount_0_2");
+});
+
+test("runs from before must-pass treated every failure as withholding", () => {
+  assert.equal(beforeMustPass({ evaluationMetrics: [{ key: "a" }] }), true);
+  assert.equal(beforeMustPass({ evaluationMetrics: [{ key: "a", mustPass: false }] }), false);
+});

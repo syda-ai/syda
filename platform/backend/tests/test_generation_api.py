@@ -324,6 +324,50 @@ def test_privacy_skips_samples_that_cannot_single_anyone_out():
     assert metric.status == "not_evaluated" and "not distinct" in metric.detail
 
 
+def test_one_must_pass_check_withholds_files_only_when_it_fails():
+    def scenario_with(settings):
+        return generation.ScenarioConfiguration.model_validate({
+            "title": "Checks", "description": "Per-check must pass", "recordCount": 2,
+            "secondaryMetric": {"label": "Tables", "value": "1"}, "workflow": ["Patient"], "rules": [],
+            "schemas": {"Patient": {"id": {"type": "integer", "constraints": {"primary_key": True}},
+                                    "age": "integer", "status": "text"}},
+            "checks": [
+                {"name": "adult", "kind": "semantic_invariant", "table": "Patient", "expression": "age >= 18"},
+                {"name": "known_status", "kind": "allowed_values", "table": "Patient", "field": "status",
+                 "values": ["active", "closed"]},
+            ],
+            "evaluations": settings,
+        })
+    frames = {"Patient": pd.DataFrame({"id": [1, 2], "age": [12, 40], "status": ["active", "closed"]})}
+
+    def declared(settings):
+        scenario = scenario_with(settings)
+        metrics, *_ = generation._evaluation_metrics(frames, scenario.schemas, scenario)
+        return next(metric for metric in metrics if metric.key == "declared_rules")
+
+    assert declared({}).status == "fail" and not declared({}).must_pass
+    assert not declared({"check:known_status": {"mustPass": True}}).must_pass  # it passed
+    failed = declared({"check:adult": {"mustPass": True}})
+    assert failed.must_pass and "Must pass and failed: adult." in failed.detail
+
+
+def test_similarity_threshold_comes_from_the_scenario():
+    scenario = generation.ScenarioConfiguration.model_validate({
+        "title": "Similarity", "description": "Threshold", "recordCount": 4,
+        "secondaryMetric": {"label": "Tables", "value": "1"}, "workflow": ["Patient"], "rules": [],
+        "schemas": {"Patient": {"id": {"type": "integer", "constraints": {"primary_key": True}}, "age": "integer"}},
+        "evaluations": {"statistical_similarity": {"threshold": 0.95}},
+    })
+    frames = {"Patient": pd.DataFrame({"id": [1, 2, 3, 4], "age": [30, 31, 32, 60]})}
+    reference = {"Patient": [{"age": 30}, {"age": 31}, {"age": 32}, {"age": 33}]}
+    metrics, *_ = generation._evaluation_metrics(frames, scenario.schemas, scenario, reference_data=reference)
+    similarity = next(metric for metric in metrics if metric.key == "statistical_similarity")
+    assert "Pass threshold: 95%" in similarity.detail
+    with pytest.raises(ValueError):
+        generation.ScenarioConfiguration.model_validate({**scenario.model_dump(by_alias=True),
+                                                          "evaluations": {"statistical_similarity": {"threshold": 0.2}}})
+
+
 def test_switched_off_evaluations_do_not_count_and_must_pass_follows_the_scenario():
     scenario = generation.ScenarioConfiguration.model_validate({
         "title": "Settings", "description": "Evaluation settings", "recordCount": 2,

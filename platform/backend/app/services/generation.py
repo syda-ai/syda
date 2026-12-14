@@ -536,7 +536,11 @@ def _evaluation_metrics(
     semantic_value, semantic_violations, semantic_checked, semantic_details = evaluate_schema_constraints(dfs, schemas)
     privacy_metric = _privacy_leakage_metric(dfs, schemas, reference_data)
     settings = _evaluation_settings(scenario)
-    statistical_result = evaluate_statistical_similarity(dfs, schemas, reference_data)
+    similarity = scenario.evaluations.get("statistical_similarity")
+    statistical_result = evaluate_statistical_similarity(
+        dfs, schemas, reference_data,
+        **({"threshold": similarity.threshold} if similarity and similarity.threshold is not None else {}),
+    )
     definition = _scenario_definition(scenario, schemas)
     executable_checks = ScenarioEngine.evaluate_checks(definition, dfs)
     # Use the same temporal/FSM rules as core validation. Choosing arbitrary date
@@ -730,6 +734,16 @@ def _evaluation_metrics(
             metric.field_results = None
             continue
         metric.must_pass = must_pass
+        if metric.key == "declared_rules":
+            # One failed must-pass check withholds the files, like a must-pass evaluation.
+            required = [
+                item["name"] for item in executable_checks
+                if item["violations"] and (setting := scenario.evaluations.get(f"check:{item['name']}"))
+                and setting.must_pass
+            ]
+            if required:
+                metric.must_pass = True
+                metric.detail += f" Must pass and failed: {', '.join(required)}."
         switched_on.append(metric)
     evaluated = [metric for metric in switched_on if metric.status != "not_evaluated"]
     result = "fail" if any(metric.status == "fail" for metric in evaluated) else (

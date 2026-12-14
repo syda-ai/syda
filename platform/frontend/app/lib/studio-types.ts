@@ -16,8 +16,15 @@ export interface ScenarioConfiguration {
   checks?: Record<string, unknown>[];
   /** Rows per lifecycle instance for repeating tables; unlisted tables get one (or one per parent row). */
   rowsPerInstance?: Record<string, RowRange>;
-  /** Per-evaluation choices keyed by evaluation key; unlisted evaluations keep their defaults. */
-  evaluations?: Record<string, { enabled?: boolean; mustPass?: boolean | null }>;
+  /** Per-evaluation choices keyed by evaluation key, or "check:<name>" for one check; unlisted ones keep their defaults. */
+  evaluations?: Record<string, EvaluationSetting>;
+}
+
+export interface EvaluationSetting {
+  enabled?: boolean;
+  mustPass?: boolean | null;
+  /** Statistical similarity only: the score a field needs, 0.5 to 0.99. */
+  threshold?: number | null;
 }
 
 export interface RowRange {

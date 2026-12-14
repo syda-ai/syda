@@ -21,7 +21,8 @@ const sections = [
   { value: "schema", label: "Schema" },
   { value: "workflow", label: "Workflow" },
   { value: "rules", label: "Rules" },
-  { value: "checks", label: "Checks & cost" },
+  { value: "evaluations", label: "Evaluations" },
+  { value: "checks", label: "Cost & validation" },
 ] as const;
 
 export default function ScenarioEditor() {

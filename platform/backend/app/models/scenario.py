@@ -47,6 +47,12 @@ class EvaluationSetting(BaseModel):
         alias="mustPass",
         description="When true, a failed evaluation withholds the files. Unset uses the evaluation's default.",
     )
+    threshold: Optional[float] = Field(
+        default=None,
+        ge=0.5,
+        le=0.99,
+        description="Statistical similarity only: the score a field needs to pass (default 0.80).",
+    )
 
     model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
 
@@ -92,8 +98,8 @@ class ScenarioConfiguration(BaseModel):
     evaluations: Dict[str, EvaluationSetting] = Field(
         default_factory=dict,
         description=(
-            "Per-evaluation settings keyed by evaluation key, e.g. {'privacy_leakage': {'enabled': false}}. "
-            "Evaluations not listed use their defaults."
+            "Per-evaluation settings keyed by evaluation key, e.g. {'privacy_leakage': {'enabled': false}}, "
+            "or by 'check:<check name>' to make one check must-pass. Evaluations not listed use their defaults."
         ),
     )
 

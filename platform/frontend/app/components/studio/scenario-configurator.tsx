@@ -17,6 +17,7 @@ import { Input } from "~/components/ui/input";
 import { Skeleton } from "~/components/ui/skeleton";
 import { Spinner } from "~/components/ui/spinner";
 import { Textarea } from "~/components/ui/textarea";
+import { EvaluationsEditor } from "~/components/studio/evaluations-editor";
 import { SchemaEditor } from "~/components/studio/schema-editor";
 import { instanceNoun } from "~/lib/scenario-words";
 import type { CostEstimate, RowRange, ScenarioConfiguration } from "~/lib/studio-types";
@@ -88,19 +89,12 @@ export function ScenarioConfigurator({
 }: {
   scenario: ScenarioConfiguration;
   onChange: (scenario: ScenarioConfiguration) => void;
-  section?: "all" | "overview" | "schema" | "workflow" | "rules" | "checks";
+  section?: "all" | "overview" | "schema" | "workflow" | "rules" | "evaluations" | "checks";
 }) {
   const [estimate, setEstimate] = useState<CostEstimate>();
   const [estimateLoading, setEstimateLoading] = useState(true);
   const [validation, setValidation] = useState<ValidationResult>();
   const [validationLoading, setValidationLoading] = useState(false);
-  const [checksText, setChecksText] = useState(JSON.stringify(scenario.checks ?? [], null, 2));
-  const [checksError, setChecksError] = useState<string>();
-
-  useEffect(() => {
-    setChecksText(JSON.stringify(scenario.checks ?? [], null, 2));
-    setChecksError(undefined);
-  }, [scenario.checks]);
 
   useEffect(() => {
     if (section !== "all" && section !== "checks") return;
@@ -176,17 +170,6 @@ export function ScenarioConfigurator({
     const rules = [...scenario.rules];
     rules[index] = value;
     onChange({ ...scenario, rules });
-  };
-
-  const applyChecks = () => {
-    try {
-      const parsed: unknown = JSON.parse(checksText);
-      if (!Array.isArray(parsed)) throw new Error("Checks must be a JSON array.");
-      onChange({ ...scenario, checks: parsed as NonNullable<ScenarioConfiguration["checks"]> });
-      setChecksError(undefined);
-    } catch (error) {
-      setChecksError(error instanceof Error ? error.message : "Invalid JSON.");
-    }
   };
 
   const updatePath = (index: number, changes: Partial<ScenarioPath>) => {
@@ -276,7 +259,8 @@ export function ScenarioConfigurator({
       {(section === "all" || section === "rules") && <Card>
         <CardContent>
           <FieldSet>
-            <FieldLegend>Custom rules</FieldLegend>
+            <FieldLegend>Rules in words</FieldLegend>
+            <FieldDescription>The AI follows these while generating. To check one against every row, add it under Evaluations.</FieldDescription>
             <FieldGroup className="gap-2">
               {scenario.rules.map((rule, index) => (
                 <Field key={index} orientation="horizontal">
@@ -293,14 +277,10 @@ export function ScenarioConfigurator({
               </Button>
             </FieldGroup>
           </FieldSet>
-          <FieldSet className="mt-5">
-            <FieldLegend>Executable checks</FieldLegend>
-            <FieldDescription>Supported checks: allowed field values, timestamp order between two Table.field values, and a table’s absence when a source field has a chosen value. Free-text rules without a matching check are guidance only.</FieldDescription>
-            <Textarea aria-label="Executable checks JSON" className="min-h-36 font-mono text-xs" onBlur={applyChecks} onChange={(event) => setChecksText(event.target.value)} value={checksText} />
-            {checksError && <p className="text-xs text-destructive">{checksError}</p>}
-          </FieldSet>
         </CardContent>
       </Card>}
+
+      {(section === "all" || section === "evaluations") && <EvaluationsEditor onChange={onChange} scenario={scenario} />}
 
       {(section === "all" || section === "checks") && <div className="grid gap-4 lg:grid-cols-2">
         <Card>
