@@ -7,6 +7,75 @@ if TYPE_CHECKING:
     import pandas as pd
 
 
+# Columns whose values are likely about a person. Example values are never read from them.
+_PERSONAL_COLUMN = re.compile(
+    r"name|email|phone|mobile|fax|address|street|city|zip|postcode|postal|ssn|social|passport|licen[cs]e|"
+    r"birth|dob|tax|iban|swift|account|card|password|secret|token|ip_?addr|latitude|longitude|note|comment|memo",
+    re.IGNORECASE,
+)
+_ROW_COUNT_QUERIES = {
+    # Approximate counts the database keeps about itself; no table is scanned.
+    "postgresql": "SELECT c.relname, c.reltuples FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                  "WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p')",
+    "mysql": "SELECT table_name, table_rows FROM information_schema.tables WHERE table_schema = DATABASE()",
+    "mariadb": "SELECT table_name, table_rows FROM information_schema.tables WHERE table_schema = DATABASE()",
+    "mssql": "SELECT t.name, SUM(p.rows) FROM sys.tables t JOIN sys.partitions p ON p.object_id = t.object_id "
+             "AND p.index_id IN (0, 1) WHERE t.schema_id = SCHEMA_ID() GROUP BY t.name",
+    "oracle": "SELECT table_name, num_rows FROM user_tables",
+}
+_COMPARISON = re.compile(r"^(\w+)\s*(>=|<=|>|<)\s*(-?\d+(?:\.\d+)?)$")
+_COMPARISON_REVERSED = re.compile(r"^(-?\d+(?:\.\d+)?)\s*(>=|<=|>|<)\s*(\w+)$")
+_BETWEEN = re.compile(r"^(\w+)\s+BETWEEN\s+(-?\d+(?:\.\d+)?)\s+AND\s+(-?\d+(?:\.\d+)?)$", re.IGNORECASE)
+
+
+def _check_ranges(sqltext: str) -> Dict[str, Dict[str, float]]:
+    """Numeric bounds from a CHECK like ``amount > 0``, ``a >= 0 AND a <= 100`` or ``a BETWEEN 1 AND 5``.
+
+    Anything with OR, functions or other columns gives nothing: only plain bounds are trusted.
+    """
+    text = re.sub(r"::[\w ]+", "", sqltext)  # PostgreSQL casts: (0)::numeric
+    text = re.sub(r"[()`\"\[\]]", " ", text)
+    text = " ".join(text.split())
+    if not text or re.search(r"\bOR\b|\bNOT\b", text, re.IGNORECASE):
+        return {}
+    between = _BETWEEN.match(text)
+    if between:
+        return {between.group(1): {"min": float(between.group(2)), "max": float(between.group(3))}}
+    bounds: Dict[str, Dict[str, float]] = {}
+    for part in re.split(r"\s+AND\s+", text, flags=re.IGNORECASE):
+        match = _COMPARISON.match(part.strip())
+        if match:
+            column, op, value = match.groups()
+        else:
+            match = _COMPARISON_REVERSED.match(part.strip())
+            if not match:
+                return {}
+            value, op, column = match.groups()
+            op = {">": "<", "<": ">", ">=": "<=", "<=": ">="}[op]
+        side = "min" if op.startswith(">") else "max"
+        number = float(value)
+        if len(op) == 1:  # strict: > 0 on whole numbers means at least 1
+            bounds.setdefault(column, {})["strict_" + side] = number
+        else:
+            bounds.setdefault(column, {})[side] = number
+    return bounds
+
+
+def _clean_default(default) -> Optional[str]:
+    """A column default as a person would write it, or None for sequences and identity values."""
+    if default is None:
+        return None
+    text = str(default).strip()
+    if not text or re.search(r"nextval|identity|auto_increment|newid|uuid|gen_random", text, re.IGNORECASE):
+        return None
+    text = re.sub(r"::[\w ]+(\[\])?", "", text).strip()
+    while text.startswith("(") and text.endswith(")"):
+        text = text[1:-1].strip()
+    if re.fullmatch(r"(now|current_timestamp|current_date|sysdate|getdate|systimestamp|localtimestamp)(\(\))?", text, re.IGNORECASE):
+        return "the current date and time"
+    return text[:80] or None
+
+
 def _map_sql_type(sql_type) -> str:
     t = str(sql_type).lower()
     if "int" in t:
@@ -65,9 +134,81 @@ class DatabaseSchemaLoader:
     def load_schemas(
         self,
         table_names: Optional[List[str]] = None,
+        *,
+        row_counts: bool = False,
+        example_values: bool = False,
     ) -> Dict[str, Dict]:
-        """Return schema dicts keyed by table name, ready for generate_for_schemas(schemas=...)."""
-        return {t: self._build_table_schema(t) for t in self._resolve_tables(table_names)}
+        """Return schema dicts keyed by table name, ready for generate_for_schemas(schemas=...).
+
+        Structure is always read: types, keys, sizes, CHECK lists and ranges, defaults and comments
+        (comments become ``__description__`` and column ``description``).
+
+        Args:
+            row_counts: Add ``__row_count__``, the database's own approximate row count, to each table.
+                No table is scanned; tables the database has no count for are left without one.
+            example_values: Read the values of short-list text columns (at most 30 distinct values in
+                the first 10,000 rows, such as status or plan codes) and add them to the column's
+                description. This reads data. Columns that look personal (names, emails, addresses,
+                IDs, notes…) and key, unique or free-text columns are never read.
+        """
+        tables = self._resolve_tables(table_names)
+        counts = self._approximate_row_counts(tables) if row_counts else {}
+        schemas = {}
+        for table in tables:
+            schema = self._build_table_schema(table)
+            if table in counts:
+                schema = {"__row_count__": counts[table], **schema}
+            if example_values:
+                self._add_example_values(table, schema)
+            schemas[table] = schema
+        return schemas
+
+    def _approximate_row_counts(self, tables: List[str]) -> Dict[str, int]:
+        query = _ROW_COUNT_QUERIES.get(self._engine.dialect.name)
+        if not query:
+            return {}
+        from sqlalchemy import text
+        try:
+            with self._engine.connect() as connection:
+                rows = connection.execute(text(query)).fetchall()
+        except Exception:
+            return {}
+        wanted = {table.lower(): table for table in tables}
+        counts: Dict[str, int] = {}
+        for name, count in rows:
+            table = wanted.get(str(name).lower())
+            if table is None or count is None:
+                continue
+            count = int(float(count))
+            if count >= 0:  # PostgreSQL reports -1 for a table it has never analysed
+                counts[table] = count
+        return counts
+
+    def _add_example_values(self, table_name: str, schema: Dict, max_values: int = 30, sample_rows: int = 10_000) -> None:
+        from sqlalchemy import column, func, select, table
+        for name, field in schema.items():
+            if (
+                name.startswith("__") or not isinstance(field, dict) or field.get("type") != "string"
+                or field.get("primary_key") or field.get("unique") or field.get("enum")
+                or (field.get("max_length") or 0) > 100 or _PERSONAL_COLUMN.search(name)
+                or re.search(r"(^|_)(id|uuid|guid|key)$", name, re.IGNORECASE)
+            ):
+                continue
+            sample = select(column(name)).select_from(table(table_name)).limit(sample_rows).subquery()
+            query = (
+                select(sample.c[name], func.count().label("n")).where(sample.c[name].is_not(None))
+                .group_by(sample.c[name]).order_by(func.count().desc()).limit(max_values + 1)
+            )
+            try:
+                with self._engine.connect() as connection:
+                    values = [row[0] for row in connection.execute(query)]
+            except Exception:
+                continue
+            if not values or len(values) > max_values:
+                continue  # empty, or too many distinct values to be a short list
+            shown = ", ".join(str(value)[:60] for value in values)
+            note = f"Values in the database, most common first: {shown}."
+            field["description"] = f"{field['description']} {note}" if field.get("description") else note
 
     def save_schemas(
         self,
@@ -186,6 +327,10 @@ class DatabaseSchemaLoader:
         pk_cols = set(
             self._inspector.get_pk_constraint(table_name).get("constrained_columns", [])
         )
+        try:
+            table_comment = (self._inspector.get_table_comment(table_name) or {}).get("text")
+        except Exception:  # not every dialect supports comments
+            table_comment = None
 
         # Collect single-column UNIQUE constraints (multi-col unique indices are skipped)
         unique_cols: set = set()
@@ -202,10 +347,12 @@ class DatabaseSchemaLoader:
         # Parse CHECK constraints to extract per-column enum values.
         # Handles: col IN ('a','b') and col = ANY (ARRAY['a','b',...])
         col_enums: Dict[str, list] = {}
+        col_ranges: Dict[str, Dict[str, float]] = {}
         try:
-            import re
             for cc in self._inspector.get_check_constraints(table_name):
                 sqltext = cc.get("sqltext", "")
+                for range_column, bounds in _check_ranges(sqltext).items():
+                    col_ranges.setdefault(range_column, {}).update(bounds)
                 # Pattern: col IN ('v1', 'v2', ...)
                 m = re.match(
                     r"^\s*(\w+)\s+IN\s*\((.+)\)\s*$", sqltext,
@@ -235,7 +382,7 @@ class DatabaseSchemaLoader:
                     "referred_column": referred_cols[i] if i < len(referred_cols) else referred_cols[0],
                 }
 
-        schema = {}
+        schema = {"__description__": table_comment.strip()} if table_comment and table_comment.strip() else {}
         for col in columns:
             col_name = col["name"]
             is_pk = col_name in pk_cols
@@ -262,10 +409,44 @@ class DatabaseSchemaLoader:
                     col_def["not_null"] = True
                 if col_name in col_enums:
                     col_def["enum"] = col_enums[col_name]
+            self._add_size_and_range(col_def, col, col_ranges.get(col_name))
+
+            notes = []
+            if col.get("comment") and str(col["comment"]).strip():
+                notes.append(str(col["comment"]).strip().rstrip(".") + ".")
+            default = None if is_pk or col.get("autoincrement") is True else _clean_default(col.get("default"))
+            if default:
+                notes.append(f"Database default: {default}.")
+            if notes:
+                col_def["description"] = " ".join(notes)
 
             schema[col_name] = col_def
 
         return schema
+
+    @staticmethod
+    def _add_size_and_range(col_def: Dict, col: Dict, bounds: Optional[Dict[str, float]]) -> None:
+        """Text length limits, decimal places and CHECK ranges, so generated values fit the column."""
+        kind = col_def.get("type")
+        sql_type = col.get("type")
+        length = getattr(sql_type, "length", None)
+        if kind == "string" and isinstance(length, int) and length > 0:
+            col_def["max_length"] = length
+        # min, max and decimals go under "constraints", where SchemaLoader reads them.
+        constraints: Dict = {}
+        scale = getattr(sql_type, "scale", None)
+        if kind == "float" and isinstance(scale, int) and scale >= 0:
+            constraints["decimals"] = scale
+        if bounds and kind in ("integer", "float"):
+            step = 1 if kind == "integer" else 0
+            low = bounds.get("min", bounds["strict_min"] + step if "strict_min" in bounds else None)
+            high = bounds.get("max", bounds["strict_max"] - step if "strict_max" in bounds else None)
+            if low is None or high is None or low <= high:
+                for key, value in (("min", low), ("max", high)):
+                    if value is not None:
+                        constraints[key] = int(value) if kind == "integer" else value
+        if constraints:
+            col_def["constraints"] = constraints
 
     def _write_schema_file(self, schema: Dict, file_path: str, format: str) -> None:
         if format == "json":

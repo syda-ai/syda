@@ -109,7 +109,7 @@ export interface SavedConversation extends SavedConversationSummary {
   draftVersion: number;
   /** The saved scenario this chat designs. */
   scenarioId?: string | null;
-  /** Database tables attached in the chat box (structure only). */
+  /** Database tables attached in the chat box (structure and metadata; example values only when the connection allows it). */
   schemaSource?: { name: string; schemas: Record<string, SchemaTable> } | null;
 }
 

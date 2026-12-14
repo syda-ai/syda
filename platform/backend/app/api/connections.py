@@ -42,6 +42,8 @@ class ConnectionProfileRequest(ConnectionFields):
     name: str = Field(min_length=1, max_length=120)
     # Given: test the connection with it, then save it encrypted. Omitted: keep the saved one.
     password: Optional[SecretStr] = None
+    # Opt-in: also read the values of short-list columns (such as status or plan codes) when its tables are read.
+    example_values: bool = Field(default=False, alias="exampleValues")
 
 class ConnectionExportRequest(ConnectionRequest):
     # With a saved profile the password may be left empty: the saved one is used.
@@ -101,7 +103,7 @@ def save_profile(profile_id: uuid.UUID, request: ConnectionProfileRequest, db: S
     password = request.password if request.password and request.password.get_secret_value() else None
     if password is None and row is not None and row.encrypted_password:
         password = _saved_password(row)
-    fields = request.model_dump(exclude={"password"})
+    fields = request.model_dump(exclude={"password", "example_values"})
     table_count = None
     if password is not None:
         table_count = _count_tables(ConnectionRequest(**fields, password=password))
@@ -117,6 +119,7 @@ def save_profile(profile_id: uuid.UUID, request: ConnectionProfileRequest, db: S
         db.add(row)
     for key, value in fields.items():
         setattr(row, key, value)
+    row.example_values = request.example_values
     if password is not None:
         row.encrypted_password = encrypt_secret(password.get_secret_value())
     db.commit()
@@ -126,7 +129,7 @@ def save_profile(profile_id: uuid.UUID, request: ConnectionProfileRequest, db: S
 def profile_schema(profile_id: uuid.UUID, db: Session = Depends(get_db), user: User = Depends(require_authenticated)):
     """Read a saved connection's table structure with its saved password."""
     row = _owned_profile(db, user, profile_id)
-    return {"name": row.name, **inspect_connection(_profile_request(row, _saved_password(row)))}
+    return {"name": row.name, **_read_schema(_profile_request(row, _saved_password(row)), example_values=row.example_values)}
 
 @router.delete("/profiles/{profile_id}", status_code=204)
 def delete_profile(profile_id: uuid.UUID, db: Session = Depends(get_db), user: User = Depends(require_authenticated)):
@@ -161,13 +164,17 @@ def connection_engine(request: ConnectionRequest, read_only: bool = True):
 
 @router.post("/inspect")
 def inspect_connection(request: ConnectionRequest):
+    return _read_schema(request)
+
+def _read_schema(request: ConnectionRequest, example_values: bool = False):
+    """Structure, comments and approximate row counts; example values only when the connection opts in."""
     engine = None
     try:
         engine = connection_engine(request, read_only=True)
         names = inspect(engine).get_table_names()
         if len(names) > MAX_TABLES:
             raise HTTPException(422, TOO_MANY_TABLES + " Use a database account scoped to those tables.")
-        schemas = DatabaseSchemaLoader(engine).load_schemas(names)
+        schemas = DatabaseSchemaLoader(engine).load_schemas(names, row_counts=True, example_values=example_values)
         return {"schemas": schemas, "tableCount": len(schemas)}
     except (ImportError, ModuleNotFoundError):
         raise _driver_missing(request.dialect) from None

@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import type { SchemaTable } from "~/lib/studio-types";
 import { StatusMessage } from "~/components/studio/status";
 
-export type Profile = { id: string; name: string; dialect: "PostgreSQL" | "MySQL" | "Oracle" | "SQL Server"; host: string; port: string; database: string; username: string; hasPassword?: boolean };
+export type Profile = { id: string; name: string; dialect: "PostgreSQL" | "MySQL" | "Oracle" | "SQL Server"; host: string; port: string; database: string; username: string; hasPassword?: boolean; exampleValues?: boolean };
 export type SchemaSource = { name: string; schemas: Record<string, SchemaTable> };
 export const newProfile = (): Profile => ({ id: crypto.randomUUID(), name: "", dialect: "PostgreSQL", host: "", port: "5432", database: "", username: "" });
 const defaultPort = { PostgreSQL: "5432", MySQL: "3306", Oracle: "1521", "SQL Server": "1433" } as const;
@@ -100,6 +100,10 @@ export function ConnectionDialog({ initial, isSaved, open, onOpenChange, onSaved
         </label>)}
         <label className="flex flex-col gap-1 text-xs">Password
           <Input type="password" autoComplete="off" autoFocus={isSaved && !keepsPassword} disabled={busy} value={password} placeholder={keepsPassword ? "Saved · leave blank to keep" : undefined} onChange={e => { setPassword(e.target.value); setError(""); }} />
+        </label>
+        <label className="flex items-start gap-2 rounded-xl border p-3 text-xs sm:col-span-2">
+          <input checked={Boolean(profile.exampleValues)} className="mt-0.5 size-4 shrink-0 accent-[var(--link)]" disabled={busy} onChange={e => update({ exampleValues: e.target.checked })} type="checkbox" />
+          <span className="flex flex-col gap-0.5"><span className="text-sm font-medium">Use example values from this database</span><span className="text-muted-foreground">When its tables are used in a chat, Syda also reads the values of short-list columns, such as status or plan codes, so generated data uses your real codes. It reads at most 30 values per column and skips columns that look personal (names, emails, addresses, IDs, notes). Off by default.</span></span>
         </label>
         {error && <StatusMessage tone="destructive" className="sm:col-span-2">{error}</StatusMessage>}
         <DialogFooter className="sm:col-span-2">

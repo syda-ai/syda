@@ -23,6 +23,23 @@ class ConnectionTests(unittest.TestCase):
   self.assertEqual(result['schemas']['diagnoses']['patient_id']['references']['schema'],'patients')
   self.assertNotIn('private-patient-name',str(result))
   self.assertFalse(any('SELECT * FROM patients' in s for s in statements))
+ def test_example_values_only_when_allowed_and_never_personal(self):
+  import tempfile, os
+  folder=tempfile.mkdtemp()
+  # A file database: reading the schema disposes the engine, which would empty an in-memory one.
+  engine=create_engine('sqlite:///'+os.path.join(folder,'claims.db'))
+  with engine.begin() as db:
+   db.exec_driver_sql("CREATE TABLE claims (id INTEGER PRIMARY KEY, status_code VARCHAR(4), patient_name TEXT)")
+   for i in range(12):
+    db.exec_driver_sql(f"INSERT INTO claims VALUES ({i}, '{['APPR','DENY','PEND'][i%3]}', 'private-patient-{i}')")
+  with patch.object(c,'connection_engine',return_value=engine):
+   plain=c.inspect_connection(self.request())
+   allowed=c._read_schema(self.request(),example_values=True)
+  self.assertNotIn('APPR',str(plain))
+  self.assertIn('APPR',allowed['schemas']['claims']['status_code']['description'])
+  self.assertEqual(allowed['schemas']['claims']['status_code']['max_length'],4)
+  self.assertNotIn('private-patient',str(allowed))
+
  def test_driver_error_is_actionable(self):
   with patch.object(c,'connection_engine',side_effect=ModuleNotFoundError('driver')):
    with self.assertRaises(HTTPException) as caught:c.inspect_connection(self.request())
@@ -130,7 +147,7 @@ class ConnectionProfileTests(unittest.TestCase):
   pid=uuid.uuid4()
   body=c.ConnectionProfileRequest(name='Shop',dialect='PostgreSQL',host='db.example.com',port=5432,database='shop',username='reader',password='s3cret-pw')
   tested=[]
-  with self._db() as db, patch.object(c,'_count_tables',side_effect=lambda r:tested.append(r.password.get_secret_value()) or 5), patch.object(c,'inspect_connection') as read_schema:
+  with self._db() as db, patch.object(c,'_count_tables',side_effect=lambda r:tested.append(r.password.get_secret_value()) or 5), patch.object(c,'_read_schema') as read_schema:
    saved=c.save_profile(pid,body,db=db,user=alice)
    self.assertEqual((saved['hasPassword'],saved['tableCount']),(True,5))
    read_schema.assert_not_called()
@@ -146,6 +163,12 @@ class ConnectionProfileTests(unittest.TestCase):
    result=c.profile_schema(pid,db=db,user=alice)
    self.assertEqual((result['name'],result['tableCount']),('Shop 2',1))
    self.assertEqual(read_schema.call_args.args[0].password.get_secret_value(),'s3cret-pw')
+   self.assertEqual(read_schema.call_args.kwargs,{'example_values':False})
+   # Example values are read only after the connection opts in.
+   c.save_profile(pid,body.model_copy(update={'password':None,'example_values':True}),db=db,user=alice)
+   self.assertTrue(c.list_profiles(db=db,user=alice)[0]['exampleValues'])
+   c.profile_schema(pid,db=db,user=alice)
+   self.assertEqual(read_schema.call_args.kwargs,{'example_values':True})
    with self.assertRaises(HTTPException) as caught:c.profile_schema(pid,db=db,user=bob)
    self.assertEqual(caught.exception.status_code,404)
 

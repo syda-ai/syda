@@ -135,7 +135,7 @@ class ChatConversation(Base):
     draft_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # The saved scenario this chat designs; editor saves flow back into scenario_draft.
     scenario_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
-    # Database tables attached in the chat box ({name, schemas}; structure only, no rows), kept across reloads.
+    # Database tables attached in the chat box ({name, schemas}; structure and metadata, example values only if the connection opts in), kept across reloads.
     schema_source: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, index=True)
@@ -172,6 +172,8 @@ class ConnectionProfile(Base):
     database: Mapped[str] = mapped_column(String(128), nullable=False)
     username: Mapped[str] = mapped_column(String(128), nullable=False)
     encrypted_password: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Off by default: reading example values reads data, not only structure.
+    example_values: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
@@ -180,6 +182,7 @@ class ConnectionProfile(Base):
             "id": self.id, "name": self.name, "dialect": self.dialect, "host": self.host,
             "port": self.port, "database": self.database, "username": self.username,
             "hasPassword": bool(self.encrypted_password),
+            "exampleValues": bool(self.example_values),
             "updatedAt": self.updated_at.isoformat() if self.updated_at else None,
         }
 

@@ -361,7 +361,7 @@ function PromptComposer({
           </label>
           {onSchemaSource && !schemaSourceLabel && <DatabaseMenu disabled={disabled || isLoading} onError={setDatabaseError} onSchema={onSchemaSource} />}
           {schemaSourceLabel && (
-            <span className="inline-flex min-h-9 min-w-0 max-w-full items-center gap-1 rounded-lg bg-secondary pl-3 pr-1 text-xs font-medium" title="Sent with your messages as table structure only">
+            <span className="inline-flex min-h-9 min-w-0 max-w-full items-center gap-1 rounded-lg bg-secondary pl-3 pr-1 text-xs font-medium" title="Sent with your messages: table structure, comments and approximate sizes">
               <span className="truncate">Schema: {schemaSourceLabel}</span>
               {onClearSchemaSource && <Button aria-label="Remove attached schema" className="size-7 shrink-0" disabled={isLoading} onClick={onClearSchemaSource} size="icon" type="button" variant="ghost">×</Button>}
             </span>
@@ -958,7 +958,7 @@ export default function Home() {
     setPrompt("");
     clearError();
     const promptWithReference = `${text}${referenceContext}`;
-    await sendMessage({ text: source ? `${promptWithReference}\n\nDatabase schema context (${source.name}; structure only, output CSV):\n${JSON.stringify(source.schemas)}` : promptWithReference });
+    await sendMessage({ text: source ? `${promptWithReference}\n\nDatabase schema context (${source.name}; read from the database: structure, comments, approximate row counts and, when the connection allows it, example values; output CSV):\n${JSON.stringify(source.schemas)}` : promptWithReference });
   };
 
   const startNewScenario = () => {
@@ -1109,7 +1109,7 @@ export default function Home() {
                                   <div className="flex flex-col gap-6">
                                     {scenario && (
                                       <ScenarioCard
-                                        sourceName={messages.slice(0, index).reverse().find(item => item.role === "user")?.parts.filter(part => part.type === "text").map(part => part.text).join(" ").match(/Database schema context \((.*); structure only, output CSV\):/)?.[1] ?? "Chat instructions"}
+                                        sourceName={messages.slice(0, index).reverse().find(item => item.role === "user")?.parts.filter(part => part.type === "text").map(part => part.text).join(" ").match(/Database schema context \(([^;]*); [^)]*output CSV\):/)?.[1] ?? "Chat instructions"}
                                         messageId={message.id}
                                         onEdit={openEditor}
                                         onGenerate={(nextScenario) => startGeneration(nextScenario, message.id)}

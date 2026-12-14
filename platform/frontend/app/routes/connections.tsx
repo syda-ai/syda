@@ -44,7 +44,7 @@ export default function Connections() {
         <Card>
           <CardHeader>
             <CardTitle>Databases</CardTitle>
-            <CardDescription>PostgreSQL, MySQL, Oracle, or SQL Server. Syda reads table structure only, never records. Passwords are stored encrypted. Database not reachable from Syda? Paste its DDL instead.</CardDescription>
+            <CardDescription>PostgreSQL, MySQL, Oracle, or SQL Server. Syda reads table structure, comments and approximate table sizes, not your records, unless you switch on example values for a connection. Passwords are stored encrypted. Database not reachable from Syda? Paste its DDL instead.</CardDescription>
             {profiles.length > 0 && <CardAction className="flex gap-2"><Button size="sm" variant="outline" onClick={() => setPasting(true)}>Paste DDL</Button><Button size="sm" variant="outline" onClick={() => edit(newProfile())}>Add database</Button></CardAction>}
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
@@ -54,7 +54,7 @@ export default function Connections() {
               : <ul className="divide-y rounded-xl border text-sm">{profiles.map(p => <li key={p.id} className="flex flex-col gap-2 px-3 py-2 sm:flex-row sm:items-center sm:gap-3">
                   <div className="min-w-0 sm:flex-1">
                     <div className="flex items-center gap-2"><span className="truncate font-medium">{p.name}</span><Badge variant="outline" className="shrink-0">{p.dialect}</Badge></div>
-                    <p className="truncate text-xs text-muted-foreground">{p.username}@{p.host}:{p.port}/{p.database}{p.hasPassword ? "" : " · password needed"}</p>
+                    <p className="truncate text-xs text-muted-foreground">{p.username}@{p.host}:{p.port}/{p.database}{p.hasPassword ? "" : " · password needed"}{p.exampleValues ? " · example values on" : ""}</p>
                   </div>
                   <div className="flex shrink-0 flex-wrap gap-1">
                     <Button size="sm" variant="outline" onClick={() => edit(p)}>Edit</Button>

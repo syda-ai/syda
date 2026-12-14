@@ -125,7 +125,7 @@ const questions = [
   ["What makes the data connected?", "Records are generated with relationships across tables. An order references a customer, a loan decision references its application, and an invoice references its subscription, keeping the scenario's context intact."],
   ["How do I check the output?", "Preview the generated tables, inspect quality checks, and review the evaluation report before using your data. Your rules stay visible throughout the workflow."],
   ["Which AI models can I use?", "OpenAI, Anthropic, Google Gemini, xAI, or any OpenAI-compatible API. Add your own API key in settings; it is stored encrypted for your account."],
-  ["Can I start from my own database?", "Yes. Connect PostgreSQL, MySQL, Oracle, or SQL Server to import table structure, or paste DDL. Syda reads the structure only, never your records, and does not save the password. Generated tables can be written back to a database."],
+  ["Can I start from my own database?", "Yes. Connect PostgreSQL, MySQL, Oracle, or SQL Server to import table structure, or paste DDL. Syda reads the structure, comments and approximate table sizes, not your records, unless you switch on example values for a connection. Saved passwords are encrypted. Generated tables can be written back to a database."],
   ["Can it generate documents too?", "Yes. Add a document in the scenario editor, or ask for one in chat. Choose a type (invoice, receipt, account statement, letter, clinical note, or contract summary) and the table it belongs to, and Syda renders one styled PDF or HTML document per record, filled with the same values as the tables. You can also edit the HTML template yourself."],
   ["What can I export?", "Download generated tables as CSV or JSON, write them into a connected database, and download linked documents. You can also export the evaluation report as JSON or HTML for review."],
   ["Is this demo live generation?", "This page uses small, curated synthetic samples from retail, lending, healthcare, and SaaS to demonstrate linked records. Create a workspace to design your own scenario and run generation."],
@@ -302,7 +302,7 @@ export default function Landing() {
         </article>
         <article className="stack-card" data-reveal>
           <div className="stack-card-heading"><Database aria-hidden="true" /><h3>Your database</h3></div>
-          <p>Import table structure from a live connection or pasted DDL. Syda reads the structure only, never records, and never saves the password.</p>
+          <p>Import table structure from a live connection or pasted DDL. Syda reads the structure, not your records unless you allow example values. Saved passwords are encrypted.</p>
           <div className="stack-chips" data-ui>{["PostgreSQL", "MySQL", "Oracle", "SQL Server"].map((name) => <span key={name}>{name}</span>)}</div>
           <ol className="stack-flow" data-ui aria-label="Database round trip"><li>Read schema</li><li>Generate</li><li>Write back</li></ol>
         </article>
