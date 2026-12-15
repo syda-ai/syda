@@ -159,7 +159,7 @@ export default function ScenarioEditor() {
           <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_280px]">
             <Tabs defaultValue="overview" className="min-w-0">
               <TabsList className="max-w-full flex-wrap" variant="line">{sections.map((section) => <TabsTrigger key={section.value} value={section.value}>{section.label}</TabsTrigger>)}</TabsList>
-              {sections.map((section) => <TabsContent className="pt-3" key={section.value} value={section.value}><ScenarioConfigurator onChange={updateDraft} scenario={draft} section={section.value} /></TabsContent>)}
+              {sections.map((section) => <TabsContent className="pt-3" key={section.value} value={section.value}><ScenarioConfigurator onChange={updateDraft} scenario={draft} scenarioId={scenarioId} section={section.value} /></TabsContent>)}
             </Tabs>
             <Card className="xl:sticky xl:top-0">
               <CardContent className="space-y-4">

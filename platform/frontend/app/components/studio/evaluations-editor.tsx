@@ -7,141 +7,29 @@ import { Button } from "~/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "~/components/ui/card";
 import { Input } from "~/components/ui/input";
 import { Textarea } from "~/components/ui/textarea";
+import { InWords, StepByStep, type BuiltCheck, type TryRun } from "~/components/studio/check-builder";
+import { addCheck, suggestChecks } from "~/lib/evaluations";
 import {
   builtInsFor,
   hasDocuments,
-  CHECK_KINDS,
   checkKey,
-  checkProblem,
   checkMeaning,
+  describeCheck,
+  evaluationMode,
   evaluationScope,
   evaluationSetting,
-  formatTransitions,
-  parseTransitions,
   replaceCheck,
-  suggestCheckName,
   withEvaluation,
-  type CheckKind,
+  type EvaluationMode,
   type ScenarioCheck,
 } from "~/lib/evaluations";
 import type { ScenarioConfiguration } from "~/lib/studio-types";
-
-const selectClass = "h-9 w-full min-w-0 rounded-xl border bg-background px-3 text-sm";
 
 function Toggle({ checked, disabled, label, onChange }: { checked: boolean; disabled?: boolean; label: string; onChange: (next: boolean) => void }) {
   return <label className="flex cursor-pointer items-center gap-2 text-xs font-medium has-disabled:cursor-default has-disabled:opacity-60">
     <input checked={checked} className="size-4 accent-[var(--link)]" disabled={disabled} onChange={(event) => onChange(event.target.checked)} type="checkbox" />
     {label}
   </label>;
-}
-
-/** Every "Table.column" in the scenario, for pickers. */
-function columnRefs(scenario: ScenarioConfiguration): string[] {
-  return Object.entries(scenario.schemas ?? {}).flatMap(([table, schema]) =>
-    Object.keys(schema).filter((column) => !column.startsWith("__")).map((column) => `${table}.${column}`));
-}
-
-function RefSelect({ label, refs, value, onChange }: { label: string; refs: string[]; value?: string | null; onChange: (next: string) => void }) {
-  return <label className="flex min-w-0 flex-col gap-1 text-xs font-medium">{label}
-    <select className={selectClass} onChange={(event) => onChange(event.target.value)} value={value ?? ""}>
-      <option value="">Choose a column…</option>
-      {refs.map((ref) => <option key={ref} value={ref}>{ref}</option>)}
-    </select>
-  </label>;
-}
-
-function TableSelect({ label, tables, value, onChange }: { label: string; tables: string[]; value?: string | null; onChange: (next: string) => void }) {
-  return <label className="flex min-w-0 flex-col gap-1 text-xs font-medium">{label}
-    <select className={selectClass} onChange={(event) => onChange(event.target.value)} value={value ?? ""}>
-      <option value="">Choose a table…</option>
-      {tables.map((table) => <option key={table} value={table}>{table}</option>)}
-    </select>
-  </label>;
-}
-
-function TextField({ label, value, placeholder, onChange }: { label: string; value: string; placeholder?: string; onChange: (next: string) => void }) {
-  return <label className="flex min-w-0 flex-col gap-1 text-xs font-medium">{label}
-    <Input onChange={(event) => onChange(event.target.value)} placeholder={placeholder} value={value} />
-  </label>;
-}
-
-/** Add or edit one check with fields for its kind. */
-function CheckForm({ scenario, initial, others, onSave, onCancel }: {
-  scenario: ScenarioConfiguration;
-  initial: ScenarioCheck;
-  others: ScenarioCheck[];
-  onSave: (check: ScenarioCheck) => void;
-  onCancel: () => void;
-}) {
-  const [check, setCheck] = useState<ScenarioCheck>(initial);
-  const [valuesText, setValuesText] = useState((initial.values ?? []).map(String).join(", "));
-  const [transitionsText, setTransitionsText] = useState(formatTransitions(initial.transitions));
-  const [problem, setProblem] = useState<string>();
-  const tables = Object.keys(scenario.schemas ?? {});
-  const refs = columnRefs(scenario);
-  const set = (change: Partial<ScenarioCheck>) => { setCheck((current) => ({ ...current, ...change })); setProblem(undefined); };
-  const fieldRef = check.table && check.field ? `${check.table}.${check.field}` : "";
-  const setFieldRef = (ref: string) => { const [table, ...rest] = ref.split("."); set({ table: table || null, field: rest.join(".") || null }); };
-
-  const save = () => {
-    const values = valuesText.split(",").map((value) => value.trim()).filter(Boolean);
-    let next: ScenarioCheck = { ...check };
-    if (next.kind === "allowed_values") next.values = values;
-    if (next.kind === "state_machine" || next.kind === "state_transition") next.transitions = parseTransitions(transitionsText);
-    if (next.kind === "absence_by_value") next.absent_table = next.absent_table || null;
-    if (!next.name.trim()) next = { ...next, name: suggestCheckName(next, others) };
-    const found = checkProblem(next, others);
-    if (found) return setProblem(found);
-    onSave(next);
-  };
-
-  return <div className="flex flex-col gap-3 rounded-xl border bg-muted/20 p-3">
-    <label className="flex flex-col gap-1 text-xs font-medium">Kind of check
-      <select className={selectClass} onChange={(event) => set({ kind: event.target.value as CheckKind })} value={check.kind === "state_transition" ? "state_machine" : check.kind}>
-        {CHECK_KINDS.map((item) => <option key={item.kind} value={item.kind}>{item.label}: {item.hint}</option>)}
-      </select>
-    </label>
-    <div className="grid gap-3 sm:grid-cols-2">
-      {check.kind === "allowed_values" && <>
-        <RefSelect label="Column" onChange={setFieldRef} refs={refs} value={fieldRef} />
-        <TextField label="Allowed values (comma-separated)" onChange={(text) => { setValuesText(text); setProblem(undefined); }} placeholder="paid, denied, pending" value={valuesText} />
-      </>}
-      {check.kind === "temporal_order" && <>
-        <RefSelect label="Earlier date" onChange={(before) => set({ before, chain: null })} refs={refs} value={check.before} />
-        <RefSelect label="Later date" onChange={(after) => set({ after, chain: null })} refs={refs} value={check.after} />
-        <div className="sm:col-span-2"><label className="flex items-center gap-2 text-xs"><input checked={Boolean(check.strict)} className="size-4 accent-[var(--link)]" onChange={(event) => set({ strict: event.target.checked })} type="checkbox" />Never on the same date</label></div>
-      </>}
-      {check.kind === "absence_by_value" && <>
-        <RefSelect label="When this column" onChange={(source) => set({ source })} refs={refs} value={check.source} />
-        <TextField label="Has this value" onChange={(value) => set({ value })} placeholder="denied" value={check.value == null ? "" : String(check.value)} />
-        <TableSelect label="This table has no row" onChange={(absent_table) => set({ absent_table })} tables={tables} value={check.absent_table} />
-      </>}
-      {(check.kind === "state_machine" || check.kind === "state_transition") && <>
-        <RefSelect label="Status column" onChange={setFieldRef} refs={refs} value={fieldRef} />
-        <label className="flex min-w-0 flex-col gap-1 text-xs font-medium sm:col-span-2">Allowed changes, one status per line
-          <Textarea className="min-h-20 font-mono text-xs" onChange={(event) => { setTransitionsText(event.target.value); setProblem(undefined); }} placeholder={"submitted -> approved, denied\napproved -> paid\ndenied ->"} value={transitionsText} />
-          <span className="font-normal text-muted-foreground">Leave the right side empty for a final status.</span>
-        </label>
-      </>}
-      {check.kind === "semantic_invariant" && <>
-        <TableSelect label="Table" onChange={(table) => set({ table })} tables={tables} value={check.table} />
-        <span className="hidden sm:block" />
-        <TextField label="If" onChange={(condition) => set({ condition, expression: null })} placeholder="status == 'paid'" value={check.condition ?? ""} />
-        <TextField label="Then" onChange={(assertion) => set({ assertion, expression: null })} placeholder="amount > 0" value={check.assertion ?? ""} />
-      </>}
-      {check.kind === "custom_rule" && <>
-        <TableSelect label="Table" onChange={(table) => set({ table })} tables={tables} value={check.table} />
-        <TextField label="Every row satisfies" onChange={(expression) => set({ expression })} placeholder="amount >= 0 and amount <= 10000" value={check.expression ?? ""} />
-      </>}
-      <TextField label="Name (shown in reports; optional)" onChange={(name) => set({ name })} placeholder="Made from the check if empty" value={check.name} />
-    </div>
-    {(check.kind === "semantic_invariant" || check.kind === "custom_rule") && <p className="text-xs text-muted-foreground">Write expressions with the table's column names, == for equals, and, or, not, None, True and False.</p>}
-    {problem && <p className="text-xs text-destructive" role="alert">{problem}</p>}
-    <div className="flex flex-wrap justify-end gap-2">
-      <Button onClick={onCancel} size="sm" type="button" variant="outline">Cancel</Button>
-      <Button onClick={save} size="sm" type="button">Save check</Button>
-    </div>
-  </div>;
 }
 
 /** Checks as JSON, for anything the form doesn't cover. */
@@ -159,74 +47,81 @@ function ChecksJson({ scenario, onChange }: { scenario: ScenarioConfiguration; o
       setError(parseError instanceof Error ? parseError.message : "Invalid JSON.");
     }
   };
-  return <details className="text-xs">
-    <summary className="cursor-pointer font-medium">Advanced: edit checks as JSON</summary>
+  return <div className="text-xs">
     <Textarea aria-label="Executable checks JSON" className="mt-2 min-h-36 font-mono text-xs" onBlur={apply} onChange={(event) => setText(event.target.value)} value={text} />
     {error && <p className="mt-1 text-destructive">{error}</p>}
-  </details>;
+  </div>;
 }
 
-export function EvaluationsEditor({ scenario, onChange }: { scenario: ScenarioConfiguration; onChange: (scenario: ScenarioConfiguration) => void }) {
-  const [editing, setEditing] = useState<{ index: number | null; check: ScenarioCheck }>();
+const MODES: { mode: EvaluationMode; label: string }[] = [
+  { mode: "off", label: "Off" }, { mode: "report", label: "Report" }, { mode: "must_pass", label: "Must pass" },
+];
+
+/** Off / Report / Must pass for one built-in evaluation. */
+function ModeSwitch({ scenario, evaluationKey, label, onChange }: { scenario: ScenarioConfiguration; evaluationKey: string; label: string; onChange: (scenario: ScenarioConfiguration) => void }) {
+  const current = evaluationMode(scenario, evaluationKey);
+  return <div aria-label={label} className="grid grid-cols-3 gap-1 rounded-xl bg-muted p-1" role="radiogroup">
+    {MODES.map(({ mode, label: text }) => <button
+      aria-checked={current === mode}
+      className={`min-h-9 rounded-lg px-2 text-xs ${current === mode ? (mode === "must_pass" ? "bg-primary font-semibold text-primary-foreground" : "bg-background font-semibold") : "text-muted-foreground"}`}
+      key={mode}
+      onClick={() => onChange(withEvaluation(scenario, evaluationKey, { enabled: mode !== "off", ...(mode === "off" ? {} : { mustPass: mode === "must_pass" }) }))}
+      role="radio"
+      type="button"
+    >{text}</button>)}
+  </div>;
+}
+
+/** The latest finished run of this saved scenario, to try checks on. */
+function useLastRun(scenarioId?: string): string | undefined {
+  const [jobId, setJobId] = useState<string>();
+  useEffect(() => {
+    if (!scenarioId) return;
+    let cancelled = false;
+    fetch("/api/jobs?limit=50").then((response) => response.ok ? response.json() : []).then((jobs: { jobId: string; scenarioId?: string | null; status: string; filesAvailable?: boolean }[]) => {
+      if (!cancelled) setJobId(jobs.find((job) => job.scenarioId === scenarioId && job.status === "complete" && job.filesAvailable)?.jobId);
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [scenarioId]);
+  return jobId;
+}
+
+export function EvaluationsEditor({ scenario, onChange, scenarioId }: { scenario: ScenarioConfiguration; onChange: (scenario: ScenarioConfiguration) => void; scenarioId?: string }) {
+  const [adding, setAdding] = useState<"words" | "steps">();
+  const [editing, setEditing] = useState<number>();
   const checks = (scenario.checks ?? []) as ScenarioCheck[];
   const rulesOn = evaluationSetting(scenario, "declared_rules").enabled;
-
   const conflicts = useConflicts(scenario);
-
-  const startAdding = () => setEditing({ index: null, check: { name: "", kind: "allowed_values" } });
-  const saveCheck = (check: ScenarioCheck) => {
-    onChange(replaceCheck(scenario, editing?.index ?? null, check));
-    setEditing(undefined);
+  const lastRun = useLastRun(scenarioId);
+  const suggestions = suggestChecks(scenario);
+  const tryRun: TryRun | undefined = lastRun ? async (tried) => {
+    const response = await fetch(`/api/jobs/${encodeURIComponent(lastRun)}/try-checks`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ checks: tried }),
+    });
+    const body = await response.json().catch(() => undefined) as { checks?: { name: string; tested: number; failing: number; examples: string[] }[]; detail?: string } | undefined;
+    if (!response.ok) throw new Error(typeof body?.detail === "string" ? body.detail : `Could not try it (${response.status}).`);
+    return body?.checks ?? [];
+  } : undefined;
+  const save = (index: number | null) => (built: BuiltCheck, mustPass: boolean) => {
+    const base = index === null ? scenario : replaceCheck(scenario, index, null);
+    onChange(addCheck(base, built.check, built.meaning, mustPass || (index !== null && evaluationSetting(scenario, checkKey(checks[index].name)).mustPass)));
+    setAdding(undefined); setEditing(undefined);
   };
 
   return <div className="flex flex-col gap-4">
-    <Card>
-      <CardHeader>
-        <CardTitle>Built-in evaluations</CardTitle>
-        <CardDescription>Every run reports these and keeps its files. A failed evaluation that must pass marks the run Failed; any other failure marks it Needs review.</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <ul className="divide-y">
-          {builtInsFor(scenario).map((evaluation) => {
-            const setting = evaluationSetting(scenario, evaluation.key);
-            const scope = evaluationScope(scenario, evaluation.key);
-            return <li className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-start sm:justify-between sm:gap-6" key={evaluation.key}>
-              <div className={`min-w-0 ${setting.enabled ? "" : "opacity-60"}`}>
-                <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
-                  {evaluation.label}
-                  {evaluation.needsSample && <Badge variant="outline">Needs a reference sample</Badge>}
-                </p>
-                <p className="mt-0.5 text-xs text-muted-foreground">{evaluation.summary}</p>
-                {scope && <p className="mt-0.5 text-xs text-muted-foreground">{scope}</p>}
-                {evaluation.key === "statistical_similarity" && setting.enabled && (
-                  <label className="mt-2 flex items-center gap-2 text-xs">Passes at
-                    <Input aria-label="Statistical similarity pass score" className="w-20" max={99} min={50} onChange={(event) => {
-                      const percent = Number(event.target.value);
-                      if (Number.isFinite(percent) && percent >= 50 && percent <= 99) onChange(withEvaluation(scenario, evaluation.key, { threshold: percent / 100 }));
-                    }} type="number" value={Math.round(setting.threshold * 100)} />% similar
-                  </label>
-                )}
-              </div>
-              <div className="flex shrink-0 gap-4">
-                <Toggle checked={setting.enabled} label="On" onChange={(enabled) => onChange(withEvaluation(scenario, evaluation.key, { enabled }))} />
-                <Toggle checked={setting.enabled && setting.mustPass} disabled={!setting.enabled} label="Must pass" onChange={(mustPass) => onChange(withEvaluation(scenario, evaluation.key, { mustPass }))} />
-              </div>
-            </li>;
-          })}
-        </ul>
-      </CardContent>
-    </Card>
+    <div className="flex gap-3 rounded-xl bg-selected p-4 text-sm">
+      <div className="flex flex-col gap-1">
+        <p className="font-semibold">After each run, Syda tests the data</p>
+        <p><b>Report</b>: the result is shown and you keep the files. <b>Must pass</b>: if it fails, the run is marked Failed (the files are still kept). <b>Off</b>: not tested.</p>
+      </div>
+    </div>
 
     <Card>
       <CardHeader>
         <CardTitle>Your checks</CardTitle>
-        <CardDescription>Rules Syda checks against every generated row, under Declared rule checks.{rulesOn ? "" : " Declared rule checks is off, so these won't run."}</CardDescription>
+        <CardDescription>Rules this data must follow, in plain words.{rulesOn ? "" : " Your checks are switched off below, so these won't run."}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
-        <div className="flex flex-col gap-1 rounded-xl border p-3">
-          <Toggle checked={scenario.autoFix !== false} label="Auto-fix rows that break a check" onChange={(autoFix) => onChange({ ...scenario, autoFix })} />
-          <p className="text-xs text-muted-foreground">While generating, rows that break one of these checks are generated again (at most twice) with the problem explained to the model. Adds a little model cost; the report says how many rows were fixed.</p>
-        </div>
         {conflicts.length > 0 && (
           <div className="rounded-xl border border-warning/40 bg-warning/5 p-3 text-sm" role="status">
             <p className="font-medium text-warning">{conflicts.length === 1 ? "These checks can't all pass" : `${conflicts.length} conflicts: these checks can't all pass`}</p>
@@ -236,32 +131,98 @@ export function EvaluationsEditor({ scenario, onChange }: { scenario: ScenarioCo
             <p className="mt-1 text-xs text-muted-foreground">Change or delete one of them, or keep both if that's what you want to test.</p>
           </div>
         )}
-        {!checks.length && !editing && <p className="text-sm text-muted-foreground">No checks yet. Add one, or ask in the chat, e.g. “add a check that discharge date is after admission”.</p>}
-        <ul className="flex flex-col gap-2">
-          {checks.map((check, index) => editing?.index === index
-            ? <li key={`edit-${index}`}><CheckForm initial={editing.check} onCancel={() => setEditing(undefined)} onSave={saveCheck} others={checks.filter((_, other) => other !== index)} scenario={scenario} /></li>
-            : <li className="flex flex-col gap-2 rounded-xl border p-3 sm:flex-row sm:items-center sm:justify-between" key={`${check.name}-${index}`}>
-              <div className="min-w-0">
-                <p className="break-words text-sm">{checkMeaning(scenario, check)}</p>
-                <p className="mt-0.5 break-all text-xs text-muted-foreground">{CHECK_KINDS.find((item) => item.kind === (check.kind === "state_transition" ? "state_machine" : check.kind))?.label ?? check.kind} · {check.name}</p>
+
+        {adding ? <div className="flex flex-col gap-3 rounded-xl border p-3">
+          <div aria-label="How to add" className="grid grid-cols-2 gap-1 rounded-xl bg-muted p-1" role="tablist">
+            {(["words", "steps"] as const).map((mode) => <button aria-selected={adding === mode} className={`min-h-10 rounded-lg text-sm ${adding === mode ? "bg-background font-semibold" : "text-muted-foreground"}`} key={mode} onClick={() => setAdding(mode)} role="tab" type="button">
+              {mode === "words" ? "Describe in words" : "Step by step"}
+            </button>)}
+          </div>
+          {adding === "words"
+            ? <>
+              <InWords onAdd={save(null)} onAddReview={(review, mustPass) => { onChange(withEvaluation({ ...scenario, documentReviews: [...(scenario.documentReviews ?? []), review] }, checkKey(review.name), { mustPass })); setAdding(undefined); }} scenario={scenario} tryRun={tryRun} />
+              <Button className="w-fit" onClick={() => setAdding(undefined)} size="sm" type="button" variant="ghost">Close</Button>
+            </>
+            : <StepByStep onCancel={() => setAdding(undefined)} onSave={save(null)} others={checks} scenario={scenario} tryRun={tryRun} />}
+        </div> : <div className="flex flex-wrap gap-2">
+          <Button onClick={() => setAdding("words")} size="sm" type="button"><HugeiconsIcon data-icon="inline-start" icon={Add01Icon} strokeWidth={2} />Add a check</Button>
+          <Button onClick={() => setAdding("steps")} size="sm" type="button" variant="outline">Build it step by step</Button>
+        </div>}
+
+        {!adding && suggestions.length > 0 && <div className="flex flex-col gap-1.5">
+          <span className="text-xs text-muted-foreground">Ideas from your tables:</span>
+          <div className="flex flex-wrap gap-1.5">
+            {suggestions.map((suggestion) => <button className="min-h-9 rounded-full border border-dashed border-input px-3 py-1 text-left text-xs" key={suggestion.check.name} onClick={() => onChange(addCheck(scenario, suggestion.check, suggestion.meaning))} type="button">+ {suggestion.meaning}</button>)}
+          </div>
+        </div>}
+
+        {!checks.length && !adding && <p className="text-sm text-muted-foreground">No checks yet. Add one here, or ask in the chat, e.g. "add a check that discharge date is after admission".</p>}
+        <ul className="flex flex-col divide-y rounded-xl border">
+          {checks.map((check, index) => editing === index
+            ? <li className="p-3" key={`edit-${index}`}><StepByStep initial={check} onCancel={() => setEditing(undefined)} onSave={save(index)} others={checks.filter((_, other) => other !== index)} scenario={scenario} tryRun={tryRun} /></li>
+            : <li className="flex flex-col gap-2 p-3" key={`${check.name}-${index}`}>
+              <div className="flex items-start gap-2">
+                <span aria-hidden className="mt-0.5 text-success">✓</span>
+                <p className="min-w-0 flex-1 break-words text-sm">{checkMeaning(scenario, check)}</p>
+                <Badge variant={evaluationSetting(scenario, checkKey(check.name)).mustPass ? "default" : "outline"}>{evaluationSetting(scenario, checkKey(check.name)).mustPass ? "Must pass" : "Report"}</Badge>
               </div>
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 pl-6">
                 <Toggle checked={rulesOn && evaluationSetting(scenario, checkKey(check.name)).mustPass} disabled={!rulesOn} label="Must pass" onChange={(mustPass) => onChange(withEvaluation(scenario, checkKey(check.name), { mustPass }))} />
-                <Button aria-label={`Edit check ${check.name}`} onClick={() => setEditing({ index, check })} size="icon-sm" type="button" variant="ghost"><HugeiconsIcon icon={PencilEdit02Icon} strokeWidth={2} /></Button>
-                <Button aria-label={`Delete check ${check.name}`} onClick={() => { onChange(replaceCheck(scenario, index, null)); setEditing(undefined); }} size="icon-sm" type="button" variant="ghost"><HugeiconsIcon icon={Delete02Icon} strokeWidth={2} /></Button>
+                <Button aria-label={`Edit check ${check.name}`} onClick={() => setEditing(index)} size="sm" type="button" variant="ghost"><HugeiconsIcon data-icon="inline-start" icon={PencilEdit02Icon} strokeWidth={2} />Edit</Button>
+                <Button aria-label={`Delete check ${check.name}`} onClick={() => { onChange(replaceCheck(scenario, index, null)); setEditing(undefined); }} size="sm" type="button" variant="ghost"><HugeiconsIcon data-icon="inline-start" icon={Delete02Icon} strokeWidth={2} />Delete</Button>
+                <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">Show as formula</summary><code className="mt-1 block break-all font-mono">{describeCheck(check)}</code></details>
               </div>
             </li>)}
         </ul>
-        {editing?.index === null
-          ? <CheckForm initial={editing.check} onCancel={() => setEditing(undefined)} onSave={saveCheck} others={checks} scenario={scenario} />
-          : <Button className="w-fit" onClick={startAdding} size="sm" type="button" variant="outline"><HugeiconsIcon data-icon="inline-start" icon={Add01Icon} strokeWidth={2} />Add check</Button>}
         {!!scenario.rules.length && <p className="text-xs text-muted-foreground">
-          {scenario.rules.length} rule{scenario.rules.length === 1 ? "" : "s"} written in words (Rules tab) guide the AI but are not checked against rows. Add a check here to verify one.
+          {scenario.rules.length} rule{scenario.rules.length === 1 ? "" : "s"} written in words (Rules tab) guide the AI while generating but aren't tested. Add a check to test one.
         </p>}
-        <ChecksJson onChange={onChange} scenario={scenario} />
+        <div className="flex flex-col gap-1 rounded-xl border p-3">
+          <Toggle checked={scenario.autoFix !== false} label="Auto-fix rows that break a check" onChange={(autoFix) => onChange({ ...scenario, autoFix })} />
+          <p className="text-xs text-muted-foreground">While generating, rows that break one of your checks are generated again (at most twice) with the problem explained to the model. Adds a little model cost; the report says how many rows were fixed.</p>
+        </div>
       </CardContent>
     </Card>
     {hasDocuments(scenario) && <DocumentReviews onChange={onChange} scenario={scenario} />}
+
+    <Card>
+      <CardHeader>
+        <CardTitle>Built-in tests</CardTitle>
+        <CardDescription>Syda runs these on every dataset.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <ul className="divide-y">
+          {builtInsFor(scenario).map((evaluation) => {
+            const setting = evaluationSetting(scenario, evaluation.key);
+            const scope = evaluationScope(scenario, evaluation.key);
+            return <li className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0" key={evaluation.key}>
+              <div className={`min-w-0 ${setting.enabled ? "" : "opacity-60"}`}>
+                <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                  {evaluation.name}
+                  {evaluation.needsSample && <Badge variant="outline">Only with real data attached in chat</Badge>}
+                </p>
+                <p className="mt-0.5 text-xs text-muted-foreground">{scope ?? evaluation.summary}</p>
+                {evaluation.key === "statistical_similarity" && setting.enabled && (
+                  <label className="mt-2 flex items-center gap-2 text-xs">Passes at
+                    <Input aria-label="Statistical similarity pass score" className="w-20" max={99} min={50} onChange={(event) => {
+                      const percent = Number(event.target.value);
+                      if (Number.isFinite(percent) && percent >= 50 && percent <= 99) onChange(withEvaluation(scenario, evaluation.key, { threshold: percent / 100 }));
+                    }} type="number" value={Math.round(setting.threshold * 100)} />% similar
+                  </label>
+                )}
+              </div>
+              <ModeSwitch evaluationKey={evaluation.key} label={evaluation.name} onChange={onChange} scenario={scenario} />
+            </li>;
+          })}
+        </ul>
+      </CardContent>
+    </Card>
+
+    <details className="rounded-xl border p-3 text-sm">
+      <summary className="cursor-pointer font-medium">Advanced: all checks as code</summary>
+      <p className="mt-2 text-xs text-muted-foreground">For copying checks between scenarios or changing many at once.</p>
+      <ChecksJson onChange={onChange} scenario={scenario} />
+    </details>
   </div>;
 }
 

@@ -15,7 +15,7 @@ import { Button } from "~/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "~/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "~/components/ui/empty";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "~/components/ui/table";
-import { failedMustPass, withheldBy as filesWithheldBy } from "~/lib/evaluations";
+import { failedMustPass, mustPassLabel, withheldBy as filesWithheldBy } from "~/lib/evaluations";
 import type { JobStats } from "~/lib/studio-types";
 import { useTheme } from "~/lib/theme-provider";
 
@@ -108,7 +108,7 @@ export function EvaluationReport({ stats, jobId }: { stats?: JobStats; jobId?: s
                   {withheldBy.length
                     ? `Files withheld: ${withheldBy.map((metric) => metric.label).join(", ")} must pass`
                     : mustPassFailed.length
-                      ? `Failed: ${mustPassFailed.map((metric) => metric.label).join(", ")} must pass`
+                      ? `Failed: ${mustPassFailed.map(mustPassLabel).join(", ")} must pass`
                       : `${failed.length} evaluation${failed.length === 1 ? "" : "s"} failed. The files were kept`}
                 </h3>
                 <p className="mt-1 text-sm text-muted-foreground">

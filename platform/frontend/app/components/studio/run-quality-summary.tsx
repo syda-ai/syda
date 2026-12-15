@@ -2,7 +2,7 @@ import { AlertCircleIcon, CheckmarkCircle02Icon } from "@hugeicons/core-free-ico
 import { HugeiconsIcon } from "@hugeicons/react";
 
 import { StatusBadge } from "~/components/studio/status";
-import { failedMustPass, withheldBy as filesWithheldBy } from "~/lib/evaluations";
+import { failedMustPass, mustPassLabel, withheldBy as filesWithheldBy } from "~/lib/evaluations";
 import type { JobStats, ScenarioConfiguration } from "~/lib/studio-types";
 
 type RunQualitySummaryProps = {
@@ -76,7 +76,7 @@ export function RunQualitySummary({
           {withheldBy.length
             ? `Files withheld: ${withheldBy.map((metric) => metric.label).join(", ")} must pass. `
             : mustPassFailed.length
-              ? `Failed: ${mustPassFailed.map((metric) => metric.label).join(", ")} must pass. Files kept; review them before use. `
+              ? `Failed: ${mustPassFailed.map(mustPassLabel).join(", ")} must pass. Files kept; review them before use. `
               : "Needs review, files kept: "}
         </span>
         {failures.map((metric) => `${metric.label} (${metric.value})`).join(" · ")}

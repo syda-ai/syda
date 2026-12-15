@@ -338,3 +338,164 @@ export async function retestRun(
   }
   return await response.json() as GenerationJob;
 }
+
+/** A failed must-pass metric in words; for checks, the checks' names. */
+export function mustPassLabel(metric: { key: string; label: string; detail?: string }): string {
+  const marker = " Must pass and failed: ";
+  if ((metric.key === "declared_rules" || metric.key === "document_review") && metric.detail?.includes(marker)) {
+    return `check ${metric.detail.split(marker)[1].replace(/\.$/, "")}`;
+  }
+  return metric.label;
+}
+
+// --- Building checks from plain choices: conditions, ranges, status changes, suggestions ---
+
+export type Operator = "is" | "is_not" | "over" | "under" | "at_least" | "at_most" | "empty" | "filled";
+
+export const OPERATORS: { value: Operator; label: string; needsValue: boolean }[] = [
+  { value: "is", label: "is", needsValue: true },
+  { value: "is_not", label: "is not", needsValue: true },
+  { value: "over", label: "is over", needsValue: true },
+  { value: "under", label: "is under", needsValue: true },
+  { value: "at_least", label: "is at least", needsValue: true },
+  { value: "at_most", label: "is at most", needsValue: true },
+  { value: "empty", label: "is empty", needsValue: false },
+  { value: "filled", label: "is filled in", needsValue: false },
+];
+
+export interface Condition { column: string; operator: Operator; value: string }
+
+const isNumber = (text: string) => /^-?\d+(\.\d+)?$/.test(text.trim());
+const literal = (text: string) => {
+  const value = text.trim();
+  if (isNumber(value)) return value;
+  if (/^(true|false)$/i.test(value)) return value.toLowerCase() === "true" ? "True" : "False";
+  return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+};
+
+/** One condition as an expression the engine evaluates, e.g. status == 'paid'. */
+export function conditionExpression({ column, operator, value }: Condition): string {
+  switch (operator) {
+    case "is": return `${column} == ${literal(value)}`;
+    case "is_not": return `${column} != ${literal(value)}`;
+    case "over": return `${column} > ${literal(value)}`;
+    case "under": return `${column} < ${literal(value)}`;
+    case "at_least": return `${column} >= ${literal(value)}`;
+    case "at_most": return `${column} <= ${literal(value)}`;
+    case "empty": return `${column} is None`;
+    case "filled": return `${column} is not None`;
+  }
+}
+
+export function conditionWords({ column, operator, value }: Condition): string {
+  const words = OPERATORS.find((item) => item.value === operator)?.label ?? operator;
+  return `${column.replaceAll("_", " ")} ${words}${OPERATORS.find((item) => item.value === operator)?.needsValue ? ` ${value.trim()}` : ""}`;
+}
+
+/** Conditions joined with and / or. */
+export function conditionsExpression(conditions: Condition[], join: "and" | "or" = "and"): string {
+  const parts = conditions.filter((item) => item.column).map(conditionExpression);
+  return parts.length > 1 ? parts.map((part) => `(${part})`).join(` ${join} `) : parts[0] ?? "";
+}
+
+/** "A number stays in a range" as a check on one table. */
+export function rangeCheck(table: string, column: string, min: string, max: string, others: ScenarioCheck[]): ScenarioCheck {
+  const parts = [min.trim() && `${column} >= ${min.trim()}`, max.trim() && `${column} <= ${max.trim()}`].filter(Boolean);
+  const check: ScenarioCheck = { name: "", kind: "custom_rule", table, expression: parts.join(" and ") };
+  return { ...check, name: suggestCheckName({ ...check, expression: `${column} range` }, others) };
+}
+
+export function rangeWords(table: string, column: string, min: string, max: string): string {
+  const name = `${table} ${column.replaceAll("_", " ")}`;
+  if (min.trim() && max.trim()) return `${name} is between ${min.trim()} and ${max.trim()}`;
+  return min.trim() ? `${name} is at least ${min.trim()}` : `${name} is at most ${max.trim()}`;
+}
+
+/** Status changes as rows: [["submitted", "approved"], ...] -> {submitted: ["approved"]}. */
+export function transitionsFromRows(rows: [string, string][]): Record<string, string[]> {
+  const transitions: Record<string, string[]> = {};
+  for (const [from, to] of rows) {
+    const start = from.trim();
+    if (!start) continue;
+    transitions[start] = transitions[start] ?? [];
+    if (to.trim() && !transitions[start].includes(to.trim())) transitions[start].push(to.trim());
+  }
+  return transitions;
+}
+
+export function rowsFromTransitions(transitions?: Record<string, string[]> | null): [string, string][] {
+  const rows = Object.entries(transitions ?? {}).flatMap(([from, to]) => to.length ? to.map((next) => [from, next] as [string, string]) : [[from, ""] as [string, string]]);
+  return rows.length ? rows : [["", ""]];
+}
+
+type Field = string | { type?: string; constraints?: { enum?: unknown[] }; enum?: unknown[] };
+const fieldType = (field: Field) => typeof field === "string" ? field : field?.type ?? "";
+const fieldEnum = (field: Field) => typeof field === "string" ? undefined : (field?.enum ?? field?.constraints?.enum);
+
+export function columnsOf(scenario: ScenarioConfiguration, table: string, types?: string[]): string[] {
+  const schema = (scenario.schemas ?? {})[table] ?? {};
+  return Object.entries(schema)
+    .filter(([name, field]) => !name.startsWith("__") && (!types || types.includes(fieldType(field as Field))))
+    .map(([name]) => name);
+}
+
+/** Values a column is known to take: its allowed values and the values paths set. */
+export function knownValues(scenario: ScenarioConfiguration, table: string, column: string): string[] {
+  const field = ((scenario.schemas ?? {})[table] ?? {})[column] as Field | undefined;
+  const values = new Set((field ? fieldEnum(field) ?? [] : []).map(String));
+  for (const path of scenario.paths ?? []) {
+    const value = (path.overrides as Record<string, Record<string, unknown>> | undefined)?.[table]?.[column];
+    if (value !== undefined && value !== null) values.add(String(value));
+  }
+  return [...values];
+}
+
+const PAIRS: [RegExp, RegExp][] = [
+  [/start/, /end/], [/from/, /to$/], [/admi(t|ssion)/, /discharge/], [/created/, /updated/],
+  [/issue/, /due/], [/order/, /ship/], [/ship/, /deliver/], [/submit/, /(decision|approv|review)/], [/birth|dob/, /death/],
+];
+
+export interface Suggestion { check: ScenarioCheck; meaning: string }
+
+/** A few checks the scenario's own tables suggest, without any AI. */
+export function suggestChecks(scenario: ScenarioConfiguration, limit = 3): Suggestion[] {
+  const checks = (scenario.checks ?? []) as ScenarioCheck[];
+  const taken = new Set(checks.map((check) => JSON.stringify([check.kind, check.table, check.field, check.before, check.after])));
+  const suggestions: Suggestion[] = [];
+  const add = (check: ScenarioCheck, meaning: string) => {
+    const key = JSON.stringify([check.kind, check.table, check.field, check.before, check.after]);
+    if (taken.has(key)) return;
+    taken.add(key);
+    suggestions.push({ check: { ...check, name: suggestCheckName(check, [...checks, ...suggestions.map((item) => item.check)]) }, meaning });
+  };
+  for (const table of Object.keys(scenario.schemas ?? {})) {
+    if ((scenario.schemas?.[table] as Record<string, unknown>)?.__template__) continue;
+    const dates = columnsOf(scenario, table, ["date", "datetime"]);
+    for (const [first, second] of PAIRS) {
+      const before = dates.find((column) => first.test(column));
+      const after = dates.find((column) => second.test(column) && column !== before);
+      if (before && after) add({ name: "", kind: "temporal_order", before: `${table}.${before}`, after: `${table}.${after}` },
+        `${table} ${before.replaceAll("_", " ")} comes before ${after.replaceAll("_", " ")}`);
+    }
+    for (const column of columnsOf(scenario, table)) {
+      const values = knownValues(scenario, table, column);
+      const hasCheck = checks.some((check) => check.kind === "allowed_values" && check.table === table && check.field === column);
+      if (values.length >= 2 && values.length <= 8 && !hasCheck) {
+        add({ name: "", kind: "allowed_values", table, field: column, values },
+          `${table} ${column.replaceAll("_", " ")} is ${values.slice(0, -1).join(", ")} or ${values.at(-1)}`);
+      }
+    }
+  }
+  return suggestions.slice(0, limit);
+}
+
+/** Add a check with its meaning in words and its must-pass choice. */
+export function addCheck(scenario: ScenarioConfiguration, check: ScenarioCheck, meaning: string, mustPass = false): ScenarioConfiguration {
+  const checks = [...((scenario.checks ?? []) as ScenarioCheck[])];
+  const index = checks.findIndex((item) => item.name === check.name);
+  if (index >= 0) checks[index] = check; else checks.push(check);
+  const setting = { ...(meaning.trim() && meaning.trim() !== describeCheck(check) ? { description: meaning.trim() } : {}), ...(mustPass ? { mustPass: true } : {}) };
+  const evaluations = { ...scenario.evaluations };
+  if (Object.keys(setting).length) evaluations[checkKey(check.name)] = setting; else delete evaluations[checkKey(check.name)];
+  return { ...scenario, checks: checks as ScenarioConfiguration["checks"], evaluations };
+}

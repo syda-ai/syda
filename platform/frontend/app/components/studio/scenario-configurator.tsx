@@ -86,9 +86,12 @@ export function ScenarioConfigurator({
   scenario,
   onChange,
   section = "all",
+  scenarioId,
 }: {
   scenario: ScenarioConfiguration;
   onChange: (scenario: ScenarioConfiguration) => void;
+  /** The saved scenario, so checks can be tried on its last run. */
+  scenarioId?: string;
   section?: "all" | "overview" | "schema" | "workflow" | "rules" | "evaluations" | "checks";
 }) {
   const [estimate, setEstimate] = useState<CostEstimate>();
@@ -280,7 +283,7 @@ export function ScenarioConfigurator({
         </CardContent>
       </Card>}
 
-      {(section === "all" || section === "evaluations") && <EvaluationsEditor onChange={onChange} scenario={scenario} />}
+      {(section === "all" || section === "evaluations") && <EvaluationsEditor onChange={onChange} scenario={scenario} scenarioId={scenarioId} />}
 
       {(section === "all" || section === "checks") && <div className="grid gap-4 lg:grid-cols-2">
         <Card>
