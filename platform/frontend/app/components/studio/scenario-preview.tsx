@@ -92,7 +92,8 @@ export function useScenarioPreview(scenario: ScenarioConfiguration | undefined, 
   const what = `${size.toLocaleString()} ${size === 1 ? noun.one : noun.many}`;
   const complete = job?.status === "complete";
   const failed = job && ["failed", "cancelled"].includes(job.status);
-  const result = job?.stats?.evaluationResult;
+  // Judge by failed tests, not evaluationResult: "partial" also covers tests that didn't apply.
+  const failedTests = (job?.stats?.evaluationMetrics ?? []).filter((metric) => metric.status === "fail");
 
   const dialog = <Dialog onOpenChange={setOpen} open={open}>
     <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-4xl">
@@ -103,7 +104,9 @@ export function useScenarioPreview(scenario: ScenarioConfiguration | undefined, 
       {error ? <StatusMessage tone="destructive">{error}</StatusMessage>
         : failed ? <StatusMessage tone="destructive">The preview didn't finish: {job.currentStage}</StatusMessage>
         : complete ? <div className="min-w-0 space-y-3">
-          {result && <p className="text-xs text-muted-foreground">{result === "pass" ? "All tests passed on this sample." : "Some tests need a look on this sample. Open it to see which."}</p>}
+          {job?.stats && <p className="text-xs text-muted-foreground">{failedTests.length
+            ? `Failed on this sample: ${failedTests.map((metric) => metric.label).join(", ")}. Open it to see why.`
+            : "No test failed on this sample."}</p>}
           <DataPreview compact complete jobId={jobId} showDownloads={false} />
         </div>
         : <div className="space-y-2" role="status">
