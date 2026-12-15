@@ -23,6 +23,8 @@ _ROW_COUNT_QUERIES = {
              "AND p.index_id IN (0, 1) WHERE t.schema_id = SCHEMA_ID() GROUP BY t.name",
     "oracle": "SELECT table_name, num_rows FROM user_tables",
 }
+# When the database keeps no estimate for a table, its rows are counted, stopping here.
+EXACT_COUNT_LIMIT = 100_000
 _COMPARISON = re.compile(r"^(\w+)\s*(>=|<=|>|<)\s*(-?\d+(?:\.\d+)?)$")
 _COMPARISON_REVERSED = re.compile(r"^(-?\d+(?:\.\d+)?)\s*(>=|<=|>|<)\s*(\w+)$")
 _BETWEEN = re.compile(r"^(\w+)\s+BETWEEN\s+(-?\d+(?:\.\d+)?)\s+AND\s+(-?\d+(?:\.\d+)?)$", re.IGNORECASE)
@@ -144,15 +146,17 @@ class DatabaseSchemaLoader:
         (comments become ``__description__`` and column ``description``).
 
         Args:
-            row_counts: Add ``__row_count__``, the database's own approximate row count, to each table.
-                No table is scanned; tables the database has no count for are left without one.
+            row_counts: Add ``__row_count__`` to each table: the database's own approximate row count,
+                or, for a table it keeps no estimate for (never analysed, or a database without
+                statistics such as SQLite), its rows counted up to ``EXACT_COUNT_LIMIT``. Only the
+                number of rows is read, never their values.
             example_values: Read the values of short-list text columns (at most 30 distinct values in
                 the first 10,000 rows, such as status or plan codes) and add them to the column's
                 description. This reads data. Columns that look personal (names, emails, addresses,
                 IDs, notes…) and key, unique or free-text columns are never read.
         """
         tables = self._resolve_tables(table_names)
-        counts = self._approximate_row_counts(tables) if row_counts else {}
+        counts = self._row_counts(tables) if row_counts else {}
         schemas = {}
         for table in tables:
             schema = self._build_table_schema(table)
@@ -162,6 +166,24 @@ class DatabaseSchemaLoader:
                 self._add_example_values(table, schema)
             schemas[table] = schema
         return schemas
+
+    def _row_counts(self, tables: List[str]) -> Dict[str, int]:
+        counts = self._approximate_row_counts(tables)
+        for table_name in tables:
+            if not counts.get(table_name):  # no estimate, or 0, which can also mean never analysed
+                exact = self._bounded_row_count(table_name)
+                if exact is not None:
+                    counts[table_name] = exact
+        return counts
+
+    def _bounded_row_count(self, table_name: str) -> Optional[int]:
+        from sqlalchemy import func, literal, select, table
+        limited = select(literal(1)).select_from(table(table_name)).limit(EXACT_COUNT_LIMIT).subquery()
+        try:
+            with self._engine.connect() as connection:
+                return int(connection.execute(select(func.count()).select_from(limited)).scalar() or 0)
+        except Exception:
+            return None
 
     def _approximate_row_counts(self, tables: List[str]) -> Dict[str, int]:
         query = _ROW_COUNT_QUERIES.get(self._engine.dialect.name)

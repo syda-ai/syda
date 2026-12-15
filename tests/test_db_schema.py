@@ -454,9 +454,20 @@ class TestRicherMetadata(unittest.TestCase):
         self.assertNotIn("Values", policy["status"].get("description", ""))  # already a fixed list
         self.assertNotIn("description", schemas["note_log"]["body"])  # 40 distinct values: not a short list
 
-    def test_row_counts_left_out_when_the_database_keeps_none(self):
-        schemas = self.loader.load_schemas(row_counts=True)
-        self.assertNotIn("__row_count__", schemas["policy"])  # SQLite keeps no approximate counts
+    def test_rows_are_counted_when_the_database_keeps_no_estimate(self):
+        schemas = self.loader.load_schemas(row_counts=True)  # SQLite keeps no approximate counts
+        self.assertEqual(schemas["policy"]["__row_count__"], 30)
+        self.assertEqual(schemas["note_log"]["__row_count__"], 40)
+
+    def test_counting_stops_at_the_limit(self):
+        from unittest import mock
+        with mock.patch("syda.db_schema_loader.EXACT_COUNT_LIMIT", 25):
+            schemas = self.loader.load_schemas(row_counts=True)
+        self.assertEqual(schemas["policy"]["__row_count__"], 25)
+        self.assertEqual(schemas["note_log"]["__row_count__"], 25)
+
+    def test_no_row_counts_unless_asked(self):
+        self.assertNotIn("__row_count__", self.loader.load_schemas()["policy"])
 
     def test_row_counts_from_database_statistics(self):
         from unittest import mock
@@ -464,7 +475,13 @@ class TestRicherMetadata(unittest.TestCase):
             schemas = self.loader.load_schemas(row_counts=True)
         self.assertEqual(schemas["policy"]["__row_count__"], 1200)
         self.assertEqual(list(schemas["policy"])[0], "__row_count__")
-        self.assertNotIn("__row_count__", schemas["note_log"])  # -1: never analysed
+        self.assertEqual(schemas["note_log"]["__row_count__"], 40)  # -1: never analysed, so counted
+
+    def test_an_estimate_of_zero_is_checked(self):
+        from unittest import mock
+        with mock.patch.dict("syda.db_schema_loader._ROW_COUNT_QUERIES", {"sqlite": "SELECT 'policy', 0"}):
+            schemas = self.loader.load_schemas(row_counts=True)
+        self.assertEqual(schemas["policy"]["__row_count__"], 30)  # older PostgreSQL reports 0 before ANALYZE
 
 
 class TestCheckRangeParsing(unittest.TestCase):
