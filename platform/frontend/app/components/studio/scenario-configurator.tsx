@@ -45,7 +45,7 @@ function RowRangeInputs({ step, value, onChange, per, follows }: { step: string;
   const fallback = follows ? `Left empty: one per ${rowNoun(follows)}.` : `Left empty: one per ${per}.`;
   return <div className="space-y-1">
     <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-      <span className="font-medium text-foreground">{tableWords(step)}:</span>
+      <span className="sr-only font-medium text-foreground sm:not-sr-only">{tableWords(step)}:</span>
       <Input aria-label={`${step}: fewest rows per ${per}`} className="w-16" inputMode="numeric" min={1} onChange={(event) => update(parse(event.target.value), value?.max ?? undefined)} type="number" value={value?.min ?? ""} />
       <span>to</span>
       <Input aria-label={`${step}: most rows per ${per}`} className="w-16" inputMode="numeric" min={1} onChange={(event) => update(value?.min, parse(event.target.value))} placeholder={value ? String(value.min) : undefined} type="number" value={value?.max ?? ""} />
@@ -318,7 +318,7 @@ export function ScenarioConfigurator({
             {inferredShare && <FieldDescription>No paths yet, so Syda sends {inferredShare}% of {noun.many} down the outcome that skips tables ({scenario.secondaryMetric.label || "the assistant's rate"}). Add paths to set the shares yourself.</FieldDescription>}
             {(scenario.paths?.length ?? 0) > 0 && <div className="mt-3"><ShareBar noun={noun.many} paths={scenario.paths ?? []} shares={shares} /></div>}
             <div className="mt-3 space-y-3">{(scenario.paths ?? []).map((path, index) => <div className="space-y-3 rounded-lg border p-3" key={index}>
-              <div className="flex items-center gap-2"><span aria-hidden className={`size-2.5 shrink-0 rounded-full ${SHARE_COLOURS[index % SHARE_COLOURS.length]}`} /><Input aria-label={`Path ${index + 1} name`} className="min-w-0 flex-1" onChange={(event) => updatePath(index, { name: event.target.value })} value={path.name} /><PathShareEditor alone={(scenario.paths?.length ?? 0) < 2} index={index} onChange={(share) => setShare(index, share)} value={shares[index]} /><Button aria-label={`Remove path ${path.name}`} onClick={() => onChange({ ...scenario, paths: (scenario.paths ?? []).filter((_, pathIndex) => pathIndex !== index) })} size="icon-sm" type="button" variant="ghost"><HugeiconsIcon icon={Delete02Icon} strokeWidth={2} /></Button></div>
+              <div className="flex flex-wrap items-center gap-2"><span aria-hidden className={`size-2.5 shrink-0 rounded-full ${SHARE_COLOURS[index % SHARE_COLOURS.length]}`} /><Input aria-label={`Path ${index + 1} name`} className="min-w-0 flex-1 basis-48" onChange={(event) => updatePath(index, { name: event.target.value })} value={path.name} /><PathShareEditor alone={(scenario.paths?.length ?? 0) < 2} index={index} onChange={(share) => setShare(index, share)} value={shares[index]} /><Button aria-label={`Remove path ${path.name}`} className="ml-auto" onClick={() => onChange({ ...scenario, paths: (scenario.paths ?? []).filter((_, pathIndex) => pathIndex !== index) })} size="icon-sm" type="button" variant="ghost"><HugeiconsIcon icon={Delete02Icon} strokeWidth={2} /></Button></div>
               <PathStepsEditor index={index} onChange={(steps) => updatePath(index, { steps })} value={path.steps} workflow={scenario.workflow} />
               <PathOverridesEditor onChange={(overrides) => updatePath(index, { overrides })} value={path.overrides} />
             </div>)}</div>

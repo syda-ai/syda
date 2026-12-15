@@ -57,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Studio: on narrow screens the dataset preview's table tabs were centred and the first tabs could not be scrolled to; they now start at the left.
+- Studio: on phones the scenario editor's Preview and Generate bar now sits flush with the bottom of the screen (rows no longer show underneath it), row ranges fit on one line, and long path names are no longer cut off by the share box.
 - **Older scenario cards in a chat no longer undo later changes** — when a reply changes a scenario, its earlier cards now say "Earlier version" and lose their Edit and Review buttons. Before, editing an earlier card saved its old values over the newer ones, and the newest card then showed the old values too.
 - **Rules written in SQL style no longer reject good data** — rule conditions such as `amount IS NOT NULL`, `null`, `AND`/`OR`, `<>` and a spaced `=` are read as their Python forms (outside quoted text), so a scenario the chat designed with `amount is not null` no longer fails every row. The chat agent is also told to write Python syntax.
 - **Unreadable rules are caught before a run** — `semantic_invariant` and `custom_rule` expressions are checked when a scenario is defined: syntax, allowed syntax and functions, and names that must be a field or table. Studio's **Validate configuration** and `POST /api/generate` report the problem instead of a paid run failing every row.

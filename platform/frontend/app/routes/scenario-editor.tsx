@@ -182,7 +182,7 @@ export default function ScenarioEditor() {
           </div>
         </>}
       </div>
-      {draft && <div className="sticky bottom-0 z-10 -mx-5 -mb-6 mt-6 flex gap-2 border-t bg-background/95 px-5 py-3 backdrop-blur sm:-mx-8 sm:px-8 xl:hidden">
+      {draft && <div className="sticky -bottom-6 z-10 -mx-5 -mb-6 mt-6 flex gap-2 border-t bg-background/95 px-5 py-3 backdrop-blur sm:-mx-8 sm:px-8 xl:hidden">
         <Button className="min-w-0 flex-1" disabled={generating} onClick={preview.start} variant="outline">{preview.running ? <Spinner data-icon="inline-start" /> : null}<span className="truncate">{preview.label}</span></Button>
         <Button className="min-w-0 flex-1" disabled={generating || saving} onClick={() => void generate()}>{generating ? <Spinner data-icon="inline-start" /> : null}<span className="truncate">{generating ? "Starting run…" : "Generate"}</span></Button>
       </div>}
