@@ -14,7 +14,7 @@ import {
   hasDocuments,
   checkKey,
   checkMeaning,
-  describeCheck,
+  checkFormula,
   evaluationMode,
   evaluationScope,
   evaluationSetting,
@@ -170,7 +170,7 @@ export function EvaluationsEditor({ scenario, onChange, scenarioId }: { scenario
                 <Toggle checked={rulesOn && evaluationSetting(scenario, checkKey(check.name)).mustPass} disabled={!rulesOn} label="Must pass" onChange={(mustPass) => onChange(withEvaluation(scenario, checkKey(check.name), { mustPass }))} />
                 <Button aria-label={`Edit check ${check.name}`} onClick={() => setEditing(index)} size="sm" type="button" variant="ghost"><HugeiconsIcon data-icon="inline-start" icon={PencilEdit02Icon} strokeWidth={2} />Edit</Button>
                 <Button aria-label={`Delete check ${check.name}`} onClick={() => { onChange(replaceCheck(scenario, index, null)); setEditing(undefined); }} size="sm" type="button" variant="ghost"><HugeiconsIcon data-icon="inline-start" icon={Delete02Icon} strokeWidth={2} />Delete</Button>
-                <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">Show as formula</summary><code className="mt-1 block break-all font-mono">{describeCheck(check)}</code></details>
+                <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">Show as formula</summary><code className="mt-1 block break-all font-mono">{checkFormula(check)}</code></details>
               </div>
             </li>)}
         </ul>

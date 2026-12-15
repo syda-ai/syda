@@ -1558,7 +1558,10 @@ class DraftedCheck(BaseModel):
 
     status: Literal["check", "document_review", "unclear"]
     meaning: str = Field(default="", description="The rule as one plain sentence, naming the tables and columns it tests.")
-    check: Optional[Dict[str, Any]] = Field(default=None, description="status=check: one ScenarioCheck object.")
+    check_json: Optional[str] = Field(
+        default=None,
+        description='status=check: the check as a JSON object, e.g. {"name": "born_before_enrollment", "kind": "temporal_order", "before": "Member.dob", "after": "Enrollment.coverage_start"}.',
+    )
     review_table: Optional[str] = Field(default=None, description="status=document_review: the document table to read.")
     suggestions: List[str] = Field(default_factory=list, description="status=unclear: two or three specific rules in plain words.")
 
@@ -1571,7 +1574,7 @@ Use only tables and columns that exist.
 Checks: """ + SYSTEM_PROMPT.split("10. checks:", 1)[1].split("Response formatting", 1)[0]
 
 
-async def draft_check(text: str, scenario: ScenarioConfiguration, provider_selection: dict[str, Any]) -> DraftedCheck:
+async def draft_check(text: str, scenario: ScenarioConfiguration, provider_selection: dict[str, Any]) -> dict[str, Any]:
     """One model call that turns a rule in words into a validated check (or document review, or suggestions)."""
     from pydantic_ai import ModelRetry
     from syda.llm import LLMClient
@@ -1582,15 +1585,19 @@ async def draft_check(text: str, scenario: ScenarioConfiguration, provider_selec
     schemas = scenario.schemas or {}
     documents = [name for name, schema in schemas.items() if isinstance(schema, dict) and schema.get("__template__")]
 
+    valid: dict[str, ScenarioCheck] = {}
+
     @cast(Any, agent).output_validator
     def validate(reply: DraftedCheck) -> DraftedCheck:
         if reply.status == "check":
+            if not reply.check_json:
+                raise ModelRetry("status=check needs check_json: the check as a JSON object with name, kind and the fields for that kind.")
             try:
-                check = ScenarioCheck.model_validate(reply.check or {})
+                check = ScenarioCheck.model_validate(json.loads(reply.check_json))
                 check.validate_references({table: validate_schema(schema) for table, schema in schemas.items()})
             except Exception as error:
                 raise ModelRetry(f"That check is not valid for this scenario: {error}. Fix it.") from None
-            reply.check = check.model_dump(exclude_none=True, exclude_defaults=True) | {"name": check.name, "kind": check.kind}
+            valid["check"] = check
         elif reply.status == "document_review" and reply.review_table not in documents:
             raise ModelRetry(f"review_table must be one of the document tables: {', '.join(documents) or 'none'}.")
         return reply
@@ -1604,4 +1611,7 @@ async def draft_check(text: str, scenario: ScenarioConfiguration, provider_selec
         f"Rule: {text}\n\nTables and columns: {json.dumps(tables)}\nDocument tables: {documents}\n"
         f"Existing check names (use a new one): {existing}"
     )
-    return result.output
+    output = result.output.model_dump(exclude={"check_json"})
+    checked = valid.get("check")
+    output["check"] = checked.model_dump(exclude_none=True, exclude_defaults=True) | {"name": checked.name, "kind": checked.kind} if checked else None
+    return output

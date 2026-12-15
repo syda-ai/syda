@@ -480,7 +480,8 @@ export function suggestChecks(scenario: ScenarioConfiguration, limit = 3): Sugge
     for (const column of columnsOf(scenario, table)) {
       const values = knownValues(scenario, table, column);
       const hasCheck = checks.some((check) => check.kind === "allowed_values" && check.table === table && check.field === column);
-      if (values.length >= 2 && values.length <= 8 && !hasCheck) {
+      const yesNo = values.every((value) => /^(true|false)$/i.test(value)) || ["boolean", "bool"].includes(fieldType(((scenario.schemas ?? {})[table] ?? {})[column] as Field));
+      if (values.length >= 2 && values.length <= 8 && !hasCheck && !yesNo) {
         add({ name: "", kind: "allowed_values", table, field: column, values },
           `${table} ${column.replaceAll("_", " ")} is ${values.slice(0, -1).join(", ")} or ${values.at(-1)}`);
       }
@@ -512,4 +513,18 @@ export function humanizeExpression(expression: string): string {
     .replace(/'([^']*)'|"([^"]*)"/g, (_, single, double) => single ?? double)
     .replace(/\b([a-z]+)_([a-z_]+)\b/g, (word) => word.replaceAll("_", " "))
     .replace(/\s+/g, " ").trim();
+}
+
+/** The check as the engine reads it, for "Show as formula". */
+export function checkFormula(check: ScenarioCheck): string {
+  switch (check.kind) {
+    case "allowed_values": return `${check.table}.${check.field} in [${(check.values ?? []).map((value) => JSON.stringify(value)).join(", ")}]`;
+    case "temporal_order": return (check.chain?.length ? check.chain : [check.before, check.after]).join(check.strict ? " < " : " <= ");
+    case "absence_by_value": return `if ${check.source} == ${JSON.stringify(check.value)}: no rows in ${check.absent_table}`;
+    case "state_machine": case "state_transition":
+      return `${check.table}.${check.field}: ${Object.entries(check.transitions ?? {}).map(([from, to]) => `${from} -> ${to.join(" | ") || "(final)"}`).join("; ")}`;
+    case "semantic_invariant": return check.condition && check.assertion ? `${check.table}: if ${check.condition}: ${check.assertion}` : `${check.table}: ${check.expression}`;
+    case "custom_rule": return `${check.table}: ${check.expression}`;
+    default: return JSON.stringify(check);
+  }
 }

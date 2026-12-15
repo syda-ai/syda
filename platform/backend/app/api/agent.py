@@ -416,4 +416,4 @@ async def draft_check_from_words(
             status_code=502,
             detail="The AI model couldn't turn that into a check. Try rewording it, or build it step by step.",
         ) from None
-    return drafted.model_dump()
+    return drafted

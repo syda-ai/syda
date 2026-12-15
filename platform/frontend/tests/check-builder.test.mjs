@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  addCheck, conditionExpression, conditionsExpression, conditionWords, knownValues, rangeCheck, rangeWords,
+  addCheck, checkFormula, conditionExpression, conditionsExpression, conditionWords, knownValues, rangeCheck, rangeWords,
   rowsFromTransitions, suggestChecks, transitionsFromRows,
 } from "../app/lib/evaluations.ts";
 
@@ -56,4 +56,12 @@ test("adding keeps the meaning and must pass, and replaces a check with the same
   next = addCheck(next, { ...check, expression: "age >= 21" }, "", false);
   assert.equal(next.checks.length, 1);
   assert.equal(next.evaluations["check:adult"], undefined);
+});
+
+test("yes/no columns aren't suggested, and formulas show what the engine reads", () => {
+  const withFlag = scenario({ schemas: { Claim: { claim_id: "integer", covered: "boolean" } },
+    paths: [{ name: "a", steps: ["Claim"], weight: 1, overrides: { Claim: { covered: true } } }, { name: "b", steps: ["Claim"], weight: 1, overrides: { Claim: { covered: false } } }] });
+  assert.deepEqual(suggestChecks(withFlag), []);
+  assert.equal(checkFormula({ name: "s", kind: "allowed_values", table: "Claim", field: "status", values: ["a", "b"] }), 'Claim.status in ["a", "b"]');
+  assert.equal(checkFormula({ name: "d", kind: "temporal_order", before: "A.x", after: "B.y" }), "A.x <= B.y");
 });

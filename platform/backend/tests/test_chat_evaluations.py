@@ -1,6 +1,7 @@
 """The chat agent adds, changes and removes a scenario's evaluations; the chat shows what changed and can undo it."""
 
 import asyncio
+import json
 
 import pytest
 from fastapi import HTTPException
@@ -249,16 +250,16 @@ def test_a_rule_in_words_becomes_a_validated_check(monkeypatch):
     from app.agents.scenario_agent import draft_check
 
     check = {"name": "paid_after_claim", "kind": "temporal_order", "before": "Claim.claim_date", "after": "Payment.payment_date"}
-    _fake_drafter(monkeypatch, {"status": "check", "meaning": "Payment comes after the claim", "check": check})
+    _fake_drafter(monkeypatch, {"status": "check", "meaning": "Payment comes after the claim", "check_json": json.dumps(check)})
     drafted = asyncio.run(draft_check("payments come after claims", ScenarioConfiguration.model_validate(DOMAIN_TEMPLATES[0]), PROVIDER))
-    assert drafted.status == "check" and drafted.meaning == "Payment comes after the claim"
-    assert drafted.check == {**check, "name": "paid_after_claim"}
+    assert drafted["status"] == "check" and drafted["meaning"] == "Payment comes after the claim"
+    assert drafted["check"] == check
 
 
 def test_a_check_on_a_missing_column_is_not_returned(monkeypatch):
     from app.agents.scenario_agent import draft_check
 
-    _fake_drafter(monkeypatch, {"status": "check", "meaning": "x", "check": {
-        "name": "shoe", "kind": "custom_rule", "table": "Claim", "expression": "shoe_size > 3"}})
+    _fake_drafter(monkeypatch, {"status": "check", "meaning": "x", "check_json": json.dumps({
+        "name": "shoe", "kind": "custom_rule", "table": "Claim", "expression": "shoe_size > 3"})})
     with pytest.raises(Exception):
         asyncio.run(draft_check("shoes", ScenarioConfiguration.model_validate(DOMAIN_TEMPLATES[0]), PROVIDER))
