@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  beforeMustPass, checkKey, checkMeaning, failedMustPass, hasDocuments, retestRun, scenarioTests, undoEvaluationChanges, withheldBy, checkProblem, describeCheck, evaluationScope, evaluationSetting,
+  beforeMustPass, checkKey, checkMeaning, failedMustPass, hasDocuments, humanizeExpression, retestRun, scenarioTests, undoEvaluationChanges, withheldBy, checkProblem, describeCheck, evaluationScope, evaluationSetting,
   formatTransitions, parseTransitions, replaceCheck, suggestCheckName, withEvaluation,
 } from "../app/lib/evaluations.ts";
 
@@ -38,7 +38,7 @@ test("checks read as sentences", () => {
   assert.equal(describeCheck({ name: "b", kind: "temporal_order", before: "Claim.submitted_on", after: "Payment.paid_on" }), "Claim.submitted_on comes before Payment.paid_on");
   assert.equal(describeCheck({ name: "c", kind: "absence_by_value", source: "Claim.status", value: "denied", absent_table: "Payment" }), "No Payment row when Claim.status is denied");
   assert.equal(describeCheck({ name: "d", kind: "state_machine", table: "Claim", field: "status", transitions: { submitted: ["paid", "denied"], paid: [] } }), "Claim.status changes only: submitted → paid or denied; paid → (final)");
-  assert.equal(describeCheck({ name: "e", kind: "semantic_invariant", table: "Payment", condition: "status == 'paid'", assertion: "amount > 0" }), "Payment: if status == 'paid' then amount > 0");
+  assert.equal(describeCheck({ name: "e", kind: "semantic_invariant", table: "Payment", condition: "status == 'paid'", assertion: "amount > 0" }), "In Payment, if status is paid, then amount is over 0");
 });
 
 test("a check needs its kind's fields and a unique name", () => {
@@ -67,8 +67,8 @@ test("renaming or deleting a check carries its must-pass setting", () => {
 
 test("suggested names are readable and unique", () => {
   const check = { name: "", kind: "custom_rule", table: "Claim", expression: "amount > 0" };
-  assert.equal(suggestCheckName(check, []), "claim_amount_0");
-  assert.equal(suggestCheckName(check, [{ name: "claim_amount_0" }]), "claim_amount_0_2");
+  assert.equal(suggestCheckName(check, []), "amount_is_over_0");
+  assert.equal(suggestCheckName(check, [{ name: "amount_is_over_0" }]), "amount_is_over_0_2");
   const long = { name: "", kind: "temporal_order", before: "Member.dob", after: "Enrollment.coverage_start" };
   assert.equal(suggestCheckName(long, []), "member_dob_comes_before_enrollment");
 });
@@ -154,4 +154,11 @@ test("rules the AI reads in documents show on the card and come back on undo", (
   assert.equal(tests.builtInCount, 8);
   const undone = undoEvaluationChanges(withDocs, { checks: [], evaluations: {}, documentReviews: [] });
   assert.deepEqual(undone.documentReviews, []);
+});
+
+test("if/then and formula checks read as words", () => {
+  assert.equal(humanizeExpression("status == 'accepted' and coverage_end is not None"), "status is accepted and coverage end is filled in");
+  assert.equal(describeCheck({ name: "a", kind: "semantic_invariant", table: "Claim", condition: "status == 'accepted'", assertion: "coverage_active == True" }),
+    "In Claim, if status is accepted, then coverage active is true");
+  assert.equal(describeCheck({ name: "b", kind: "custom_rule", table: "Plan", expression: "premium >= 50 and premium <= 2000" }), "In Plan, premium is at least 50 and premium is at most 2000");
 });

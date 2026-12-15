@@ -178,10 +178,10 @@ export function describeCheck(check: ScenarioCheck): string {
     }
     case "semantic_invariant":
       return check.condition && check.assertion
-        ? `${check.table}: if ${check.condition} then ${check.assertion}`
-        : `${check.table}: ${check.expression} always holds`;
+        ? `In ${check.table}, if ${humanizeExpression(check.condition)}, then ${humanizeExpression(check.assertion)}`
+        : `In ${check.table}, ${humanizeExpression(check.expression ?? "")}`;
     case "custom_rule":
-      return `${check.table}: ${check.expression}`;
+      return `In ${check.table}, ${humanizeExpression(check.expression ?? "")}`;
     default:
       return check.name;
   }
@@ -258,7 +258,7 @@ export function replaceCheck(
 
 /** A readable, unique snake_case name for a new check. */
 export function suggestCheckName(check: ScenarioCheck, others: ScenarioCheck[]): string {
-  const words = describeCheck(check).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+  const words = describeCheck(check).replace(/^In \w+, /, "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
   // Cut long names at a word, not mid-word.
   const base = (words.length <= 40 ? words : words.slice(0, 41).replace(/_[^_]*$/, "")) || "check";
   let name = base;
@@ -498,4 +498,18 @@ export function addCheck(scenario: ScenarioConfiguration, check: ScenarioCheck, 
   const evaluations = { ...scenario.evaluations };
   if (Object.keys(setting).length) evaluations[checkKey(check.name)] = setting; else delete evaluations[checkKey(check.name)];
   return { ...scenario, checks: checks as ScenarioConfiguration["checks"], evaluations };
+}
+
+/** A simple expression read aloud: "status == 'paid' and amount > 0" -> "status is paid and amount is over 0". */
+export function humanizeExpression(expression: string): string {
+  return expression
+    .replace(/\s+is\s+not\s+None\b/gi, " is filled in")
+    .replace(/\s+is\s+None\b/gi, " is empty")
+    .replace(/\s*==\s*True\b/g, " is true").replace(/\s*==\s*False\b/g, " is false")
+    .replace(/\s*!=\s*/g, " is not ").replace(/\s*==\s*/g, " is ")
+    .replace(/\s*>=\s*/g, " is at least ").replace(/\s*<=\s*/g, " is at most ")
+    .replace(/\s*>\s*/g, " is over ").replace(/\s*<\s*/g, " is under ")
+    .replace(/'([^']*)'|"([^"]*)"/g, (_, single, double) => single ?? double)
+    .replace(/\b([a-z]+)_([a-z_]+)\b/g, (word) => word.replaceAll("_", " "))
+    .replace(/\s+/g, " ").trim();
 }
