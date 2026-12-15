@@ -186,6 +186,10 @@ class GenerateRequest(BaseModel):
             "for statistical distribution evaluation."
         ),
     )
+    preview: bool = Field(
+        default=False,
+        description="Make a small sample (PREVIEW_INSTANCES) that stays out of the run history.",
+    )
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -289,6 +293,7 @@ class CostEstimate(BaseModel):
     estimated_output_tokens: int = Field(alias="estimatedOutputTokens")
     estimated_cost_usd: Optional[float] = Field(alias="estimatedCostUsd")
     note: str
+    table_row_counts: Dict[str, int] = Field(default_factory=dict, alias="tableRowCounts")
 
     model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
 

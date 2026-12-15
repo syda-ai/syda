@@ -34,6 +34,8 @@ class JobRecord(Base):
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     next_dispatch_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # A small sample made from the scenario editor; kept out of the run history and chats.
+    preview: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
 
     def to_dict(self):
         return {
@@ -45,6 +47,7 @@ class JobRecord(Base):
             "scenario": self.scenario,
             "stats": self.stats,
             "downloadUrl": self.download_url,
+            "preview": bool(self.preview),
             "createdAt": self.created_at.isoformat() if self.created_at else None,
             "updatedAt": self.updated_at.isoformat() if self.updated_at else None,
         }

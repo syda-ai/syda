@@ -4,6 +4,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router";
 import type { Route } from "./+types/scenario-editor";
 import { AppShell } from "~/components/studio/app-shell";
 import { ScenarioConfigurator } from "~/components/studio/scenario-configurator";
+import { RowsPerTable, useScenarioPreview } from "~/components/studio/scenario-preview";
 import { Alert, AlertDescription, AlertTitle } from "~/components/ui/alert";
 import { Button } from "~/components/ui/button";
 import { Card, CardContent } from "~/components/ui/card";
@@ -66,6 +67,8 @@ export default function ScenarioEditor() {
     }, 300);
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [draft]);
+
+  const preview = useScenarioPreview(draft, scenarioId);
 
   const updateDraft = (next: ScenarioConfiguration) => { setDraft(next); setDirty(true); setError(undefined); };
 
@@ -163,14 +166,27 @@ export default function ScenarioEditor() {
             </Tabs>
             <Card className="xl:sticky xl:top-0">
               <CardContent className="space-y-4">
-                <dl className="space-y-2 text-xs"><div className="flex justify-between gap-3"><dt className="text-muted-foreground first-letter:uppercase">{instanceNoun(draft).many}</dt><dd className="font-medium tabular-nums">{draft.recordCount.toLocaleString()}</dd></div><div className="flex justify-between gap-3"><dt className="text-muted-foreground">Tables</dt><dd className="font-medium tabular-nums">{Object.keys(draft.schemas ?? {}).length}</dd></div><div className="flex justify-between gap-3"><dt className="text-muted-foreground">Workflow steps</dt><dd className="font-medium tabular-nums">{draft.workflow.length}</dd></div><div className="flex justify-between gap-3"><dt className="text-muted-foreground">Estimated cost</dt><dd className="font-medium tabular-nums">{estimate?.estimatedCostUsd == null ? "Unavailable" : `$${estimate.estimatedCostUsd.toFixed(4)}`}</dd></div></dl>
+                <dl className="space-y-2 text-xs">
+                  <div className="flex justify-between gap-3"><dt className="text-muted-foreground first-letter:uppercase">{instanceNoun(draft).many}</dt><dd className="font-medium tabular-nums">{draft.recordCount.toLocaleString()}</dd></div>
+                  <div className="flex justify-between gap-3"><dt className="text-muted-foreground">Workflow steps</dt><dd className="font-medium tabular-nums">{draft.workflow.length}</dd></div>
+                  <div className="flex justify-between gap-3"><dt className="text-muted-foreground">Estimated cost</dt><dd className="font-medium tabular-nums">{estimate?.estimatedCostUsd == null ? "Unavailable" : `$${estimate.estimatedCostUsd.toFixed(4)}`}</dd></div>
+                </dl>
+                <RowsPerTable counts={estimate?.tableRowCounts} scenario={draft} />
                 {estimate?.note && <p className="text-xs text-muted-foreground">{estimate.note}</p>}
-                <Button className="w-full" disabled={generating || saving} onClick={() => void generate()}>{generating ? <Spinner data-icon="inline-start" /> : null}{generating ? "Starting run…" : "Generate dataset"}</Button>
+                <div className="hidden space-y-2 xl:block">
+                  <Button className="w-full" disabled={generating || saving} onClick={() => void generate()}>{generating ? <Spinner data-icon="inline-start" /> : null}{generating ? "Starting run…" : "Generate dataset"}</Button>
+                  <Button className="w-full" disabled={generating} onClick={preview.start} variant="outline">{preview.running ? <Spinner data-icon="inline-start" /> : null}{preview.label}</Button>
+                </div>
               </CardContent>
             </Card>
           </div>
         </>}
       </div>
+      {draft && <div className="sticky bottom-0 z-10 -mx-5 -mb-6 mt-6 flex gap-2 border-t bg-background/95 px-5 py-3 backdrop-blur sm:-mx-8 sm:px-8 xl:hidden">
+        <Button className="min-w-0 flex-1" disabled={generating} onClick={preview.start} variant="outline">{preview.running ? <Spinner data-icon="inline-start" /> : null}<span className="truncate">{preview.label}</span></Button>
+        <Button className="min-w-0 flex-1" disabled={generating || saving} onClick={() => void generate()}>{generating ? <Spinner data-icon="inline-start" /> : null}<span className="truncate">{generating ? "Starting run…" : "Generate"}</span></Button>
+      </div>}
+      {preview.dialog}
     </main>
   </AppShell>;
 }

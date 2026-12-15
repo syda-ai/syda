@@ -47,6 +47,8 @@ export interface CostEstimate {
   estimatedOutputTokens: number;
   estimatedCostUsd: number | null;
   note: string;
+  /** Rows each table will get, worked out from the plan without generating anything. */
+  tableRowCounts?: Record<string, number>;
 }
 
 export interface ViolationRecord {
@@ -90,6 +92,8 @@ export interface GenerationJob {
   stats?: JobStats;
   downloadUrl?: string | null;
   filesAvailable?: boolean;
+  /** A small sample made from the scenario editor; not listed in history. */
+  preview?: boolean;
   createdAt?: string | null;
   updatedAt?: string | null;
 }

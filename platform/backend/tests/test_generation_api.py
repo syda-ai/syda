@@ -732,7 +732,44 @@ def test_generation_estimate_discloses_offline_fallback(monkeypatch, tmp_path):
             "estimatedOutputTokens": 0,
             "estimatedCostUsd": 0.0,
             "note": "Local generation selected; no model API calls are estimated.",
+            "tableRowCounts": {"Parent": 11, "Child": 11},
         }
+
+
+def test_estimate_counts_rows_per_table_by_path(monkeypatch, tmp_path):
+    paths = [
+        {"name": "complete", "steps": ["Parent", "Child"], "weight": 0.75, "overrides": {}},
+        {"name": "failure", "steps": ["Parent"], "weight": 0.25, "overrides": {}},
+    ]
+    with _client(monkeypatch, tmp_path) as client:
+        response = client.post("/api/estimate", json={"scenario": _scenario(record_count=8, paths=paths)})
+        assert response.status_code == 200
+        assert response.json()["tableRowCounts"] == {"Parent": 8, "Child": 6}
+
+
+def test_preview_run_makes_a_few_instances_and_stays_out_of_history(monkeypatch, tmp_path):
+    with _client(monkeypatch, tmp_path) as client:
+        full = client.post("/api/generate", json={"scenario": _scenario()}).json()["jobId"]
+        created = client.post("/api/generate", json={"scenario": _scenario(record_count=500), "preview": True})
+        assert created.status_code == 200
+        preview_id = created.json()["jobId"]
+
+        job = client.get(f"/api/jobs/{preview_id}").json()
+        assert job["preview"] is True
+        assert job["scenario"]["recordCount"] == 5
+        assert job["status"] == "complete"
+        assert job["stats"]["tableRowCounts"] == {"Parent": 5, "Child": 5}
+        assert client.get(f"/api/preview/{preview_id}").status_code == 200
+
+        history = [item["jobId"] for item in client.get("/api/jobs").json()]
+        assert history == [full]
+
+
+def test_preview_keeps_a_smaller_scenario_size(monkeypatch, tmp_path):
+    with _client(monkeypatch, tmp_path) as client:
+        created = client.post("/api/generate", json={"scenario": _scenario(record_count=2), "preview": True})
+        job = client.get(f"/api/jobs/{created.json()['jobId']}").json()
+        assert job["scenario"]["recordCount"] == 2
 
 
 def test_validation_distinguishes_executable_checks_from_text_guidance(monkeypatch, tmp_path):

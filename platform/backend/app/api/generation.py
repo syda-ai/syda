@@ -51,6 +51,8 @@ from ..models.scenario import (
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Generation"])
+# Instances in a preview run from the scenario editor.
+PREVIEW_INSTANCES = 5
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -66,6 +68,11 @@ async def start_generation(
     persists the initial job, and dispatches generation.
     """
     job_id = str(uuid.uuid4())
+    if req.preview:
+        # Same scenario, just a few instances, so the user can look at real rows before the full run.
+        req = req.model_copy(update={"scenario": req.scenario.model_copy(
+            update={"record_count": min(PREVIEW_INSTANCES, req.scenario.record_count)}
+        )})
     if req.scenario_id and not db.query(ScenarioRecord).filter(ScenarioRecord.id == req.scenario_id, ScenarioRecord.user_id == user.id).first():
         raise HTTPException(status_code=404, detail="Scenario not found")
 
@@ -94,13 +101,14 @@ async def start_generation(
             scenario=req.scenario.model_dump(by_alias=True),
             scenario_id=req.scenario_id,
             provider_snapshot=snapshot,
+            preview=req.preview,
         )
         with admission_lock:
             admit_job(db, user)
             # Extensions may refuse the run (for example a custom usage rule) by raising.
             extensions.emit("job.before_create", db=db, user=user, scenario=req.scenario, total_rows=total_rows)
             db.add(new_job)
-            if req.scenario_id:
+            if req.scenario_id and not req.preview:
                 _show_run_in_linked_chats(db, user, req, job_id)
             db.commit()
     except SQLAlchemyError as error:
@@ -180,6 +188,7 @@ async def estimate_generation(req: GenerateRequest, db: Session = Depends(get_db
             estimatedOutputTokens=0,
             estimatedCostUsd=0.0,
             note="Local generation selected; no model API calls are estimated.",
+            tableRowCounts=summary.table_row_counts,
         )
     provider, model = selection["name"], selection["model"]
 
@@ -197,6 +206,7 @@ async def estimate_generation(req: GenerateRequest, db: Session = Depends(get_db
         estimatedOutputTokens=estimated_output_tokens,
         estimatedCostUsd=cost if cost > 0 else None,
         note="Estimate only; actual usage depends on model output and retries.",
+        tableRowCounts=summary.table_row_counts,
     )
 
 
@@ -222,7 +232,7 @@ async def get_job_status(job_id: str, db: Session = Depends(get_db), user: User 
 @router.get("/jobs")
 async def list_jobs(db: Session = Depends(get_db), user: User = Depends(require_authenticated), limit: int = 50):
     """Return the persisted history of synthetic generation jobs."""
-    jobs = db.query(JobRecord).filter(JobRecord.user_id == user.id).order_by(JobRecord.created_at.desc()).limit(limit).all()
+    jobs = db.query(JobRecord).filter(JobRecord.user_id == user.id, JobRecord.preview.is_(False)).order_by(JobRecord.created_at.desc()).limit(limit).all()
     chats = _chats_by_job(db, user)
     return [{**_job_payload(job), "chat": chats.get(job.id)} for job in jobs]
 
