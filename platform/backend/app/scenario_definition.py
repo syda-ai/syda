@@ -1,10 +1,10 @@
 """Shared translation and validation of platform scenario drafts."""
 
 import re
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from pydantic import ValidationError
-from syda.scenarios import ScenarioDefinition, ScenarioPath, ScenarioStep
+from syda.scenarios import ScenarioCatalog, ScenarioDefinition, ScenarioPath, ScenarioStep
 from syda.scenarios._utils import _foreign_keys
 
 from .document_templates import ancestry, field_type, primary_key, schema_fields, template_problems
@@ -105,12 +105,13 @@ def scenario_definition(
             if source not in schemas or spec.get("key") not in schemas[source]:
                 raise ValueError(f"Document table '{table}' lists rows from '{source}', which isn't a table with that link.")
     schemas = engine_schemas(schemas, document_links(schemas))
-    ordered_tables = [table for table in scenario.workflow if table in schemas]
-    ordered_tables.extend(table for table in schemas if table not in ordered_tables)
+    shared = shared_table_order(scenario.shared_tables, schemas)
+    ordered_tables = [table for table in scenario.workflow if table in schemas and table not in shared]
+    ordered_tables.extend(table for table in schemas if table not in ordered_tables and table not in shared)
 
-    unknown = sorted(set(scenario.rows_per_instance) - set(ordered_tables))
+    unknown = sorted(set(scenario.rows_per_instance) - set(ordered_tables) - set(shared))
     for path in scenario.paths:
-        unknown = sorted(set(unknown) | (set(path.rows_per_instance) - set(ordered_tables)))
+        unknown = sorted(set(unknown) | (set(path.rows_per_instance) - set(ordered_tables) - set(shared)))
     if unknown:
         raise ValueError(f"Rows per step are set for steps that aren't tables: {', '.join(unknown)}.")
     # A table repeats when any path can give an instance more than one row of it.
@@ -118,7 +119,7 @@ def scenario_definition(
         table
         for path in scenario.paths
         for table, row_range in path.rows_per_instance.items()
-        if max(row_range.min, row_range.max or 0) > 1
+        if table not in shared and max(row_range.min, row_range.max or 0) > 1
     }
     repeating: set[str] = set()
 
@@ -186,17 +187,41 @@ def scenario_definition(
         paths=[
             ScenarioPath(
                 name=path.name,
-                steps=path.steps,
+                # A table made shared after the path was written isn't a step any more.
+                steps=[step for step in path.steps if step not in shared],
                 weight=path.weight,
-                overrides=path.overrides,
+                overrides={step: values for step, values in path.overrides.items() if step not in shared},
                 recordsPerInstance={
                     table: {"min": row_range.min, "max": row_range.max}
                     for table, row_range in path.rows_per_instance.items()
+                    if table not in shared
                 },
             )
             for path in scenario.paths
         ],
+        catalogs=[ScenarioCatalog(table=table, rows=scenario.shared_tables[table]) for table in shared],
     )
+
+
+def shared_table_order(shared_tables: Dict[str, int], schemas: Dict[str, Any]) -> List[str]:
+    """Shared tables in the order they can be made: a table after the shared tables it links to."""
+    unknown = sorted(table for table in shared_tables if table not in schemas)
+    if unknown:
+        raise ValueError(f"Shared table '{unknown[0]}' isn't in the schemas.")
+    remaining = list(shared_tables)
+    ordered: List[str] = []
+    while remaining:
+        ready = [
+            table for table in remaining
+            if all(parent in ordered or parent not in shared_tables for parent, _ in _foreign_keys(schemas[table]).values())
+        ]
+        if not ready:
+            # A loop between shared tables; keep the given order and let validation name it.
+            ordered.extend(remaining)
+            break
+        ordered.extend(ready)
+        remaining = [table for table in remaining if table not in ready]
+    return ordered
 
 
 def scenario_validation_message(error: Exception) -> str:

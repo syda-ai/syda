@@ -23,7 +23,7 @@ export function RowsPerTable({ scenario, counts }: { scenario: ScenarioConfigura
     <h3 className="text-xs font-medium">You'll get</h3>
     <dl className="space-y-1 text-xs">
       {tables.map((table) => <div className="flex justify-between gap-3" key={table}>
-        <dt className="min-w-0 truncate text-muted-foreground" title={table}>{table}</dt>
+        <dt className="min-w-0 truncate text-muted-foreground" title={table}>{table}{scenario.sharedTables && table in scenario.sharedTables && <span className="ml-1 text-[11px]">(shared)</span>}</dt>
         <dd className="font-medium tabular-nums">{counts[table].toLocaleString()} rows</dd>
       </div>)}
     </dl>

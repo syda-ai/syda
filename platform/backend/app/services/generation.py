@@ -568,17 +568,20 @@ def _evaluation_metrics(
     checked_rules = len(executable_checks)
     plan_summary = ScenarioEngine.summarize(definition, scenario.record_count)
     planned_counts = plan_summary.path_counts
+    # Shared tables (catalogs) belong to no instance or path; coverage is about the workflow tables.
+    catalogs = set(definition.catalog_tables())
+    workflow_dfs = {table: frame for table, frame in dfs.items() if table not in catalogs}
     path_coverage: list[PathCoverage] = []
     tracked = all(
         frame.empty or {definition.instance_id_field, definition.path_field}.issubset(frame.columns)
-        for frame in dfs.values()
+        for frame in workflow_dfs.values()
     )
     if tracked:
         for path in definition.resolved_paths():
             expected = planned_counts[path.name]
             path_rows = {
                 table: frame.loc[frame[definition.path_field] == path.name]
-                for table, frame in dfs.items()
+                for table, frame in workflow_dfs.items()
                 if not frame.empty
             }
             instance_ids = set().union(*(
@@ -609,12 +612,12 @@ def _evaluation_metrics(
             ))
         unexpected_paths = set().union(*(
             set(frame[definition.path_field].dropna().astype(str))
-            for frame in dfs.values() if not frame.empty
+            for frame in workflow_dfs.values() if not frame.empty
         )) - set(planned_counts)
         for name in sorted(unexpected_paths):
             actual = len(set().union(*(
                 set(frame.loc[frame[definition.path_field] == name, definition.instance_id_field].dropna().astype(str))
-                for frame in dfs.values() if not frame.empty
+                for frame in workflow_dfs.values() if not frame.empty
             )))
             path_coverage.append(PathCoverage(
                 path=name, expectedInstances=0, actualInstances=actual,

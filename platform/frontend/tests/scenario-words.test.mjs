@@ -51,3 +51,42 @@ test("overrides read as short phrases", () => {
   assert.deepEqual(overrideWords({ Claim: { status: "denied", paid_amount: 0 } }), ["claim status is denied", "claim paid amount is 0"]);
   assert.deepEqual(overrideWords({}), []);
 });
+
+import { canBeShared, followedTables as follows2, makePerInstance, makeShared, pickedBy } from "../app/lib/scenario-words.ts";
+
+const store = {
+  workflow: ["customers", "products", "order_items"],
+  schemas: {
+    customers: { id: "integer" },
+    products: { id: "integer", name: "text" },
+    order_items: { id: "integer", customer_id: "foreign_key", product_id: "foreign_key", __foreign_keys__: { customer_id: "customers.id", product_id: "products.id" } },
+  },
+  rowsPerInstance: { products: { min: 1, max: 3 }, order_items: { min: 2, max: 4 } },
+  paths: [{ name: "all", steps: ["customers", "products", "order_items"], weight: 1, overrides: { products: { name: "x" } }, rowsPerInstance: { products: { min: 2 } } }],
+};
+
+test("a step that links only to shared tables can become shared; the first step and linked steps can't", () => {
+  assert.equal(canBeShared(store, "products"), true);
+  assert.equal(canBeShared(store, "customers"), false);
+  assert.equal(canBeShared(store, "order_items"), false);
+  assert.deepEqual(pickedBy(store, "products"), ["order_items"]);
+});
+
+test("making a step shared takes it out of the workflow, paths and ranges", () => {
+  const shared = makeShared(store, "products");
+  assert.deepEqual(shared.workflow, ["customers", "order_items"]);
+  assert.deepEqual(shared.sharedTables, { products: 100 });
+  assert.deepEqual(Object.keys(shared.rowsPerInstance), ["order_items"]);
+  assert.deepEqual(shared.paths[0].steps, ["customers", "order_items"]);
+  assert.deepEqual(shared.paths[0].overrides, {});
+  assert.deepEqual(shared.paths[0].rowsPerInstance, {});
+  // Order items no longer follow products: they keep their own range.
+  assert.equal(follows2(shared).order_items, undefined);
+});
+
+test("a shared table goes back just before the first step that links to it", () => {
+  const back = makePerInstance(makeShared(store, "products", 250), "products");
+  assert.deepEqual(back.workflow, ["customers", "products", "order_items"]);
+  assert.deepEqual(back.sharedTables, {});
+  assert.deepEqual(back.paths[0].steps, ["customers", "products", "order_items"]);
+});

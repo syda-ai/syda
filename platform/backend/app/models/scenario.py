@@ -103,6 +103,13 @@ class ScenarioConfiguration(BaseModel):
             "row when the table they reference repeats."
         ),
     )
+    shared_tables: Dict[str, int] = Field(
+        default_factory=dict,
+        alias="sharedTables",
+        description=(
+            "Shared tables made once for the whole dataset, with their total row count, e.g. {'Product': 200}. Use them for things every instance picks from rather than owns: products, menu items, plans, doctors, stores. Rows of other tables that link to a shared table pick one of its rows. A shared table is not a workflow step and can only link to other shared tables."
+        ),
+    )
     schemas: Optional[Dict[str, Dict[str, Any]]] = Field(
         default=None,
         description=(

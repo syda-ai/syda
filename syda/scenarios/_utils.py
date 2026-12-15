@@ -116,13 +116,13 @@ def _primary_key_fields(schema: Mapping[str, Any]) -> List[str]:
 
 
 def _identity_fields(definition: ScenarioDefinition) -> Dict[str, Set[str]]:
+    tables = [step.table for step in definition.steps] + definition.catalog_tables()
     fields = {
-        step.table: set(_primary_key_fields(definition.schemas[step.table]))
-        for step in definition.steps
+        table: set(_primary_key_fields(definition.schemas[table])) for table in tables
     }
-    for step in definition.steps:
+    for table in tables:
         for _, (parent_table, parent_field) in _foreign_keys(
-            definition.schemas[step.table]
+            definition.schemas[table]
         ).items():
             if parent_table in fields:
                 fields[parent_table].add(parent_field)

@@ -35,6 +35,7 @@ from ._utils import (
     _field_type,
     _foreign_keys,
     _identity_fields,
+    _json_safe,
     _known_record,
     _planned_identity,
     _primary_key_fields,
@@ -479,6 +480,96 @@ def _instance_record_counts(
     return counts
 
 
+def _catalog_prompt(definition: ScenarioDefinition, table: str, rows: int) -> str:
+    """Prompt for a shared table: made once, so every row must be a different item."""
+    summary = definition.description or definition.name
+    rules = "; ".join(definition.rules)
+    checks = "; ".join(check.describe() for check in definition.checks if table in check.tables())
+    rule_context = f" Business rules: {rules}." if rules else ""
+    check_context = f" Every row must pass these checks: {checks}." if checks else ""
+    return (
+        f"Generate realistic synthetic data for the shared '{table}' table of the "
+        f"'{definition.name}' business scenario. Scenario: {summary}.{rule_context}{check_context} "
+        f"This table is made once ({rows} rows in total) and every scenario instance picks "
+        "from it, so each row must be a distinct, realistic item: no two rows alike. "
+        "Structural identifiers and foreign keys are preserved by the ledger."
+    )
+
+
+def _first_text_field(schema: Mapping[str, Any], skip: Set[str]) -> Optional[str]:
+    """A descriptive text field (such as a name) used to tell the model what it already made."""
+    for field, field_definition in _schema_fields(schema).items():
+        if field not in skip and _field_type(field_definition) in {"text", "string"}:
+            return field
+    return None
+
+
+def _pick_catalog_rows(values: List[Any], instances: List[Any], rng: random.Random) -> List[Any]:
+    """A shared row for each workflow row, at random; one instance's rows pick different ones when they can.
+
+    So one customer's three order items are three different products.
+    """
+    used: Dict[Any, Set[Any]] = {}
+    picks = []
+    for instance in instances:
+        taken = used.setdefault(instance, set())
+        if len(taken) >= len(values):
+            taken.clear()
+        choice = rng.choice(values)
+        for _ in range(20):
+            if choice not in taken:
+                break
+            choice = rng.choice(values)
+        taken.add(choice)
+        picks.append(choice)
+    return picks
+
+
+def _join_linked_catalogs(
+    definition: ScenarioDefinition,
+    eval_df: pd.DataFrame,
+    table_name: str,
+    tables: Mapping[str, pd.DataFrame],
+    cleaned_expr: str,
+    own_columns: Sequence[str],
+    joined_tables: Set[str],
+) -> pd.DataFrame:
+    """Join the shared tables a rule mentions through this table's links to them.
+
+    Shared tables have no scenario instance to join on, so ``order_items.unit_price ==
+    products.price`` joins each order item to the product it points at.
+    """
+    catalogs = set(definition.catalog_tables())
+    schema = definition.schemas.get(table_name) or next(
+        (value for name, value in definition.schemas.items() if name.lower() == table_name.lower()),
+        {},
+    )
+    for child_field, (parent_table, parent_field) in _foreign_keys(schema).items():
+        parent = tables.get(parent_table)
+        if (
+            parent_table not in catalogs or parent_table in joined_tables or parent is None
+            or child_field not in eval_df or parent_field not in parent
+        ):
+            continue
+        mentioned = re.search(rf"\b{re.escape(parent_table)}\b", cleaned_expr, re.IGNORECASE) or any(
+            re.search(rf"\b{re.escape(str(column))}\b", cleaned_expr)
+            for column in parent.columns
+            if column not in own_columns
+        )
+        if not mentioned:
+            continue
+        right = parent.drop_duplicates(subset=[parent_field])
+        if parent_field == child_field:
+            eval_df = eval_df.merge(right, how="left", on=child_field, suffixes=("", f"_{parent_table}"))
+        else:
+            eval_df = eval_df.merge(
+                right, how="left", left_on=child_field, right_on=parent_field,
+                suffixes=("", f"_{parent_table}"),
+            )
+        joined_tables.add(parent_table)
+    return eval_df
+
+
 class ScenarioEngine:
     """Plan deterministic lifecycles, then enrich them with an existing generator."""
 
@@ -558,6 +649,61 @@ class ScenarioEngine:
         )
         completed_enrichment_rows = 0
         repairs: Dict[str, Dict[str, int]] = {}
+
+        # Shared tables come first: workflow rows are generated knowing the catalog row they pick.
+        for catalog in definition.catalogs:
+            schema = enrichment_schemas.get(catalog.table)
+            if not schema:
+                continue
+            ledger = tables[catalog.table]
+            row_keys = [f"{_slugify(catalog.table)}:{index + 1:06d}" for index in range(len(ledger))]
+            contexts = self._catalog_contexts(definition, tables, catalog.table, row_keys)
+            base_prompt = (
+                prompts[catalog.table]
+                if prompts and catalog.table in prompts
+                else _catalog_prompt(definition, catalog.table, catalog.rows)
+            )
+            label_field = _first_text_field(schema, set())
+            made: List[str] = []
+            parts = []
+            for start in range(0, len(contexts), context_batch_size):
+                chunk_contexts = contexts[start : start + context_batch_size]
+                chunk_keys = [item["rowKey"] for item in chunk_contexts]
+                request_schema = {
+                    _ROW_KEY_FIELD: {
+                        "type": "text",
+                        "description": "Copy the rowKey from the matching context exactly.",
+                        "constraints": {"enum": chunk_keys},
+                    },
+                    **schema,
+                }
+                already = (
+                    f"\n\nRows already made (don't repeat them): {'; '.join(made[-150:])}"
+                    if made else ""
+                )
+                request_kwargs = dict(kwargs)
+                request_kwargs["batch_size"] = len(chunk_contexts)
+                enriched = self.generator.generate_for_schemas(
+                    schemas={catalog.table: request_schema},
+                    prompts={catalog.table: _scenario_enrichment_prompt(base_prompt, chunk_contexts) + already},
+                    sample_sizes={catalog.table: len(chunk_contexts)},
+                    **request_kwargs,
+                )
+                if catalog.table not in enriched:
+                    raise ValueError(f"Generator did not return shared table '{catalog.table}'.")
+                part = enriched[catalog.table]
+                self._validate_enrichment_chunk(catalog.table, schema, chunk_keys, part)
+                parts.append(part)
+                if label_field:
+                    made.extend(str(value) for value in part[label_field].tolist() if not _is_missing(value))
+                completed_enrichment_rows += len(chunk_contexts)
+                if progress_callback:
+                    progress_callback(completed_enrichment_rows, total_enrichment_rows, catalog.table)
+            tables[catalog.table] = self._merge_enrichment_table(
+                definition, catalog.table, ledger, schema, row_keys,
+                pd.concat(parts, ignore_index=True), metadata=[],
+            )
+
         for step_index, step in enumerate(definition.steps):
             schema = enrichment_schemas.get(step.table)
             if not schema:
@@ -718,7 +864,7 @@ class ScenarioEngine:
         """Generate again the rows of this step that break checks, telling the model what to fix."""
         assert self.generator is not None
         step = definition.steps[step_index]
-        done = {item.table for item in definition.steps[: step_index + 1]}
+        done = {item.table for item in definition.steps[: step_index + 1]} | set(definition.catalog_tables())
         instance_field = definition.instance_id_field
         generated_fields = set(_schema_fields(schema))
         first: Optional[Set[str]] = None
@@ -834,6 +980,14 @@ class ScenarioEngine:
             ]
             tables[step.table] = frame
 
+        for catalog in definition.catalogs:
+            tables[catalog.table] = pd.DataFrame(
+                pd.NA,
+                index=range(catalog.rows),
+                columns=list(_schema_fields(definition.schemas[catalog.table])),
+                dtype=object,
+            )
+
         self._apply_identifiers(definition, tables)
         self._apply_values(definition, tables, row_plans)
         self._apply_timestamps(
@@ -928,6 +1082,14 @@ class ScenarioEngine:
                 if field not in planned and table_row_counts[step.table] > 0
             ]
 
+        for catalog in definition.catalogs:
+            schema = definition.schemas[catalog.table]
+            table_row_counts[catalog.table] = catalog.rows
+            planned = set(identity_fields[catalog.table]) | set(_foreign_keys(schema))
+            enrichment_fields[catalog.table] = [
+                field for field in _schema_fields(schema) if field not in planned
+            ]
+
         return ScenarioPlanSummary(
             instanceCount=instance_count,
             pathCounts=path_counts,
@@ -944,15 +1106,15 @@ class ScenarioEngine:
         identity_fields = _identity_fields(definition)
 
         scenario_slug = _slugify(definition.name)
-        for step in definition.steps:
-            frame = tables[step.table]
-            for field in identity_fields[step.table]:
-                field_definition = definition.schemas[step.table].get(field, "text")
+        for table, fields in identity_fields.items():
+            frame = tables[table]
+            for field in fields:
+                field_definition = definition.schemas[table].get(field, "text")
                 frame[field] = [
                     _planned_identity(
                         field_definition,
                         scenario_slug,
-                        step.table,
+                        table,
                         field,
                         row_index,
                     )
@@ -980,15 +1142,15 @@ class ScenarioEngine:
                 binding_targets.setdefault(table, set()).add(field)
 
         schemas: Dict[str, Dict[str, Any]] = {}
-        for step in definition.steps:
-            ledger = plan.tables[step.table]
+        for table in [*definition.catalog_tables(), *(step.table for step in definition.steps)]:
+            ledger = plan.tables[table]
             if ledger.empty:
                 continue
-            source_schema = definition.schemas[step.table]
+            source_schema = definition.schemas[table]
             fields: Dict[str, Any] = {
                 field: field_definition
                 for field, field_definition in _schema_fields(source_schema).items()
-                if field not in binding_targets.get(step.table, set())
+                if field not in binding_targets.get(table, set())
                 and ledger[field].isna().any()
             }
             if not fields:
@@ -999,7 +1161,7 @@ class ScenarioEngine:
                 if key in {"__description__", "__table_description__"}
             }
             for check in definition.checks:
-                if check.kind != "allowed_values" or check.table != step.table or not check.field:
+                if check.kind != "allowed_values" or check.table != table or not check.field:
                     continue
                 field_name = check.field
                 field_schema = fields.get(field_name)
@@ -1017,7 +1179,7 @@ class ScenarioEngine:
                 constraints["enum"] = list(check.values)
                 schema_dict["constraints"] = constraints
                 fields[field_name] = schema_dict
-            schemas[step.table] = {**metadata, **fields}
+            schemas[table] = {**metadata, **fields}
         return schemas
 
     @classmethod
@@ -1683,6 +1845,9 @@ class ScenarioEngine:
                                     suffixes=("", f"_{other_name}"),
                                 )
                                 joined_tables.add(other_name)
+                    eval_df = _join_linked_catalogs(
+                        definition, eval_df, table_name, tables, cleaned_expr, list(df.columns), joined_tables,
+                    )
 
                     for idx, row in eval_df.iterrows():
                         row_id = row.get(instance_field, idx)
@@ -1810,6 +1975,9 @@ class ScenarioEngine:
                                     suffixes=("", f"_{other_name}"),
                                 )
                                 joined_tables.add(other_name)
+                    eval_df = _join_linked_catalogs(
+                        definition, eval_df, table_name, tables, cleaned_expr, list(df.columns), joined_tables,
+                    )
 
                     for idx, row in eval_df.iterrows():
                         row_id = row.get(instance_field, idx)
@@ -1921,6 +2089,23 @@ class ScenarioEngine:
                 ]
             records_by_table[context_step.table] = by_instance
 
+        # Shared rows by key, and which fields of each table point at them.
+        catalogs = set(definition.catalog_tables())
+        catalog_rows: Dict[Tuple[str, str], Dict[Any, Dict[str, Any]]] = {}
+        catalog_links: Dict[str, List[Tuple[str, str, str]]] = {}
+        for linked_table in [*(item.table for item in definition.steps[: step_index + 1])]:
+            for child_field, (parent_table, parent_field) in _foreign_keys(
+                definition.schemas[linked_table]
+            ).items():
+                if parent_table not in catalogs:
+                    continue
+                catalog_links.setdefault(linked_table, []).append((child_field, parent_table, parent_field))
+                if (parent_table, parent_field) not in catalog_rows:
+                    catalog_rows[(parent_table, parent_field)] = {
+                        _json_safe(record[parent_field]): _known_record(record, instance_field, path_field)
+                        for record in tables[parent_table].to_dict(orient="records")
+                    }
+
         for row_key, row in zip(row_keys, frame.to_dict(orient="records")):
             instance_id = row[instance_field]
             known_records: Dict[str, List[Dict[str, Any]]] = {}
@@ -1928,6 +2113,17 @@ class ScenarioEngine:
                 records = records_by_table[context_step.table].get(instance_id, [])
                 if records:
                     known_records[context_step.table] = records
+            linked: Dict[str, List[Dict[str, Any]]] = {}
+            sources = [(table, [_known_record(row, instance_field, path_field)]), *known_records.items()]
+            for source_table, records in sources:
+                for child_field, parent_table, parent_field in catalog_links.get(source_table, []):
+                    for record in records:
+                        found = catalog_rows[(parent_table, parent_field)].get(record.get(child_field))
+                        if found is not None and found not in linked.setdefault(parent_table, []):
+                            linked[parent_table].append(found)
+            for parent_table, records in linked.items():
+                if records:
+                    known_records[parent_table] = records[:20]
 
             contexts.append(
                 {
@@ -1939,6 +2135,35 @@ class ScenarioEngine:
                     "knownRecords": known_records,
                 }
             )
+        return contexts
+
+    @staticmethod
+    def _catalog_contexts(
+        definition: ScenarioDefinition,
+        tables: Mapping[str, pd.DataFrame],
+        table: str,
+        row_keys: Sequence[str],
+    ) -> List[Dict[str, Any]]:
+        """Contexts for a shared table: each row and the shared rows it links to."""
+        instance_field = definition.instance_id_field
+        path_field = definition.path_field
+        links = _foreign_keys(definition.schemas[table])
+        parents = {
+            (parent_table, parent_field): {
+                _json_safe(record[parent_field]): _known_record(record, instance_field, path_field)
+                for record in tables[parent_table].to_dict(orient="records")
+            }
+            for parent_table, parent_field in links.values()
+        }
+        contexts = []
+        for row_key, row in zip(row_keys, tables[table].to_dict(orient="records")):
+            current = _known_record(row, instance_field, path_field)
+            known: Dict[str, List[Dict[str, Any]]] = {}
+            for child_field, target in links.items():
+                found = parents[target].get(current.get(child_field))
+                if found is not None:
+                    known.setdefault(target[0], []).append(found)
+            contexts.append({"rowKey": row_key, "currentTable": table, "currentRow": current, "knownRecords": known})
         return contexts
 
     @staticmethod
@@ -1991,6 +2216,7 @@ class ScenarioEngine:
         schema: Mapping[str, Any],
         row_keys: Sequence[str],
         generated: pd.DataFrame,
+        metadata: Optional[List[str]] = None,
     ) -> pd.DataFrame:
         indexed = generated.copy().set_index(_ROW_KEY_FIELD, drop=True)
         indexed.index = indexed.index.astype(str)
@@ -2002,7 +2228,8 @@ class ScenarioEngine:
             frame.loc[mask, column] = getattr(indexed.loc[mask, column], "values", indexed.loc[mask, column])
 
         declared = list(_schema_fields(definition.schemas[table]))
-        metadata = [definition.instance_id_field, definition.path_field]
+        if metadata is None:
+            metadata = [definition.instance_id_field, definition.path_field]
         cols: List[str] = [*declared, *metadata]
         return pd.DataFrame(frame[cols])
 
@@ -2111,11 +2338,28 @@ class ScenarioEngine:
         row_plans: Mapping[str, Sequence[Tuple[int, ScenarioPath, int]]],
     ) -> None:
         instance_field = definition.instance_id_field
+        catalogs = set(definition.catalog_tables())
+        # Shared tables link to earlier shared tables: spread over all their rows.
+        for catalog in definition.catalog_tables():
+            child = tables[catalog]
+            for child_field, (parent_table, parent_field) in _foreign_keys(
+                definition.schemas[catalog]
+            ).items():
+                values = tables[parent_table][parent_field].tolist()
+                rng = random.Random(f"{definition.name}|{catalog}|{child_field}|catalog")
+                child[child_field] = [rng.choice(values) for _ in range(len(child))]
         for step in definition.steps:
             child = tables[step.table]
             for child_field, (parent_table, parent_field) in _foreign_keys(
                 definition.schemas[step.table]
             ).items():
+                if parent_table in catalogs:
+                    child[child_field] = _pick_catalog_rows(
+                        tables[parent_table][parent_field].tolist(),
+                        child[instance_field].tolist(),
+                        random.Random(f"{definition.name}|{step.table}|{child_field}|catalog"),
+                    )
+                    continue
                 parent = tables.get(parent_table)
                 if parent is None:
                     raise ValueError(
@@ -2239,12 +2483,52 @@ class ScenarioEngine:
                         f"{', '.join(sorted(unexpected_paths))}"
                     )
 
+        catalogs = set(definition.catalog_tables())
+        for catalog in definition.catalogs:
+            expected = plan.tables[catalog.table].reset_index(drop=True)
+            actual = tables.get(catalog.table)
+            if actual is None or len(actual) != len(expected):
+                errors.append(
+                    f"shared table '{catalog.table}' has "
+                    f"{0 if actual is None else len(actual)} rows; expected {len(expected)}"
+                )
+                continue
+            actual = actual.reset_index(drop=True)
+            for column in expected.columns:
+                planned = expected[column]
+                for row_index in planned[planned.notna()].index:
+                    if not _values_equal(actual.at[row_index, column], planned.at[row_index]):
+                        errors.append(
+                            f"shared table '{catalog.table}' row {row_index + 1} changed "
+                            f"ledger field '{column}'"
+                        )
+                        break
+            for primary_key in _primary_key_fields(definition.schemas[catalog.table]):
+                if actual[primary_key].isna().any() or actual[primary_key].duplicated().any():
+                    errors.append(
+                        f"shared table '{catalog.table}' has missing or duplicate primary key '{primary_key}'"
+                    )
+            for child_field, (parent_table, parent_field) in _foreign_keys(
+                definition.schemas[catalog.table]
+            ).items():
+                allowed = set(tables[parent_table][parent_field].tolist())
+                if not set(actual[child_field].tolist()) <= allowed:
+                    errors.append(f"foreign key {catalog.table}.{child_field} does not resolve")
+
         for step in definition.steps:
             child = tables[step.table]
             for child_field, (parent_table, parent_field) in _foreign_keys(
                 definition.schemas[step.table]
             ).items():
                 parent = tables[parent_table]
+                if parent_table in catalogs:
+                    allowed = set(parent[parent_field].tolist())
+                    if not set(child[child_field].tolist()) <= allowed:
+                        errors.append(
+                            f"foreign key {step.table}.{child_field} does not resolve "
+                            f"to a row of shared table '{parent_table}'"
+                        )
+                    continue
                 if parent[parent_field].isna().any():
                     errors.append(
                         f"referenced parent field {parent_table}.{parent_field} "

@@ -86,6 +86,24 @@ class ScenarioStep(BaseModel):
         )
 
 
+class ScenarioCatalog(BaseModel):
+    """A shared table made once for the whole dataset, such as a product catalog.
+
+    Its rows don't belong to any scenario instance. Workflow rows that link to
+    it pick from its rows, so every customer orders from the same 200 products
+    instead of each getting products of their own.
+
+    Attributes:
+        table: Schema and output-table name.
+        rows: How many rows the table gets in total.
+    """
+
+    table: str = Field(min_length=1)
+    rows: int = Field(ge=1, le=100_000)
+
+    model_config = _SCENARIO_MODEL_CONFIG
+
+
 class RecordRange(BaseModel):
     """Rows per scenario instance: exactly ``min``, or between ``min`` and ``max``."""
 
@@ -360,6 +378,8 @@ class ScenarioDefinition(BaseModel):
         steps: Workflow steps in dependency order.
         paths: Weighted branches through the workflow.
         bindings: Values copied between tables within each scenario instance.
+        catalogs: Shared tables made once and picked from by workflow rows,
+            such as products. A catalog may link only to catalogs listed before it.
         instance_id_field: Output column containing the scenario instance ID.
         path_field: Output column containing the assigned path name.
     """
@@ -373,6 +393,7 @@ class ScenarioDefinition(BaseModel):
     steps: List[ScenarioStep]
     paths: List[ScenarioPath] = Field(default_factory=list)
     bindings: List[ScenarioBinding] = Field(default_factory=list)
+    catalogs: List[ScenarioCatalog] = Field(default_factory=list)
     instance_id_field: str = Field(
         default="scenario_instance_id", alias="instanceIdField"
     )
@@ -423,6 +444,7 @@ class ScenarioDefinition(BaseModel):
                     f"Scenario step '{step.name}' references unknown table "
                     f"'{step.table}'."
                 )
+        self._validate_catalogs(set(table_names))
         for position, step in enumerate(self.steps):
             if step.repeat_with is not None and step.repeat_with not in step_names[:position]:
                 raise ValueError(
@@ -637,6 +659,37 @@ class ScenarioDefinition(BaseModel):
                         )
 
         return self
+
+    def _validate_catalogs(self, step_tables: Set[str]) -> None:
+        """Shared tables: known, listed once, not also a step, linking only to earlier catalogs."""
+        seen: List[str] = []
+        for catalog in self.catalogs:
+            if catalog.table not in self.schemas:
+                raise ValueError(f"Shared table '{catalog.table}' isn't in the schemas.")
+            if catalog.table in seen:
+                raise ValueError(f"Shared table '{catalog.table}' is listed twice.")
+            if catalog.table in step_tables:
+                raise ValueError(
+                    f"Table '{catalog.table}' can't be both a workflow step and a shared table."
+                )
+            schema = self.schemas[catalog.table]
+            for child_field, (parent_table, parent_field) in _foreign_keys(schema).items():
+                if child_field not in _schema_fields(schema):
+                    raise ValueError(
+                        f"Foreign key field '{catalog.table}.{child_field}' does not exist."
+                    )
+                if parent_table not in seen or parent_field not in _schema_fields(
+                    self.schemas[parent_table]
+                ):
+                    raise ValueError(
+                        f"Shared table '{catalog.table}' links to '{parent_table}'. "
+                        "A shared table can only link to shared tables listed before it."
+                    )
+            seen.append(catalog.table)
+
+    def catalog_tables(self) -> List[str]:
+        """Names of the shared tables, in the order they are made."""
+        return [catalog.table for catalog in self.catalogs]
 
     def resolved_paths(self) -> List[ScenarioPath]:
         """Return declared paths or automatically infer branching paths from absence checks.

@@ -14,7 +14,7 @@ import { Input } from "~/components/ui/input";
 import { Textarea } from "~/components/ui/textarea";
 import { EvaluationsEditor } from "~/components/studio/evaluations-editor";
 import { SchemaEditor } from "~/components/studio/schema-editor";
-import { followedTables, instanceNoun, overrideWords, pathShares, rowNoun, tableWords } from "~/lib/scenario-words";
+import { canBeShared, followedTables, instanceNoun, makePerInstance, makeShared, overrideWords, pathShares, pickedBy, rowNoun, tableWords } from "~/lib/scenario-words";
 import type { RowRange, ScenarioConfiguration } from "~/lib/studio-types";
 
 type ScenarioPath = NonNullable<ScenarioConfiguration["paths"]>[number];
@@ -71,6 +71,21 @@ function PathShareEditor({ value, index, alone, onChange }: { value: number; ind
   return <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
     <Input aria-label={`Path ${index + 1} share in percent`} className="w-16" disabled={alone} inputMode="numeric" max={99} min={1} onBlur={commit} onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") commit(); }} type="number" value={alone ? "100" : text} />
     <span>%</span>
+  </div>;
+}
+
+/** How many rows a shared table gets in total. */
+function SharedRowsInput({ table, value, onChange }: { table: string; value: number; onChange: (rows: number) => void }) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => { setText(String(value)); }, [value]);
+  const commit = () => {
+    const parsed = Math.round(Number(text));
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 100000) { setText(String(value)); return; }
+    if (parsed !== value) onChange(parsed);
+  };
+  return <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+    <Input aria-label={`${table}: rows in total`} className="w-24" inputMode="numeric" max={100000} min={1} onBlur={commit} onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") commit(); }} type="number" value={text} />
+    <span>rows in total</span>
   </div>;
 }
 
@@ -174,6 +189,7 @@ export function ScenarioConfigurator({
   const follows = followedTables(scenario);
   const shares = pathShares(scenario.paths ?? []);
   const laterTables = scenario.workflow.slice(1).map((step) => step.replace(/_/g, " "));
+  const sharedTables = Object.keys(scenario.sharedTables ?? {});
   // Without paths, a rule that leaves tables out for some outcomes splits instances by the share the assistant set.
   const inferredShare = !(scenario.paths?.length) && scenario.checks?.some((check) => check.kind === "absence_by_value")
     ? scenario.secondaryMetric?.value?.match(/^\s*(\d+(?:\.\d+)?)\s*%\s*$/)?.[1]
@@ -203,7 +219,7 @@ export function ScenarioConfigurator({
               />
               <FieldDescription>{laterTables.length
                 ? <>Each {noun.one} is one complete story: Syda makes its own rows in {laterTables.join(", ")}, all linked to it. Set how many rows each {noun.one} gets in Workflow.</>
-                : <>Each {noun.one} is one complete story.</>}</FieldDescription>
+                : <>Each {noun.one} is one complete story.</>}{sharedTables.length > 0 && <> {sharedTables.map(tableWords).join(", ")} {sharedTables.length === 1 ? "is a shared table" : "are shared tables"}: made once, and every {noun.one} picks from {sharedTables.length === 1 ? "it" : "them"}.</>}</FieldDescription>
             </Field>
           </FieldGroup>
         </CardContent>
@@ -233,6 +249,7 @@ export function ScenarioConfigurator({
                 {index > 0
                   ? <RowRangeInputs follows={follows[step]} onChange={(range) => updateRowRange(step, range)} per={noun.one} step={step} value={scenario.rowsPerInstance?.[step]} />
                   : <p className="text-xs text-muted-foreground">One row per {noun.one}: this is the {noun.one} itself.</p>}
+                {canBeShared(scenario, step) && <Button onClick={() => onChange(makeShared(scenario, step))} size="xs" type="button" variant="ghost">Make it a shared table</Button>}
                 </div>
               ))}
               <Button onClick={() => onChange({ ...scenario, workflow: [...scenario.workflow, `Step ${scenario.workflow.length + 1}`] })} size="sm" type="button" variant="outline">
@@ -240,6 +257,25 @@ export function ScenarioConfigurator({
                 Add workflow step
               </Button>
             </FieldGroup>
+          </FieldSet>
+          <FieldSet>
+            <FieldLegend>Shared tables</FieldLegend>
+            <FieldDescription>Made once for the whole dataset, not per {noun.one}. Rows that link to a shared table pick one of its rows, so every {noun.one} picks from the same products, plans or doctors.</FieldDescription>
+            {sharedTables.length === 0
+              ? <p className="text-xs text-muted-foreground">None yet. Use "Make it a shared table" on a step.</p>
+              : <div className="mt-2 space-y-2">{sharedTables.map((table) => {
+                const pickers = pickedBy(scenario, table).filter((name) => name !== table);
+                return <div className="space-y-2 rounded-lg border p-2.5" key={table}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-medium">{table}</span>
+                    <SharedRowsInput onChange={(rows) => onChange({ ...scenario, sharedTables: { ...scenario.sharedTables, [table]: rows } })} table={table} value={scenario.sharedTables?.[table] ?? 1} />
+                  </div>
+                  <p className="text-xs text-muted-foreground">{pickers.length
+                    ? `Each ${pickers.map(rowNoun).join(" and each ")} picks one ${rowNoun(table)}.`
+                    : `Nothing links to ${tableWords(table)} yet, so no rows pick from it.`}</p>
+                  <Button onClick={() => onChange(makePerInstance(scenario, table))} size="xs" type="button" variant="ghost">Make it a workflow step again</Button>
+                </div>;
+              })}</div>}
           </FieldSet>
           <FieldSet>
             <FieldLegend>Scenario paths</FieldLegend>

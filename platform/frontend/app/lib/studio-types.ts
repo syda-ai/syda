@@ -16,6 +16,8 @@ export interface ScenarioConfiguration {
   checks?: Record<string, unknown>[];
   /** Rows per lifecycle instance for repeating tables; unlisted tables get one (or one per parent row). */
   rowsPerInstance?: Record<string, RowRange>;
+  /** Shared tables (catalogs) with their total rows, made once; rows that link to one pick from it. */
+  sharedTables?: Record<string, number>;
   /** Per-evaluation choices keyed by evaluation key, or "check:<name>" for one check; unlisted ones keep their defaults. */
   evaluations?: Record<string, EvaluationSetting>;
   /** Rules about what documents say, read by the AI model on a sample of each run's documents. */

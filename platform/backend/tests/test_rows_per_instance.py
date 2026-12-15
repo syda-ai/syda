@@ -86,6 +86,29 @@ def test_reconcile_drops_ranges_for_removed_tables():
     assert set(reconciled["rowsPerInstance"]) == {"Order"}
 
 
+def test_reconcile_keeps_shared_tables_out_of_the_workflow():
+    candidate = _bookstore().model_dump(by_alias=True)
+    candidate["schemas"]["Book"] = {"book_id": {"type": "integer", "constraints": {"primary_key": True}}, "title": "text"}
+    candidate["workflow"] = ["Customer", "Book", "Order", "Payment"]
+    candidate["paths"] = [{"name": "all", "steps": ["Customer", "Book", "Order", "Payment"], "weight": 1, "overrides": {}}]
+    candidate["sharedTables"] = {"Book": 300, "Gone": 5}
+    reconciled = _auto_reconcile_scenario_candidate(candidate)
+    assert reconciled["sharedTables"] == {"Book": 300}
+    assert reconciled["workflow"] == ["Customer", "Order", "Payment"]
+    assert reconciled["paths"][0]["steps"] == ["Customer", "Order", "Payment"]
+
+
+def test_ecommerce_starter_orders_from_one_shared_catalog():
+    from app.agents.scenario_agent import DOMAIN_TEMPLATES
+
+    retail = next(t for t in DOMAIN_TEMPLATES if t["title"] == "E-commerce orders")
+    scenario = ScenarioConfiguration.model_validate({k: v for k, v in retail.items() if k != "matches"})
+    assert scenario.shared_tables == {"Product": 200}
+    summary = ScenarioEngine.summarize(_scenario_definition(scenario, scenario.schemas or {}), 50)
+    assert summary.table_row_counts["Product"] == 200
+    assert summary.table_row_counts["Customer"] == 50
+
+
 def test_keep_starter_tables_trims_unrequested_tables():
     from app.agents.scenario_agent import DOMAIN_TEMPLATES, _keep_starter_tables
 
@@ -107,8 +130,8 @@ def test_named_starter_tables_are_kept_with_their_parents():
 
     retail = next(t for t in DOMAIN_TEMPLATES if t["title"] == "E-commerce orders")
     starter = {k: v for k, v in retail.items() if k != "matches"}
-    assert _starter_tables_named(starter, "A bookstore with 30 customers and their orders") == ["Customer", "Order"]
-    assert _starter_tables_named(starter, "Orders and payments for a bookstore") == ["Order", "Payment", "Customer"]
+    assert _starter_tables_named(starter, "A bookstore with 30 customers and their orders") == ["Customer", "Order", "Product"]
+    assert _starter_tables_named(starter, "Orders and payments for a bookstore") == ["Order", "Payment", "Customer", "Product"]
     # A broad request keeps the whole starter.
     assert _starter_tables_named(starter, "An e-commerce dataset with 10% refunds") is None
 
@@ -120,10 +143,10 @@ def test_user_named_tables_win_over_model_choice():
     starter = {k: v for k, v in retail.items() if k != "matches"}
     context = "An online bookstore with 30 customers and their orders"
     model_choice = {"tables": ["Customer", "Product", "Order", "Payment"]}
-    assert _tables_to_keep(starter, dict(model_choice), context) == ["Customer", "Order"]
+    assert _tables_to_keep(starter, dict(model_choice), context) == ["Customer", "Order", "Product"]
     # A table one of the model's checks needs is kept.
     with_rule = {**model_choice, "checks": [{"name": "c", "kind": "absence_by_value", "source": "Order.status",
                                               "value": "cancelled", "absent_table": "Payment"}]}
-    assert _tables_to_keep(starter, with_rule, context) == ["Customer", "Order", "Payment"]
+    assert _tables_to_keep(starter, with_rule, context) == ["Customer", "Order", "Product", "Payment"]
     # Without named tables the model's list stands.
     assert _tables_to_keep(starter, dict(model_choice), "an e-commerce dataset") == model_choice["tables"]

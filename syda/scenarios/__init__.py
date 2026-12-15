@@ -3,6 +3,7 @@
 from .engine import ScenarioEngine, ScenarioValidationError, TableGenerator
 from .models import (
     ScenarioBinding,
+    ScenarioCatalog,
     ScenarioCheck,
     ScenarioDefinition,
     ScenarioGenerationResult,
@@ -16,6 +17,7 @@ from .models import (
 
 __all__ = [
     "ScenarioBinding",
+    "ScenarioCatalog",
     "ScenarioCheck",
     "ScenarioDefinition",
     "ScenarioEngine",

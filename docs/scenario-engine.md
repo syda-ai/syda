@@ -117,6 +117,28 @@ Set `repeatWith` to an earlier step's name when a step needs one row per row of 
 
 Invalid definitions fail before generation when a path references an unknown step, violates workflow order, or includes a child without its required parent.
 
+## Shared catalog tables
+
+Some tables aren't owned by one lifecycle but picked from by all of them: products, menu items, insurance plans, doctors. List them in `catalogs` with a total row count instead of making them workflow steps:
+
+```python
+from syda.scenarios import ScenarioCatalog
+
+definition = ScenarioDefinition(
+    name="Shop",
+    schemas=schemas,  # customers, order_items, products
+    steps=[
+        ScenarioStep(name="customers", table="customers"),
+        ScenarioStep(name="order_items", table="order_items", recordsPerInstance=1, maxRecordsPerInstance=3),
+    ],
+    catalogs=[ScenarioCatalog(table="products", rows=200)],
+)
+```
+
+A catalog is made once, before the workflow, however many instances you generate: 1,000 customers still share the same 200 products. Its rows have no scenario instance or path columns. A workflow row's foreign key to a catalog picks one of its rows at random (seeded, so plans are reproducible), and one instance's rows pick different rows when they can, so a customer's three order items are three different products. Each workflow row is generated knowing the catalog row it points at, so an order item can copy its product's price.
+
+A catalog can link only to catalogs listed before it, such as products to categories. Rules can read the catalog row a row points at: `unit_price == products.price` on `order_items` joins each item to its product. When a catalog is made in several batches, each batch is told the rows already made so it doesn't repeat them.
+
 ## Enrichment safety
 
 The provider receives a temporary row key with every row context and must return that key with the generated fields. The engine validates that every expected key appears exactly once and joins enrichment by key rather than response position. The temporary key is removed from final output.

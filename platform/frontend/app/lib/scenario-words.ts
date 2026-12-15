@@ -1,4 +1,4 @@
-import type { ScenarioConfiguration } from "~/lib/studio-types";
+import type { RowRange, ScenarioConfiguration } from "~/lib/studio-types";
 
 /** "order_items" → "order items", "PolicyHolder" → "policy holder". */
 function words(name: string) {
@@ -74,10 +74,11 @@ export function parentTables(schema: Schemas[string] | undefined): string[] {
  * For each table without its own row range, the table it follows (one row per row of it),
  * or undefined for one row per instance. Mirrors how the backend builds the workflow steps.
  */
-export function followedTables(scenario: Pick<ScenarioConfiguration, "workflow" | "schemas" | "rowsPerInstance" | "paths">): Record<string, string | undefined> {
+export function followedTables(scenario: Pick<ScenarioConfiguration, "workflow" | "schemas" | "rowsPerInstance" | "paths" | "sharedTables">): Record<string, string | undefined> {
   const schemas = scenario.schemas ?? {};
-  const ordered = scenario.workflow.filter((table) => table in schemas);
-  ordered.push(...Object.keys(schemas).filter((table) => !ordered.includes(table)));
+  const shared = scenario.sharedTables ?? {};
+  const ordered = scenario.workflow.filter((table) => table in schemas && !(table in shared));
+  ordered.push(...Object.keys(schemas).filter((table) => !ordered.includes(table) && !(table in shared)));
   const pathRepeating = new Set((scenario.paths ?? []).flatMap((path) =>
     Object.entries((path as { rowsPerInstance?: Record<string, { min: number; max?: number | null }> }).rowsPerInstance ?? {})
       .filter(([, range]) => Math.max(range.min, range.max ?? 0) > 1).map(([table]) => table)));
@@ -114,4 +115,60 @@ export function overrideWords(overrides: Paths[number]["overrides"] | undefined)
   return Object.entries(overrides ?? {}).flatMap(([step, fields]) =>
     Object.entries(fields ?? {}).map(([field, value]) =>
       `${tableWords(step)} ${tableWords(field)} is ${value === null ? "empty" : typeof value === "object" ? JSON.stringify(value) : String(value)}`));
+}
+
+/** Rows a table gets when it is first made shared. */
+export const DEFAULT_SHARED_ROWS = 100;
+
+type SharedScenario = Pick<ScenarioConfiguration, "workflow" | "schemas" | "rowsPerInstance" | "paths" | "sharedTables">;
+
+/** A step can become shared when it isn't the first step and links only to shared tables. */
+export function canBeShared(scenario: SharedScenario, table: string): boolean {
+  const shared = scenario.sharedTables ?? {};
+  return scenario.workflow.indexOf(table) > 0
+    && parentTables(scenario.schemas?.[table]).every((parent) => parent in shared);
+}
+
+/** Tables whose rows pick from this shared table, e.g. products → ["order_items"]. */
+export function pickedBy(scenario: Pick<ScenarioConfiguration, "schemas">, table: string): string[] {
+  return Object.entries(scenario.schemas ?? {})
+    .filter(([name, schema]) => name !== table && parentTables(schema).includes(table))
+    .map(([name]) => name);
+}
+
+/** Make a workflow step a shared table: out of the workflow, the paths and the row ranges. */
+export function makeShared<T extends SharedScenario>(scenario: T, table: string, rows = DEFAULT_SHARED_ROWS): T {
+  const ranges = { ...scenario.rowsPerInstance };
+  delete ranges[table];
+  const paths = scenario.paths?.map((path) => {
+    const overrides = { ...path.overrides };
+    delete overrides[table];
+    const counted = (path as { rowsPerInstance?: Record<string, RowRange> }).rowsPerInstance;
+    const pathRanges = counted ? { ...counted } : undefined;
+    if (pathRanges) delete pathRanges[table];
+    return { ...path, steps: path.steps.filter((step) => step !== table), overrides, ...(pathRanges ? { rowsPerInstance: pathRanges } : {}) };
+  });
+  return {
+    ...scenario,
+    workflow: scenario.workflow.filter((step) => step !== table),
+    rowsPerInstance: ranges,
+    ...(paths ? { paths } : {}),
+    sharedTables: { ...scenario.sharedTables, [table]: rows },
+  };
+}
+
+/** Make a shared table a workflow step again, just before the first step that links to it. */
+export function makePerInstance<T extends SharedScenario>(scenario: T, table: string): T {
+  const shared = { ...scenario.sharedTables };
+  delete shared[table];
+  const children = new Set(pickedBy(scenario, table));
+  const at = scenario.workflow.findIndex((step, index) => index > 0 && children.has(step));
+  const workflow = [...scenario.workflow];
+  workflow.splice(at === -1 ? workflow.length : at, 0, table);
+  const paths = scenario.paths?.map((path) => ({
+    ...path,
+    // Every path goes through it, in workflow order.
+    steps: workflow.filter((step) => step === table || path.steps.includes(step)),
+  }));
+  return { ...scenario, workflow, ...(paths ? { paths } : {}), sharedTables: shared };
 }

@@ -53,6 +53,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Generation"])
 # Instances in a preview run from the scenario editor.
 PREVIEW_INSTANCES = 5
+# A preview makes at most this many rows of each shared table, however big the catalog.
+PREVIEW_SHARED_ROWS = 20
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -70,9 +72,12 @@ async def start_generation(
     job_id = str(uuid.uuid4())
     if req.preview:
         # Same scenario, just a few instances, so the user can look at real rows before the full run.
-        req = req.model_copy(update={"scenario": req.scenario.model_copy(
-            update={"record_count": min(PREVIEW_INSTANCES, req.scenario.record_count)}
-        )})
+        req = req.model_copy(update={"scenario": req.scenario.model_copy(update={
+            "record_count": min(PREVIEW_INSTANCES, req.scenario.record_count),
+            "shared_tables": {
+                table: min(rows, PREVIEW_SHARED_ROWS) for table, rows in req.scenario.shared_tables.items()
+            },
+        })})
     if req.scenario_id and not db.query(ScenarioRecord).filter(ScenarioRecord.id == req.scenario_id, ScenarioRecord.user_id == user.id).first():
         raise HTTPException(status_code=404, detail="Scenario not found")
 

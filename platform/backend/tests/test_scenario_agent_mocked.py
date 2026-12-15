@@ -282,9 +282,11 @@ def test_document_requests_build_catalog_tables_bound_to_parents(monkeypatch, tm
     assert invoice["__foreign_keys__"] == {
         "order_id": "Order.order_id", "order_date": "Order.order_date", "total_amount": "Order.total_amount",
         "customer_name": "Customer.name", "customer_email": "Customer.email",
+        # The order's product, from the shared catalog.
+        "sku": "Product.sku", "unit_price": "Product.unit_price",
     }
     assert {"invoice_number", "issue_date", "due_date", "notes"} <= set(invoice)
-    parents = {table: scenario.schemas[table] for table in ("Customer", "Order")}
+    parents = {table: scenario.schemas[table] for table in ("Customer", "Order", "Product")}
     catalog = build_document_table(parents, doc_type="invoice", parent="Order")["schema"]
     assert invoice["__template_source__"] == catalog["__template_source__"]
 

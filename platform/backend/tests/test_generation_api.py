@@ -747,6 +747,78 @@ def test_estimate_counts_rows_per_table_by_path(monkeypatch, tmp_path):
         assert response.json()["tableRowCounts"] == {"Parent": 8, "Child": 6}
 
 
+def _catalog_scenario(record_count: int = 12) -> dict:
+    scenario = _scenario(record_count=record_count)
+    scenario["schemas"]["Product"] = {
+        "product_id": {"type": "integer", "constraints": {"primary_key": True}},
+        "name": "text",
+        "price": "float",
+    }
+    scenario["schemas"]["Child"]["product_id"] = "foreign_key"
+    scenario["schemas"]["Child"]["__foreign_keys__"]["product_id"] = "Product.product_id"
+    scenario["sharedTables"] = {"Product": 4}
+    scenario["rowsPerInstance"] = {"Child": {"min": 2, "max": 2}}
+    return scenario
+
+
+def test_a_shared_table_is_made_once_and_every_instance_picks_from_it(monkeypatch, tmp_path):
+    with _client(monkeypatch, tmp_path) as client:
+        estimate = client.post("/api/estimate", json={"scenario": _catalog_scenario()}).json()
+        assert estimate["tableRowCounts"] == {"Parent": 12, "Child": 24, "Product": 4}
+        assert client.post("/api/validate", json={"scenario": _catalog_scenario()}).json()["problems"] == []
+
+        job_id = client.post("/api/generate", json={"scenario": _catalog_scenario()}).json()["jobId"]
+        job = client.get(f"/api/jobs/{job_id}").json()
+        assert job["status"] == "complete", job.get("error")
+        assert job["stats"]["tableRowCounts"] == {"Parent": 12, "Child": 24, "Product": 4}
+        coverage = [m for m in job["stats"]["evaluationMetrics"] if m["key"] in ("scenario_coverage", "referential_integrity")]
+        assert [m["status"] for m in coverage] == ["pass", "pass"], coverage
+
+        preview = client.get(f"/api/preview/{job_id}").json()
+        tables = preview["tables"]
+        product_ids = {row["product_id"] for row in tables["product"]["rows"]}
+        assert len(product_ids) == 4
+        assert "scenario_instance_id" not in tables["product"]["columns"]
+        assert {row["product_id"] for row in tables["child"]["rows"]} <= product_ids
+
+
+def test_a_preview_makes_a_small_part_of_a_big_catalog(monkeypatch, tmp_path):
+    scenario = _catalog_scenario(record_count=40)
+    scenario["sharedTables"] = {"Product": 5000}
+    with _client(monkeypatch, tmp_path) as client:
+        job_id = client.post("/api/generate", json={"scenario": scenario, "preview": True}).json()["jobId"]
+        job = client.get(f"/api/jobs/{job_id}").json()
+        assert job["status"] == "complete", job.get("error")
+        assert job["stats"]["tableRowCounts"] == {"Parent": 5, "Child": 10, "Product": 20}
+
+
+def test_a_shared_table_left_in_the_workflow_is_still_made_once(monkeypatch, tmp_path):
+    scenario = _catalog_scenario()
+    scenario["workflow"] = ["Parent", "Product", "Child"]
+    scenario["paths"] = [{"name": "all", "steps": ["Parent", "Product", "Child"], "weight": 1, "overrides": {}}]
+    with _client(monkeypatch, tmp_path) as client:
+        estimate = client.post("/api/estimate", json={"scenario": scenario}).json()
+        assert estimate["tableRowCounts"]["Product"] == 4
+
+
+def test_shared_table_problems_show_on_the_workflow_tab(monkeypatch, tmp_path):
+    scenario = _catalog_scenario()
+    scenario["sharedTables"] = {"Product": 4, "Gone": 3}
+    with _client(monkeypatch, tmp_path) as client:
+        body = client.post("/api/validate", json={"scenario": scenario}).json()
+        assert body["valid"] is False
+        assert [(p["tab"], p["message"]) for p in body["problems"]] == [
+            ("workflow", "Shared table 'Gone' isn't in the schemas.")
+        ]
+
+        linked = _catalog_scenario()
+        linked["schemas"]["Product"]["parent_id"] = "foreign_key"
+        linked["schemas"]["Product"]["__foreign_keys__"] = {"parent_id": "Parent.parent_id"}
+        body = client.post("/api/validate", json={"scenario": linked}).json()
+        assert [p["tab"] for p in body["problems"]] == ["workflow"]
+        assert "can only link to shared tables" in body["problems"][0]["message"]
+
+
 def test_preview_run_makes_a_few_instances_and_stays_out_of_history(monkeypatch, tmp_path):
     with _client(monkeypatch, tmp_path) as client:
         full = client.post("/api/generate", json={"scenario": _scenario()}).json()["jobId"]

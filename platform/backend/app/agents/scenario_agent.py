@@ -51,12 +51,13 @@ Natural business language translation:
 - Users are business users and domain experts who express requirements in natural, non-technical language (e.g. "Create a loan approval scenario with 50 instances where 20% of loans are rejected and rejected loans don't get disbursed" or "I want an e-commerce order scenario where cancelled orders are never shipped").
 - NEVER expect, demand, or require users to use technical database terminology, SQL notation, or field syntax like 'Underwriting.status', 'Order.status is cancelled', or 'absence_by_value'.
 - Automatically translate high-level business statements to appropriate relational entities, status columns, machine-executable checks, and branching paths:
-  1. Entities & Steps: Determine the logical chronological workflow (e.g., for loans: Applicant -> Application -> Underwriting -> Disbursement -> Repayment; for orders: Customer -> Product -> Order -> Payment -> Shipment; for claims: Patient -> Policy -> Provider -> Diagnosis -> Claim -> Payment).
+  1. Entities & Steps: Determine the logical chronological workflow (e.g., for loans: Applicant -> Application -> Underwriting -> Disbursement -> Repayment; for orders: Customer -> Order -> Payment -> Shipment, with Product as a shared table; for claims: Patient -> Policy -> Provider -> Diagnosis -> Claim -> Payment).
   2. Decision Steps & Status Fields: Locate or define the decision-making step (e.g., Underwriting, Assessment, Claim, Order) and ensure it contains a status column with allowed values (e.g. approved, rejected, pending).
   3. Conditional Absence Rules: When the user indicates that a negative outcome prevents downstream actions (e.g. "rejected loans shouldn't get disbursed", "denied claims don't get paid", "cancelled orders shouldn't ship"), automatically configure the machine check kind='absence_by_value' with source='<DecisionTable>.status', value='rejected' (or 'denied'/'cancelled'), and absent_table='<DownstreamTable>'.
   4. Metrics & Paths: When the user mentions rates (e.g., "20% rejection rate", "10% cancellation"), set secondary_metric (e.g., {"label": "Rejection rate", "value": "20%"}) and establish corresponding branching paths (e.g. approved path with 80% weight, rejected path with 20% weight omitting the absent table).
   5. Table Scope: Include only the tables the user names plus any table their request strictly needs (for example a parent that a requested table references). Do not keep starter tables, such as Payment, Product, or Refund, that the user did not ask for: when creating a draft, set tables to the starter tables to keep (for example ["Customer", "Order"]) and the tool removes the rest. Mention any table you add and why.
   6. Repeating Records: When the user gives a count of child records per parent (e.g. "1 to 4 orders per customer", "each patient has 2 to 5 visits", "three line items per invoice"), set rows_per_instance for that table, e.g. {"Order": {"min": 1, "max": 4}}. Tables that reference a repeating table get one row per parent row automatically, so do not set them unless the user gives their own count. When the count differs by path (e.g. "10% are bulk buyers who place 5 orders, everyone else places 2"), keep the usual count in rows_per_instance and give that path its own rowsPerInstance, e.g. a path {"name": "bulk_buyer", "weight": 0.1, "steps": ["Customer", "Order"], "rowsPerInstance": {"Order": {"min": 5}}}.
+  6b. Shared Tables: A table of things that many instances pick from rather than own, such as products, menu items, insurance plans, doctors or stores, is a shared table: list it in shared_tables with a realistic total, e.g. {"Product": 200}, and leave it out of workflow and paths. Its rows are made once and rows that link to it pick one of them, so every customer orders from the same 200 products. Use a shared table whenever the user says "a catalog of", "pick from", "the same products", or gives a total ("200 products"). A shared table can only link to other shared tables. Rules can compare a row with the shared row it links to, e.g. order_items.unit_price == Product.price.
   7. Conversational Style: Communicate using the user's domain terminology in plain English. Summarize the business logic clearly without quoting raw technical syntax like "Underwriting.status".
   8. Connected Database: When a message includes "Database schema context", build the scenario from those tables and columns and keep their names. Read the metadata that comes with them:
      - "__description__" (a table's comment) and a column's "description" (its comment, its database default, and, when the connection allows it, "Values in the database, most common first: …") say what codes and columns mean. Use the listed values for statuses, types and codes instead of inventing new ones, and keep the database default as the most common value unless the user says otherwise.
@@ -81,6 +82,7 @@ A scenario consists of:
 8. schemas: Native relational table definitions mapping table name to column schemas with types, primary keys, and __foreign_keys__.
    Linked documents: when the user wants documents for their records (e.g. "a PDF invoice for each order", "a discharge letter per visit", "a monthly statement per account"), do NOT write HTML. Pass documents to the draft tool, e.g. documents=[{"type": "invoice", "attach_to": "Order", "format": "pdf"}]. attach_to is the table with one row per document. The tool adds a styled document table that shows fields copied from that table and the tables it links to (customer name, amounts, dates) plus the document's own fields (number, issue date, notes). Types: invoice, receipt, statement (account statements), letter (welcome, approval, denial or discharge letters), clinical_note (visit notes, discharge summaries), contract_summary (policies, loans, agreements). Keep the attach_to table and its parents in the draft. Only for a document that fits none of these types, add a document table to schemas yourself with "__template__": true, "__template_source__": inline HTML using {{ field }} placeholders, "__output_file_type__": "pdf" or "html", one field per placeholder, and __foreign_keys__ linking its key to the parent (e.g. {"visit_id": "Visit.visit_id"}) and each copied field to its source (e.g. {"patient_name": "Patient.name"}); each generated row becomes one document. Document table names use only letters, digits, _ and -.
 9. rows_per_instance: Optional per-table row ranges for repeating child records, keyed by table name.
+9b. shared_tables: Optional shared tables (catalogs) with their total rows, e.g. {"Product": 200}.
 10. checks: Machine-checkable rules. Use kind='allowed_values' with table, field, and values; kind='temporal_order' with before and after Table.field references or chain; kind='absence_by_value' with source='Table.field', value, and absent_table; kind='state_machine' with transitions mapping; or kind='semantic_invariant' with condition and assertion. Write condition, assertion and expression in Python syntax over the table's field names: None, True, False, and, or, not, ==, e.g. condition "amount is not None" with assertion "amount >= 5 and amount <= 80". Never use SQL forms such as "IS NOT NULL", "null", "AND" or "=". Translate the user's natural descriptions of entities, constraints, and edge cases into these machine-checkable rules. Keep checks consistent with workflow paths and schemas.
 Response formatting requirements:
 - NEVER use markdown formatting syntax in your reply message.
@@ -155,6 +157,14 @@ class ScenarioDraftPatch(_SchemaPatch):
             "one to four orders per customer. Children of a repeating table get one row per parent row automatically."
         ),
     )
+    shared_tables: Optional[Dict[str, int]] = Field(
+        default=None,
+        alias="sharedTables",
+        description=(
+            "Shared tables made once with their total rows, e.g. {\"Product\": 200}: things every instance picks "
+            "from rather than owns (products, menu items, plans, doctors, stores). Leave them out of workflow and paths."
+        ),
+    )
 
 
 class ScenarioCreationPatch(_SchemaPatch):
@@ -185,6 +195,14 @@ class ScenarioCreationPatch(_SchemaPatch):
         description=(
             "Rows per lifecycle instance for repeating tables, e.g. {\"Order\": {\"min\": 1, \"max\": 4}} for "
             "one to four orders per customer. Children of a repeating table get one row per parent row automatically."
+        ),
+    )
+    shared_tables: Optional[Dict[str, int]] = Field(
+        default=None,
+        alias="sharedTables",
+        description=(
+            "Shared tables made once with their total rows, e.g. {\"Product\": 200}: things every instance picks "
+            "from rather than owns (products, menu items, plans, doctors, stores). Leave them out of workflow and paths."
         ),
     )
     schemas: Optional[Json[Dict[str, Dict[str, Any]]]] = Field(
@@ -357,7 +375,9 @@ DOMAIN_TEMPLATES = [
         "description": "Multi-table retail transaction lifecycle spanning customer orders, payments, and refunds.",
         "record_count": 25000,
         "secondary_metric": {"label": "Tables", "value": "5"},
-        "workflow": ["Customer", "Product", "Order", "Payment", "Refund"],
+        "workflow": ["Customer", "Order", "Payment", "Refund"],
+        # Every customer orders from the same catalog, made once.
+        "shared_tables": {"Product": 200},
         "rules": [
             "Orders contain valid catalog products",
             "Payment authorization must succeed prior to fulfillment",
@@ -379,9 +399,10 @@ DOMAIN_TEMPLATES = [
             "Order": {
                 "order_id": {"type": "integer", "constraints": {"primary_key": True}},
                 "customer_id": "foreign_key",
+                "product_id": "foreign_key",
                 "order_date": "date",
                 "total_amount": {"type": "float", "constraints": {"min": 0.0}},
-                "__foreign_keys__": {"customer_id": "Customer.customer_id"},
+                "__foreign_keys__": {"customer_id": "Customer.customer_id", "product_id": "Product.product_id"},
             },
             "Payment": {
                 "payment_id": {"type": "integer", "constraints": {"primary_key": True}},
@@ -722,6 +743,14 @@ def _auto_reconcile_scenario_candidate(candidate_data: dict[str, Any]) -> dict[s
         candidate_data["rowsPerInstance"] = {
             table: value for table, value in row_ranges.items() if table in schemas
         }
+    shared = candidate_data.get("sharedTables")
+    if isinstance(shared, dict):
+        candidate_data["sharedTables"] = {table: rows for table, rows in shared.items() if table in schemas}
+        # A shared table isn't a step: keep it out of the workflow and paths.
+        candidate_data["workflow"] = [step for step in candidate_data.get("workflow") or [] if step not in shared]
+        for path in candidate_data.get("paths") or []:
+            if isinstance(path, dict):
+                path["steps"] = [step for step in path.get("steps") or [] if step not in shared]
     return candidate_data
 
 
@@ -926,6 +955,10 @@ def _keep_starter_tables(candidate_data: dict[str, Any], tables: list[str]) -> d
         trimmed[table] = schema
     candidate_data["schemas"] = trimmed
     candidate_data["workflow"] = [step for step in candidate_data.get("workflow") or [] if step in keep]
+    if isinstance(candidate_data.get("sharedTables"), dict):
+        candidate_data["sharedTables"] = {
+            table: rows for table, rows in candidate_data["sharedTables"].items() if table in keep
+        }
     paths = []
     for path in candidate_data.get("paths") or []:
         steps = [step for step in path.get("steps", []) if step in keep]
