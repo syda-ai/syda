@@ -112,7 +112,7 @@ def scenario_definition(
     for path in scenario.paths:
         unknown = sorted(set(unknown) | (set(path.rows_per_instance) - set(ordered_tables)))
     if unknown:
-        raise ValueError(f"rowsPerInstance names unknown tables: {', '.join(unknown)}.")
+        raise ValueError(f"Rows per step are set for steps that aren't tables: {', '.join(unknown)}.")
     # A table repeats when any path can give an instance more than one row of it.
     path_repeating = {
         table

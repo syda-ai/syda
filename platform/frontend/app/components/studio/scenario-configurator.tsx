@@ -2,35 +2,20 @@ import { useEffect, useState } from "react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   Add01Icon,
-  AlertCircleIcon,
-  CheckmarkCircle02Icon,
   Delete02Icon,
   WorkflowIcon,
 } from "@hugeicons/core-free-icons";
 
-import { Alert, AlertDescription, AlertTitle } from "~/components/ui/alert";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "~/components/ui/card";
+import { Card, CardContent } from "~/components/ui/card";
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldSet, FieldLegend } from "~/components/ui/field";
 import { Input } from "~/components/ui/input";
-import { Skeleton } from "~/components/ui/skeleton";
-import { Spinner } from "~/components/ui/spinner";
 import { Textarea } from "~/components/ui/textarea";
 import { EvaluationsEditor } from "~/components/studio/evaluations-editor";
 import { SchemaEditor } from "~/components/studio/schema-editor";
 import { followedTables, instanceNoun, overrideWords, pathShares, rowNoun, tableWords } from "~/lib/scenario-words";
-import type { CostEstimate, RowRange, ScenarioConfiguration } from "~/lib/studio-types";
-
-type ValidationResult = {
-  valid: boolean;
-  executable_checks_count: number;
-  guidance_rules_count: number;
-  workflow_steps_count: number;
-  evaluated_tables_count: number;
-  warnings: string[];
-  schema_errors: string[];
-};
+import type { RowRange, ScenarioConfiguration } from "~/lib/studio-types";
 
 type ScenarioPath = NonNullable<ScenarioConfiguration["paths"]>[number];
 
@@ -139,64 +124,8 @@ export function ScenarioConfigurator({
   onChange: (scenario: ScenarioConfiguration) => void;
   /** The saved scenario, so checks can be tried on its last run. */
   scenarioId?: string;
-  section?: "all" | "overview" | "schema" | "workflow" | "rules" | "evaluations" | "checks";
+  section?: "all" | "overview" | "schema" | "workflow" | "rules" | "evaluations";
 }) {
-  const [estimate, setEstimate] = useState<CostEstimate>();
-  const [estimateLoading, setEstimateLoading] = useState(true);
-  const [validation, setValidation] = useState<ValidationResult>();
-  const [validationLoading, setValidationLoading] = useState(false);
-
-  useEffect(() => {
-    if (section !== "all" && section !== "checks") return;
-    const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
-      setEstimateLoading(true);
-      try {
-        const response = await fetch("/api/estimate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ scenario }),
-          signal: controller.signal,
-        });
-        if (!response.ok) throw new Error("Estimate unavailable");
-        setEstimate(await response.json());
-      } catch (error) {
-        if (!controller.signal.aborted) setEstimate(undefined);
-      } finally {
-        if (!controller.signal.aborted) setEstimateLoading(false);
-      }
-    }, 250);
-    return () => {
-      controller.abort();
-      window.clearTimeout(timer);
-    };
-  }, [scenario, section]);
-
-  const validate = async () => {
-    setValidationLoading(true);
-    try {
-      const response = await fetch("/api/validate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ scenario }),
-      });
-      if (!response.ok) throw new Error(`Validation failed (${response.status})`);
-      setValidation(await response.json());
-    } catch (error) {
-      setValidation({
-        valid: false,
-        executable_checks_count: 0,
-        guidance_rules_count: 0,
-        workflow_steps_count: 0,
-        evaluated_tables_count: 0,
-        warnings: [],
-        schema_errors: [error instanceof Error ? error.message : "Validation failed"],
-      });
-    } finally {
-      setValidationLoading(false);
-    }
-  };
-
   const updateRowRange = (step: string, range: RowRange | undefined) => {
     const ranges = { ...scenario.rowsPerInstance };
     if (range) ranges[step] = range;
@@ -353,51 +282,6 @@ export function ScenarioConfigurator({
 
       {(section === "all" || section === "evaluations") && <EvaluationsEditor onChange={onChange} scenario={scenario} scenarioId={scenarioId} />}
 
-      {(section === "all" || section === "checks") && <div className="grid gap-4 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle>Estimated run cost</CardTitle>
-                      </CardHeader>
-          <CardContent>
-            {estimateLoading ? (
-              <div className="flex flex-col gap-2"><Skeleton className="h-5 w-32" /><Skeleton className="h-4 w-full" /></div>
-            ) : estimate ? (
-              <dl className="grid grid-cols-2 gap-3 text-xs">
-                <div><dt className="text-muted-foreground">Provider</dt><dd className="mt-1 font-medium">{estimate.provider}</dd></div>
-                <div><dt className="text-muted-foreground">Model</dt><dd className="mt-1 font-medium">{estimate.model}</dd></div>
-                <div><dt className="text-muted-foreground">Estimated tokens</dt><dd className="mt-1 font-medium tabular-nums">{(estimate.estimatedInputTokens + estimate.estimatedOutputTokens).toLocaleString()}</dd></div>
-                <div><dt className="text-muted-foreground">Estimated cost</dt><dd className="mt-1 font-medium tabular-nums">{estimate.estimatedCostUsd === null ? "Unavailable" : `$${estimate.estimatedCostUsd.toFixed(4)}`}</dd></div>
-                <FieldDescription className="col-span-2">{estimate.note}</FieldDescription>
-              </dl>
-            ) : (
-              <Alert variant="destructive"><HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} /><AlertTitle>Estimate unavailable</AlertTitle><AlertDescription>Check the backend connection before generating.</AlertDescription></Alert>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Preflight validation</CardTitle>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-3">
-            {validation && (
-              <Alert variant={validation.valid ? "default" : "destructive"}>
-                <HugeiconsIcon icon={validation.valid ? CheckmarkCircle02Icon : AlertCircleIcon} strokeWidth={2} />
-                <AlertTitle>{validation.valid ? "Configuration is valid" : "Configuration needs attention"}</AlertTitle>
-                <AlertDescription>
-                  {validation.valid
-                    ? `${validation.evaluated_tables_count} tables and ${validation.workflow_steps_count} steps validated; ${validation.executable_checks_count} executable checks are defined. ${validation.guidance_rules_count} free-text rules are guidance, not checked against rows.${validation.warnings.length ? ` ${validation.warnings.join(" ")}` : ""}`
-                    : [...validation.schema_errors, ...validation.warnings].join(" ")}
-                </AlertDescription>
-              </Alert>
-            )}
-            <Button disabled={validationLoading} onClick={validate} type="button" variant="outline">
-              {validationLoading ? <Spinner data-icon="inline-start" /> : <HugeiconsIcon data-icon="inline-start" icon={CheckmarkCircle02Icon} strokeWidth={2} />}
-              {validationLoading ? "Validating…" : "Validate configuration"}
-            </Button>
-          </CardContent>
-        </Card>
-      </div>}
     </div>
   );
 }

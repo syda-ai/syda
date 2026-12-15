@@ -70,7 +70,7 @@ def test_row_range_gives_one_to_four_orders_and_one_payment_per_order():
 
 def test_unknown_row_range_table_is_rejected():
     scenario = _bookstore(rowsPerInstance={"Invoice": {"min": 2}})
-    with pytest.raises(ValueError, match="unknown tables: Invoice"):
+    with pytest.raises(ValueError, match="steps that aren.t tables: Invoice"):
         _scenario_definition(scenario, scenario.schemas or {})
 
 

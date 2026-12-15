@@ -780,6 +780,51 @@ def test_validation_distinguishes_executable_checks_from_text_guidance(monkeypat
         assert response.json()["guidance_rules_count"] == 1
 
 
+def test_validation_ties_each_problem_to_an_editor_tab(monkeypatch, tmp_path):
+    with _client(monkeypatch, tmp_path) as client:
+        clean = client.post("/api/validate", json={"scenario": _scenario()}).json()
+        assert clean["problems"] == []
+
+        few = _scenario(record_count=3)
+        few["workflow"] = ["Parent"]
+        tabs = {(p["tab"], p["severity"]) for p in client.post("/api/validate", json={"scenario": few}).json()["problems"]}
+        assert tabs == {("overview", "warning"), ("workflow", "warning")}
+
+        bad_path = _scenario(paths=[{"name": "odd", "steps": ["Child", "Parent"], "weight": 1, "overrides": {}}])
+        body = client.post("/api/validate", json={"scenario": bad_path}).json()
+        assert body["valid"] is False
+        assert [(p["tab"], p["severity"]) for p in body["problems"]] == [("workflow", "error")]
+        assert "workflow order" in body["problems"][0]["message"]
+
+        bad_check = _scenario()
+        bad_check["checks"] = [{"name": "names", "kind": "allowed_values", "table": "Parent", "field": "nickname", "values": ["a"]}]
+        body = client.post("/api/validate", json={"scenario": bad_check}).json()
+        assert [p["tab"] for p in body["problems"]] == ["evaluations"]
+
+        bad_schema = _scenario()
+        bad_schema["schemas"]["Child"]["__foreign_keys__"] = {"parent_id": "Parent.missing_id"}
+        body = client.post("/api/validate", json={"scenario": bad_schema}).json()
+        assert body["problems"] and {p["tab"] for p in body["problems"]} == {"schema"}
+
+        renamed = _scenario()
+        renamed["workflow"] = ["Parent", "Kid"]
+        renamed["rowsPerInstance"] = {"Kid": {"min": 1, "max": 3}}
+        body = client.post("/api/validate", json={"scenario": renamed}).json()
+        assert body["valid"] is False
+        assert [p["message"] for p in body["problems"]] == [
+            "Step 'Kid' isn't one of your tables. Rename it to a table from Schema, or remove it."
+        ]
+
+        clash = _scenario()
+        clash["checks"] = [
+            {"name": "a", "kind": "allowed_values", "table": "Parent", "field": "name", "values": ["x"]},
+            {"name": "b", "kind": "allowed_values", "table": "Parent", "field": "name", "values": ["y"]},
+        ]
+        body = client.post("/api/validate", json={"scenario": clash}).json()
+        assert body["valid"] is True
+        assert [(p["tab"], p["severity"]) for p in body["problems"]] == [("evaluations", "warning")]
+
+
 def test_generation_estimate_counts_only_unconstrained_fields(monkeypatch, tmp_path):
     paths = [
         {

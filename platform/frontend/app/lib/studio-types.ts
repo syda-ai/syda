@@ -51,6 +51,13 @@ export interface CostEstimate {
   tableRowCounts?: Record<string, number>;
 }
 
+/** Something to fix before a run, tied to the editor tab where it is fixed. */
+export interface ScenarioProblem {
+  tab: "overview" | "schema" | "workflow" | "rules" | "evaluations";
+  severity: "error" | "warning";
+  message: string;
+}
+
 export interface ViolationRecord {
   table: string;
   row: string | number;

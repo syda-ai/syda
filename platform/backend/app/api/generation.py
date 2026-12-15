@@ -12,7 +12,7 @@ from typing import Dict, Any, Literal, Optional
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Depends, Query
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from fastapi.responses import StreamingResponse, FileResponse, HTMLResponse, JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, load_only
@@ -708,6 +708,28 @@ async def download_generated_dataset(
     raise HTTPException(status_code=404, detail="Generated dataset files are unavailable")
 
 
+_SCHEMA_PROBLEM_PREFIXES = ("Schema '", "Foreign key", "Document table", "Timestamp field", "Table '")
+
+
+def _problem_tab(message: str, loc: tuple = ()) -> str:
+    """The editor tab where a scenario problem is fixed: schema, workflow or evaluations."""
+    if (loc and loc[0] == "checks") or message.startswith("Check '") or " checks require" in message:
+        return "evaluations"
+    if (loc and loc[0] == "schemas") or message.startswith(_SCHEMA_PROBLEM_PREFIXES):
+        return "schema"
+    return "workflow"
+
+
+def _definition_problems(error: Exception) -> list[dict[str, str]]:
+    if isinstance(error, ValidationError):
+        return [
+            {"tab": _problem_tab(item["msg"].removeprefix("Value error, "), tuple(item.get("loc") or ())),
+             "severity": "error", "message": item["msg"].removeprefix("Value error, ")}
+            for item in error.errors()
+        ]
+    return [{"tab": _problem_tab(str(error)), "severity": "error", "message": str(error)}]
+
+
 @router.post("/validate")
 async def validate_scenario(req: GenerateRequest):
     """
@@ -716,12 +738,18 @@ async def validate_scenario(req: GenerateRequest):
     scenario = req.scenario
     warnings = []
     schema_errors = []
+    # The same findings, each tied to the editor tab where it is fixed.
+    problems: list[dict[str, str]] = []
     evaluated_tables = 0
 
     if scenario.record_count < 10:
         warnings.append("Scenario instance count is unusually low for statistical validation.")
+        problems.append({"tab": "overview", "severity": "warning",
+                         "message": "Fewer than 10 instances: test results and path shares are rough on so few."})
     if len(scenario.workflow) < 2:
         warnings.append("Workflow should contain at least two sequential steps for causal ordering.")
+        problems.append({"tab": "workflow", "severity": "warning",
+                         "message": "The workflow has one step, so there is no order between tables to keep."})
 
     # Validate each table schema using syda's native schema validator
     if scenario.schemas:
@@ -731,11 +759,23 @@ async def validate_scenario(req: GenerateRequest):
                 validate_schema(schema_dict)
             except Exception as e:
                 schema_errors.append(f"Table '{table_name}': {str(e)}")
+                problems.append({"tab": "schema", "severity": "error", "message": f"Table '{table_name}': {e}"})
 
+        not_tables = [step for step in scenario.workflow if step not in scenario.schemas]
+        problems.extend(
+            {"tab": "workflow", "severity": "error",
+             "message": f"Step '{step}' isn't one of your tables. Rename it to a table from Schema, or remove it."}
+            for step in not_tables
+        )
         try:
             _scenario_definition(scenario, scenario.schemas)
         except Exception as error:
             schema_errors.append(f"Scenario workflow: {scenario_validation_message(error)}")
+            if not not_tables:
+                problems.extend(_definition_problems(error))
+
+    conflicts = find_conflicts(scenario.model_dump(by_alias=True))
+    problems.extend({"tab": "evaluations", "severity": "warning", "message": conflict["message"]} for conflict in conflicts)
 
     return {
         "valid": len(schema_errors) == 0,
@@ -746,5 +786,6 @@ async def validate_scenario(req: GenerateRequest):
         "warnings": warnings,
         "schema_errors": schema_errors,
         # Checks that can't all pass; a warning, not an error.
-        "conflicts": find_conflicts(scenario.model_dump(by_alias=True)),
+        "conflicts": conflicts,
+        "problems": problems,
     }
