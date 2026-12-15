@@ -114,9 +114,10 @@ export default function ScenarioEditor() {
       if (!validationResponse.ok) throw new Error(`Could not validate scenario (${validationResponse.status}).`);
       const validation = await validationResponse.json() as { valid: boolean; schema_errors?: string[]; problems?: ScenarioProblem[] };
       if (!validation.valid) {
-        const first = validation.problems?.find((problem) => problem.severity === "error");
-        if (first) setTab(first.tab);
-        throw new Error(validation.schema_errors?.join(" ") || "Fix the scenario configuration before generating.");
+        const errors = validation.problems?.filter((problem) => problem.severity === "error") ?? [];
+        if (errors[0]) setTab(errors[0].tab);
+        // The same plain words as the side panel, not the engine's message.
+        throw new Error(errors.map((problem) => problem.message).join(" ") || validation.schema_errors?.join(" ") || "Fix the scenario configuration before generating.");
       }
       if (dirty) await save();
       const response = await fetch("/api/generate", {
