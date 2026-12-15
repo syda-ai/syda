@@ -77,7 +77,7 @@ export function DataPreview({ jobId, complete, showDownloads = true, compact = f
         setOffset(0);
       }}
     >
-      <TabsList variant="line" className="max-w-full overflow-x-auto">
+      <TabsList variant="line" className="max-w-full justify-start overflow-x-auto">
         {tableNames.map((name) => (
           <TabsTrigger key={name} value={name}>{name}<Badge variant="outline">{preview.tables[name].rowCount.toLocaleString()}</Badge></TabsTrigger>
         ))}
