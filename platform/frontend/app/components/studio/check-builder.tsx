@@ -66,7 +66,9 @@ function KindForm({ scenario, kind, others, initial, onBuilt }: {
 }) {
   const tables = Object.keys(scenario.schemas ?? {}).filter((table) => !(scenario.schemas?.[table] as Record<string, unknown>)?.__template__);
   const dateRefs = tables.flatMap((table) => columnsOf(scenario, table, ["date", "datetime"]).map((column) => `${table}.${column}`));
-  const numberRefs = tables.flatMap((table) => columnsOf(scenario, table, ["integer", "float", "number", "decimal"]).map((column) => `${table}.${column}`));
+  // Keys are numbers too, but a range on an id is never what anyone means.
+  const numberRefs = tables.flatMap((table) => columnsOf(scenario, table, ["integer", "float", "number", "decimal"])
+    .filter((column) => !/(^|_)id$/i.test(column)).map((column) => `${table}.${column}`));
   const allRefs = tables.flatMap((table) => columnsOf(scenario, table).map((column) => `${table}.${column}`));
   const [state, setState] = useState(() => ({
     field: initial?.table && initial.field ? `${initial.table}.${initial.field}` : "",
