@@ -75,6 +75,7 @@ import { JobStatusBadge, RunMark, StatusMessage, SydaMark } from "~/components/s
 import { CleanMessageText } from "~/components/studio/clean-message-text";
 import { DataPreview } from "~/components/studio/data-preview";
 import { DocumentViewer, documentTables } from "~/components/studio/document-viewer";
+import { databasePrompts, type PromptSuggestion } from "~/lib/database-prompts";
 import { instanceNoun } from "~/lib/scenario-words";
 import type { ChatRunReference, CostEstimate, GenerationJob, ReferenceAttachment, ReferenceData, SavedConversation, ScenarioConfiguration, ScenarioIdea } from "~/lib/studio-types";
 
@@ -88,7 +89,7 @@ export function meta({}: Route.MetaArgs) {
   ];
 }
 
-const promptSuggestions = [
+const promptSuggestions: PromptSuggestion[] = [
   {
     label: "Insurance claims",
     prompt:
@@ -697,9 +698,14 @@ export default function Home() {
   conversationIdRef.current = conversationId;
   const [prompt, setPrompt] = useState("");
   const [source, setSource] = useState<SchemaSource | null>(null);
+  // Tables attached in an ongoing chat get suggestions until the next message is sent.
+  const [justAttached, setJustAttached] = useState(false);
+  const [databaseError, setDatabaseError] = useState("");
   // Attach or detach tables. A chat without an id yet keeps them in the tab; a saved chat saves them with its history.
   const attachSource = useCallback((next: SchemaSource | null) => {
     setSource(next);
+    setJustAttached(next !== null);
+    setDatabaseError("");
     if (!conversationIdRef.current) writeNewChatSchema(next);
   }, []);
   const [referenceAttachment, setReferenceAttachment] = useState<ReferenceAttachment>();
@@ -1004,6 +1010,7 @@ export default function Home() {
       ? `\n\nAttached reference schema (${referenceAttachment.fileName}): ${referenceAttachment.schemaSummary}. Reference rows will be supplied separately during generation.`
       : "";
     setPrompt("");
+    setJustAttached(false);
     clearError();
     const promptWithReference = `${text}${referenceContext}`;
     await sendMessage({ text: source ? `${promptWithReference}\n\nDatabase schema context (${source.name}; read from the database: structure, comments, approximate row counts and, when the connection allows it, example values; output CSV):\n${JSON.stringify(source.schemas)}` : promptWithReference });
@@ -1129,13 +1136,15 @@ export default function Home() {
                 Describe the entities, relationships, constraints, and edge cases. Syda will turn them into a testable scenario.
               </p>
               <PromptComposer disabled={isThinking || conversationLoading || (!!conversationId && loadedConversationId !== conversationId)} isLoading={isThinking} onChange={setPrompt} onReferenceAttachment={setReferenceAttachment} onSubmit={submitPrompt} onStop={() => { stop(); setIsAwaitingResponse(false); }} referenceFileName={referenceAttachment?.fileName} schemaSourceLabel={source ? `${source.name} · ${Object.keys(source.schemas).length} ${Object.keys(source.schemas).length === 1 ? "table" : "tables"}` : undefined} onClearSchemaSource={() => attachSource(null)} onSchemaSource={attachSource} value={prompt} />
-              <div className="mt-5 flex flex-wrap justify-center gap-2">
-                {promptSuggestions.map((suggestion) => (
+              <div aria-label="Suggested prompts" className="mt-5 flex flex-wrap justify-center gap-2" role="group">
+                {(source ? databasePrompts(Object.keys(source.schemas)) : promptSuggestions).map((suggestion) => (
                   <Button key={suggestion.label} onClick={() => setPrompt(suggestion.prompt)} size="sm" type="button" variant="outline">
                     {suggestion.label}
                   </Button>
                 ))}
+                {!source && <DatabaseMenu disabled={isThinking || conversationLoading} label="Start from my database" onError={setDatabaseError} onSchema={attachSource} side="bottom" />}
               </div>
+              {databaseError && <StatusMessage tone="destructive" className="mt-3">{databaseError}</StatusMessage>}
             </div>
           </main>
         ) : (
@@ -1249,6 +1258,15 @@ export default function Home() {
             </MessageScrollerProvider>
             <div className="shrink-0 border-t bg-background px-5 py-4">
               <div className="mx-auto w-full max-w-3xl">
+                {source && justAttached && !prompt.trim() && !isThinking && (
+                  <div aria-label={`Suggested prompts for ${source.name}`} className="mb-3 flex flex-wrap gap-2" role="group">
+                    {databasePrompts(Object.keys(source.schemas)).map((suggestion) => (
+                      <Button key={suggestion.label} onClick={() => setPrompt(suggestion.prompt)} size="sm" type="button" variant="outline">
+                        {suggestion.label}
+                      </Button>
+                    ))}
+                  </div>
+                )}
                 <div className="flex items-end gap-2">
                   <PromptComposer compact disabled={isThinking || conversationLoading || (!!conversationId && loadedConversationId !== conversationId)} isLoading={isThinking} onChange={setPrompt} onReferenceAttachment={setReferenceAttachment} onSubmit={submitPrompt} onStop={() => { stop(); setIsAwaitingResponse(false); }} referenceFileName={referenceAttachment?.fileName} schemaSourceLabel={source ? `${source.name} · ${Object.keys(source.schemas).length} ${Object.keys(source.schemas).length === 1 ? "table" : "tables"}` : undefined} onClearSchemaSource={() => attachSource(null)} onSchemaSource={attachSource} value={prompt} />
                 </div>

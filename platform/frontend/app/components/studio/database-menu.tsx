@@ -19,8 +19,10 @@ import { Spinner } from "~/components/ui/spinner";
  * Picks a saved database connection for the chat. Its table structure (never its rows)
  * is read with the saved password and sent with the next messages as schema context.
  */
-export function DatabaseMenu({ disabled = false, onSchema, onError }: {
+export function DatabaseMenu({ disabled = false, label = "Database", side = "top", onSchema, onError }: {
   disabled?: boolean;
+  label?: string;
+  side?: "top" | "bottom";
   onSchema: (source: SchemaSource) => void;
   onError: (message: string) => void;
 }) {
@@ -36,13 +38,13 @@ export function DatabaseMenu({ disabled = false, onSchema, onError }: {
 
   return <DropdownMenu>
     <DropdownMenuTrigger
-      aria-label="Use tables from a saved database connection"
+      aria-label={label === "Database" ? "Use tables from a saved database connection" : undefined}
       className={buttonVariants({ size: "sm", variant: "outline", className: "gap-1.5" })}
       disabled={disabled || reading}
     >
-      {reading ? <Spinner /> : null}<span>{reading ? "Reading tables…" : "Database"}</span><ChevronDown aria-hidden className="size-4 shrink-0" />
+      {reading ? <Spinner /> : null}<span>{reading ? "Reading tables…" : label}</span><ChevronDown aria-hidden className="size-4 shrink-0" />
     </DropdownMenuTrigger>
-    <DropdownMenuContent align="start" className="max-h-96 w-72 rounded-lg border p-1" side="top">
+    <DropdownMenuContent align="start" className="max-h-96 w-72 rounded-lg border p-1" side={side}>
       <DropdownMenuGroup>
         <DropdownMenuLabel className="font-semibold text-foreground">Use tables from</DropdownMenuLabel>
         {profiles.map(p => <DropdownMenuItem key={p.id} className="flex-col items-start gap-0 rounded-md" disabled={!p.hasPassword} onClick={() => void choose(p.id)}>
