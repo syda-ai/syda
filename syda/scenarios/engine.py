@@ -763,15 +763,14 @@ class ScenarioEngine:
         Only checks on tables already generated that read at least one of this table's generated
         fields count: values set by the plan (paths, timestamps, keys) and missing rows can't change.
         """
-        checks = {check.name: check for check in [*definition.checks, *self.infer_causal_checks(definition)]}
+        fixable = {
+            check.name for check in [*definition.checks, *self.infer_causal_checks(definition)]
+            if check.kind != "absence_by_value" and check.tables() <= done and _reads_any(check, table, generated_fields)
+        }
         failing: Dict[str, List[str]] = {}
-        for result in self.evaluate_checks(definition, tables):
-            check = checks.get(result.get("name"))
-            if (
-                check is None or check.kind == "absence_by_value" or not check.tables() <= done
-                or not _reads_any(check, table, generated_fields)
-            ):
-                continue
+        if not fixable:
+            return failing
+        for result in self.evaluate_checks(definition, tables, only=fixable):
             for detail in result.get("details", []):
                 row = detail.get("row")
                 if str(detail.get("table", "")).lower() == table.lower() and row not in (None, "N/A"):
@@ -802,8 +801,8 @@ class ScenarioEngine:
         generated_fields = set(_schema_fields(schema))
         first: Optional[Set[str]] = None
         retried = 0
+        failing = self._failing_rows(definition, tables, step.table, done, generated_fields)
         for _ in range(attempts):
-            failing = self._failing_rows(definition, tables, step.table, done, generated_fields)
             if not failing:
                 break
             instances = [str(value) for value in tables[step.table][instance_field].tolist()]
@@ -847,10 +846,10 @@ class ScenarioEngine:
             kept = generated[~generated[_ROW_KEY_FIELD].isin(set(fresh[_ROW_KEY_FIELD]))]
             generated = pd.concat([kept, fresh[kept.columns]], ignore_index=True)
             tables[step.table] = self._merge_enrichment_table(definition, step.table, ledger, schema, row_keys, generated)
+            failing = self._failing_rows(definition, tables, step.table, done, generated_fields)
         if first:
             instances = [str(value) for value in tables[step.table][instance_field].tolist()]
-            still = self._failing_rows(definition, tables, step.table, done, generated_fields)
-            remaining = {key for key, instance in zip(row_keys, instances) if instance in still} & first
+            remaining = {key for key, instance in zip(row_keys, instances) if instance in failing} & first
             repairs[step.table] = {"retried": retried, "fixed": len(first - remaining), "stillFailing": len(remaining)}
 
     def plan(
@@ -1234,8 +1233,11 @@ class ScenarioEngine:
         cls,
         definition: ScenarioDefinition,
         tables: Mapping[str, pd.DataFrame],
+        only: Optional[Set[str]] = None,
     ) -> List[Dict[str, Any]]:
         """Evaluate declared executable checks against generated table frames.
+
+        ``only`` limits the run to checks with these names; every check runs by default.
 
         Returns a list of check results containing check name, violation count,
         and structured violation details: [{"table": ..., "row": ..., "rule": ..., "error": ...}].
@@ -1248,6 +1250,8 @@ class ScenarioEngine:
         for inf in cls.infer_causal_checks(definition):
             if inf.name not in existing_names:
                 checks_to_run.append(inf)
+        if only is not None:
+            checks_to_run = [check for check in checks_to_run if check.name in only]
 
         def _resolve_table(t_name: Optional[str]) -> Tuple[Optional[str], Optional[pd.DataFrame]]:
             if not t_name:

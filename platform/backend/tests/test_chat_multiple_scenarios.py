@@ -2,6 +2,7 @@
 
 import asyncio
 import uuid
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import create_engine
@@ -213,5 +214,9 @@ def test_history_names_the_chat_each_run_came_from(chat_db):
         conversation = db.get(ChatConversation, conversation_id)
         conversation.runs = [{"jobId": "job-1", "messageId": "m1", "draftId": "a1"}]
         db.commit()
-        chats = generation._chats_by_job(db, user)
+        saved = conversation.updated_at
+        chats = generation._chats_by_job(db, user, since=saved)
+        # The listed runs are all newer than this chat's last change, so it isn't read.
+        assert generation._chats_by_job(db, user, since=saved + timedelta(hours=1)) == {}
+        assert generation._chats_by_job(db, user, since=None) == {}
     assert chats == {"job-1": {"id": conversation_id, "title": "Multi"}}

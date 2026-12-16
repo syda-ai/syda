@@ -4,6 +4,7 @@ import html
 import uuid
 import logging
 import zipfile
+from datetime import datetime, timedelta
 from math import isfinite
 from urllib.parse import quote
 from pathlib import Path
@@ -238,15 +239,25 @@ async def get_job_status(job_id: str, db: Session = Depends(get_db), user: User 
 async def list_jobs(db: Session = Depends(get_db), user: User = Depends(require_authenticated), limit: int = 50):
     """Return the persisted history of synthetic generation jobs."""
     jobs = db.query(JobRecord).filter(JobRecord.user_id == user.id, JobRecord.preview.is_(False)).order_by(JobRecord.created_at.desc()).limit(limit).all()
-    chats = _chats_by_job(db, user)
+    chats = _chats_by_job(db, user, since=min((job.created_at for job in jobs), default=None))
     return [{**_job_payload(job), "chat": chats.get(job.id)} for job in jobs]
 
 
-def _chats_by_job(db: Session, user: User) -> Dict[str, Dict[str, str]]:
-    """The chat each run was started from ({id, title}), so history can group a brainstorm's runs together."""
+def _chats_by_job(db: Session, user: User, since: Optional[datetime]) -> Dict[str, Dict[str, str]]:
+    """The chat each run was started from ({id, title}), so history can group a brainstorm's runs together.
+
+    ``since`` is when the oldest listed run was created (None: no runs). Adding a run updates its chat,
+    so chats last changed before that can't hold a listed run, and their saved runs aren't read.
+    """
+    if since is None:
+        return {}
     conversations = db.query(ChatConversation).options(
         load_only(ChatConversation.id, ChatConversation.title, ChatConversation.runs)
-    ).filter(ChatConversation.user_id == user.id).all()
+    ).filter(
+        ChatConversation.user_id == user.id,
+        # A minute of slack: the run and its chat can be saved together, in either order.
+        ChatConversation.updated_at >= since - timedelta(minutes=1),
+    ).all()
     chats: Dict[str, Dict[str, str]] = {}
     for conversation in conversations:
         for run in conversation.runs or []:
@@ -616,8 +627,9 @@ async def download_evaluation_report(
     )
 
 
+# Not async: zipping large tables and documents runs in a thread, so other requests keep being answered.
 @router.get("/download/{job_id}")
-async def download_generated_dataset(
+def download_generated_dataset(
     job_id: str,
     table: Optional[str] = Query(None, description="Optional specific table name to download"),
     format: str = Query("csv", pattern="^(csv|json)$"),

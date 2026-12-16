@@ -1,5 +1,6 @@
 """Documents built from an uploaded sample: AI-rebuilt layouts and filled PDF forms."""
 
+import asyncio
 import base64
 import io
 import json
@@ -314,6 +315,32 @@ def test_rebuilding_needs_a_model_but_forms_do_not(monkeypatch, tmp_path):
     assert [path.stem for path in stored] == [body["schema"]["__form__"]["file"]]
     preview = PdfReader(io.BytesIO(base64.b64decode(body["previewPdf"]))).pages[0].extract_text()
     assert "MERIDIAN MUTUAL INSURANCE" in preview and "Open" in preview  # filled with sample values
+
+
+def test_building_a_document_does_not_block_other_requests(monkeypatch, tmp_path):
+    monkeypatch.setattr(template_import, "FORM_DIR", tmp_path / "templates")
+    built = []
+
+    def off_the_event_loop(name):
+        original = getattr(template_import, name)
+
+        def wrapped(*args, **kwargs):
+            with pytest.raises(RuntimeError):  # no running event loop in this thread
+                asyncio.get_running_loop()
+            built.append(name)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(template_import, name, wrapped)
+
+    off_the_event_loop("fill_form")
+    off_the_event_loop("build_imported_table")
+    with _client(monkeypatch, tmp_path) as client:
+        assert _upload(client, CLAIM_FORM, "claim_form.pdf").status_code == 200
+        assert built == ["build_imported_table", "fill_form"]
+        model, _ = _fake_model(RECEIPT)
+        _use_model(monkeypatch, model)
+        assert _upload(client, _png(), "receipt.png").status_code == 200
+    assert built[2:] == ["build_imported_table"] * 2  # the model's attempt, then the final build
 
 
 def test_form_documents_are_filled_with_each_rows_values(monkeypatch, tmp_path):

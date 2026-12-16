@@ -14,6 +14,7 @@ with any values it arrived with cleared.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import html
@@ -1013,15 +1014,20 @@ async def import_sample(
         else:
             notes.append("No AI model is connected, so the form's fields are named after the form's own field names.")
         mapping = mapping or heuristic_form_mapping(sample, schemas, parent)
-        fields, specs, _ = form_spec(sample, mapping)
-        digest = store_form(sample.form_pdf) if store_form else hashlib.sha256(sample.form_pdf or b"").hexdigest()
-        built = build_imported_table(
-            scenario, parent=parent, title=mapping.title, fields=fields,
-            form={"file": digest, "fields": specs}, name=name,
-        )
-        preview_pdf = fill_form(sample.form_pdf or b"", built["schema"]["__form__"], _form_preview_row(built["schema"]))
-        return {**built, "kind": "form", "title": mapping.title, "notes": notes, "previewPdf": encode_pdf(preview_pdf),
-                "previewHtml": None}
+
+        def build_form() -> Dict[str, Any]:
+            fields, specs, _ = form_spec(sample, mapping)
+            digest = store_form(sample.form_pdf) if store_form else hashlib.sha256(sample.form_pdf or b"").hexdigest()
+            built = build_imported_table(
+                scenario, parent=parent, title=mapping.title, fields=fields,
+                form={"file": digest, "fields": specs}, name=name,
+            )
+            preview_pdf = fill_form(sample.form_pdf or b"", built["schema"]["__form__"], _form_preview_row(built["schema"]))
+            return {**built, "kind": "form", "title": mapping.title, "notes": notes, "previewPdf": encode_pdf(preview_pdf),
+                    "previewHtml": None}
+
+        # Filling a form can take seconds; in a thread, other requests keep being answered.
+        return await asyncio.to_thread(build_form)
 
     if not has_model:
         raise TemplateImportError(
@@ -1086,7 +1092,7 @@ async def import_sample(
             logger.warning("Template rebuild failed: %s", type(error).__name__)
             raise _model_failure(error) from None
     _drop_copied_examples(result, sample.text)
-    built = assemble(result)
+    built = await asyncio.to_thread(assemble, result)
     remaining = leftover_values(result.html)
     if len(remaining) >= 2:
         notes.append(f"Some values from the sample may still be fixed text ({', '.join(remaining[:5])}). Check the template under Advanced: edit HTML.")

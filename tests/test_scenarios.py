@@ -1609,3 +1609,32 @@ def test_repair_skips_values_the_plan_sets():
     with pytest.raises(ScenarioValidationError) as error:
         ScenarioEngine(generator).generate(definition, 2, repair_attempts=2)
     assert generator.repair_prompts == [] and error.value.result.repairs == {}
+
+
+def test_repair_runs_only_the_checks_this_table_can_fix(monkeypatch):
+    from syda.scenarios import ScenarioCheck
+
+    definition = ScenarioDefinition(
+        name="Claims",
+        steps=[ScenarioStep(name="claim", table="Claim"), ScenarioStep(name="visit", table="Visit")],
+        schemas={
+            "Claim": {"claim_id": {"type": "integer", "primary_key": True}, "amount": "float", "note": "text"},
+            "Visit": {"visit_id": {"type": "integer", "primary_key": True}, "note": "text"},
+        },
+        checks=[
+            ScenarioCheck(name="positive", kind="custom_rule", table="Claim", expression="amount > 0"),
+            ScenarioCheck(name="visit_note", kind="allowed_values", table="Visit", field="note", values=["x"]),
+        ],
+    )
+    original = ScenarioEngine.evaluate_checks.__func__
+    asked = []
+
+    def record(cls, definition, tables, only=None):
+        asked.append(only)
+        return original(cls, definition, tables, only=only)
+
+    monkeypatch.setattr(ScenarioEngine, "evaluate_checks", classmethod(record))
+    result = ScenarioEngine(_AmountGenerator()).generate(definition, 3, repair_attempts=2)
+    assert result.repairs == {"Claim": {"retried": 3, "fixed": 3, "stillFailing": 0}}
+    # Claim: once to find the rows, once after the repair. Visit: once. Then every check on the finished data.
+    assert asked == [{"positive"}, {"positive"}, {"visit_note"}, None]
