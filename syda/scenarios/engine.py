@@ -833,7 +833,7 @@ class ScenarioEngine:
                         schemas={step.table: request_schema},
                         prompts={step.table: prompt},
                         sample_sizes={step.table: len(chunk)},
-                        **{**kwargs, "batch_size": len(chunk)},
+                        **self._row_request_kwargs(kwargs, len(chunk)),
                     )
                     part = enriched.get(step.table)
                     self._validate_enrichment_chunk(step.table, schema, chunk_keys, part)
@@ -2070,6 +2070,17 @@ class ScenarioEngine:
             )
         return contexts
 
+    def _row_request_kwargs(self, kwargs: Mapping[str, Any], rows: int) -> Dict[str, Any]:
+        """Arguments for one request of row contexts, which the model always answers directly.
+
+        Code-gen for a table, when wanted, runs before these requests (see
+        ``_enrich_rows``); a request must not start code-gen again on its own.
+        """
+        request = {**kwargs, "batch_size": rows}
+        if callable(getattr(self.generator, "generate_columns_with_code", None)):
+            request["generation_mode"] = "direct"
+        return request
+
     def _wants_code(self, rows: int) -> bool:
         """Whether a table of ``rows`` rows gets model-written code (generation mode / threshold)."""
         if not callable(getattr(self.generator, "generate_columns_with_code", None)):
@@ -2165,8 +2176,7 @@ class ScenarioEngine:
                 f"\n\nRows already made (don't repeat them): {'; '.join(made[-150:])}"
                 if made else ""
             )
-            request_kwargs = dict(kwargs)
-            request_kwargs["batch_size"] = len(chunk_contexts)
+            request_kwargs = self._row_request_kwargs(kwargs, len(chunk_contexts))
             enriched = self.generator.generate_for_schemas(  # type: ignore[union-attr]
                 schemas={table: request_schema},
                 prompts={table: _scenario_enrichment_prompt(base_prompt, chunk_contexts) + already},

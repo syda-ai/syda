@@ -42,7 +42,8 @@ export function GenerationSettingsEditor({ scenario, onChange }: { scenario: Sce
   const method = settings.method ?? "auto";
   const set = (patch: Partial<GenerationSettings>) => onChange(withGeneration(scenario, patch));
   const number = (key: NumberKey) => (next: number | null) => set({ [key]: next } as Partial<GenerationSettings>);
-  const changed = Object.keys(settings).length;
+  // Saved scenarios list every setting (empty ones as null); count only those that differ from the defaults.
+  const changed = Object.keys(withGeneration(scenario, {}).generation ?? {}).length;
 
   return <details className="group rounded-xl border" open={changed > 0 || undefined}>
     <summary className="flex cursor-pointer list-none items-center justify-between gap-2 p-3 text-sm font-medium">
@@ -87,7 +88,7 @@ export function GenerationSettingsEditor({ scenario, onChange }: { scenario: Sce
 
       <fieldset className="flex flex-col gap-3">
         <legend className="mb-1 text-sm font-medium">Model settings</legend>
-        <p className="text-xs text-muted-foreground">Leave empty to use the AI provider's settings from Connections.</p>
+        <p className="text-xs text-muted-foreground">Leave empty to use the AI provider's settings from Connections. Some models, such as Claude Sonnet 5.5, ignore temperature, top-p and top-k.</p>
         <div className="grid gap-4 sm:grid-cols-2">
           <NumberSetting help="0 gives the most predictable values, 1 the most varied." id="gen-temperature" integer={false} label="Temperature" max={1} min={0} onCommit={number("temperature")} placeholder="From connection" value={settings.temperature} />
           <NumberSetting help="Only the likeliest words that add up to this share are used (0 to 1)." id="gen-top-p" integer={false} label="Top-p" max={1} min={0} onCommit={number("topP")} placeholder="From connection" value={settings.topP} />

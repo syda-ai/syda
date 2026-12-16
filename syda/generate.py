@@ -63,10 +63,24 @@ def _stream_fmt(path: str) -> str:
     return "json" if path.endswith(".json") else "csv"
 
 
+class _ColumnCode(__import__("pydantic").BaseModel):
+    column: str
+    code: str
+
+
 class _SchemaAnalysis(__import__("pydantic").BaseModel):
-    """The model's code-gen answer: generator source per simple column, and semantic columns."""
-    simple: Dict[str, str]
-    semantic: List[str]
+    """The model's code-gen answer: generator source per simple column, and semantic columns.
+
+    A list of {column, code} rather than a dict: Anthropic's strict output mode
+    (used with Claude Sonnet 5.5 and other newer models) can only return ``{}``
+    for a free-form dict, which left code-gen with no functions at all.
+    """
+    functions: List[_ColumnCode] = []
+    semantic: List[str] = []
+
+    @property
+    def simple(self) -> Dict[str, str]:
+        return {item.column: item.code for item in self.functions}
 
 
 def _slim(df: "pd.DataFrame", fk_cols: Optional[set], schema: dict) -> "pd.DataFrame":
@@ -300,6 +314,7 @@ class SyntheticDataGenerator:
         batch_size: Optional[int] = None,
         cache_dir: Optional[str] = None,
         max_workers: Optional[int] = None,
+        generation_mode: Optional[str] = None,
     ) -> Dict[str, pd.DataFrame]:
         """
         Generate synthetic data for multiple related schemas with automatic 
@@ -367,6 +382,8 @@ class SyntheticDataGenerator:
                                ```
                               Format: {"SchemaName": {"column_name": generator_function}}
             output_format: Format to use when saving files ('csv' or 'json')
+            generation_mode: Overrides ModelConfig.generation_mode for this call
+                             ('auto', 'direct' or 'codegen').
             
         Returns:
             Dictionary mapping schema names to DataFrames of generated data
@@ -505,6 +522,7 @@ class SyntheticDataGenerator:
         try:
             # Generate structured data using the extracted method
             results, streamed_schemas = self._generate_structured_data(
+                generation_mode=generation_mode,
                 processed_schemas=processed_schemas,
                 schema_metadata=schema_metadata,
                 schema_descriptions=schema_descriptions,
@@ -618,6 +636,7 @@ class SyntheticDataGenerator:
         custom_generators: Dict,
         is_template: bool,
         run_report: Optional["RunReport"],
+        generation_mode: Optional[str] = None,
     ) -> Tuple[str, "pd.DataFrame", "TableReport", bool]:
         """Generate data for a single table. Thread-safe for parallel execution.
 
@@ -628,7 +647,7 @@ class SyntheticDataGenerator:
         with self._fk_lock:
             self.fk_handler.apply_foreign_keys(schema_name, extracted_foreign_keys, results)
 
-        _eff_mode = self.model_config.generation_mode
+        _eff_mode = generation_mode or self.model_config.generation_mode
         if _eff_mode == 'auto':
             _eff_mode = 'direct' if sample_size <= self.model_config.codegen_threshold else 'codegen'
 
@@ -658,6 +677,7 @@ class SyntheticDataGenerator:
                 fk_cols_to_keep=fk_exposed.get(schema_name),
                 cache=cache,
                 table_report=table_report,
+                mode=_eff_mode,
             )
         except Exception as e:
             print(f"Error using AI generation for {schema_name}: {str(e)}")
@@ -733,6 +753,7 @@ class SyntheticDataGenerator:
         run_report: Optional["RunReport"] = None,
         max_workers: int = 1,
         parallel_levels: Optional[List[List[str]]] = None,
+        generation_mode: Optional[str] = None,
     ):
         """
         Generate structured data for each schema in the specified generation order.
@@ -817,6 +838,7 @@ class SyntheticDataGenerator:
                 custom_generators=custom_generators,
                 is_template=schema_name in _template_names,
                 run_report=run_report,
+                generation_mode=generation_mode,
             )
 
         for lvl_idx, level_tables in enumerate(levels):
@@ -1172,7 +1194,8 @@ class SyntheticDataGenerator:
                 for name, examples in row_fields.items()
             ]
             row_fields_section = (
-                "\nEach row already holds these fields (read them as row[\"field\"]). "
+                "\nEach row already holds these fields. Read them as row[\"field\"] or "
+                "row.get(\"field\"); don't use getattr or hasattr, which the sandbox refuses. "
                 "Make every generated value consistent with them: for example a "
                 "denied claim gets a denial reason, amounts fit the row's plan, "
                 "dates follow the row's dates.\n" + "\n".join(lines) + "\n"
@@ -1204,11 +1227,11 @@ Enforce all constraints in the function:
 
 Return valid JSON exactly:
 {{
-  "simple": {{"col_name": "def generate_col_name(row, col_name):\\n    import random\\n    return ..."}},
+  "functions": [{{"column": "col_name", "code": "def generate_col_name(row, col_name):\\n    import random\\n    return ..."}}],
   "semantic": ["col_name1", "col_name2"]
 }}
 
-Every column must appear in exactly one list."""
+Every column must appear exactly once: in "functions" (simple) or in "semantic"."""
 
     def _request_codegen(self, prompt: str) -> Tuple["_SchemaAnalysis", int, int]:
         """Ask the model for generator functions; returns (analysis, input tokens, output tokens)."""
@@ -1708,7 +1731,8 @@ Every column must appear in exactly one list."""
                      stream_path: Optional[str] = None,
                      fk_cols_to_keep: Optional[set] = None,
                      cache: Optional["CodegenCache"] = None,
-                     table_report: Optional["TableReport"] = None) -> pd.DataFrame:
+                     table_report: Optional["TableReport"] = None,
+                     mode: Optional[str] = None) -> pd.DataFrame:
         """
         Generate synthetic data based on schema using AI.
 
@@ -1733,8 +1757,8 @@ Every column must appear in exactly one list."""
             if 'constraints' in col_meta and 'primary_key' in col_meta['constraints']:
                 primary_key_fields.append(col)
 
-        # Resolve generation mode
-        mode = self.model_config.generation_mode
+        # Resolve generation mode (callers may pass one already resolved)
+        mode = mode or self.model_config.generation_mode
         if mode == 'auto':
             mode = 'direct' if sample_size <= self.model_config.codegen_threshold else 'codegen'
 

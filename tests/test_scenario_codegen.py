@@ -145,13 +145,13 @@ def test_real_generator_runs_model_written_code_over_scenario_rows():
     with patch("syda.llm._build_pydantic_ai_model"):
         generator = SyntheticDataGenerator(model_config=ModelConfig(generation_mode="codegen"))
     analysis = _SchemaAnalysis(
-        simple={
-            "age": "def generate_age(row, col_name):\n    return 30 + row.name % 50\n",
-            "amount": (
+        functions=[
+            {"column": "age", "code": "def generate_age(row, col_name):\n    return 30 + row.name % 50\n"},
+            {"column": "amount", "code": (
                 "def generate_amount(row, col_name):\n"
                 "    return 0 if row['status'] == 'denied' else 9999\n"  # 9999 is clamped to max 5000
-            ),
-        },
+            )},
+        ],
         semantic=["note"],
     )
     prompts = []
@@ -166,3 +166,50 @@ def test_real_generator_runs_model_written_code_over_scenario_rows():
     claim_prompt = next(p for p in prompts if "status" in p and "Patient.age" in p)
     assert 'row["field"]' in claim_prompt and "scenario_path" in claim_prompt
     assert result.code_columns == {"Patient": ["age"], "Claim": ["amount"]}
+
+
+def test_row_requests_run_direct_even_in_codegen_mode():
+    """Seen on prod: code filled nothing for a table, so its rows went to the model, and the
+    request (still in codegen mode) tried code-gen again on the row-key column and failed."""
+    class Recording(CodeGenerator):
+        def __init__(self):
+            super().__init__(mode="codegen")
+            self.kwargs = []
+
+        def generate_for_schemas(self, schemas, prompts=None, sample_sizes=None, **kwargs):
+            self.kwargs.append(kwargs)
+            return super().generate_for_schemas(schemas, prompts, sample_sizes, **kwargs)
+
+        def generate_columns_with_code(self, table_name, schema, rows, prompt=""):
+            frame, _, _ = super().generate_columns_with_code(table_name, schema, rows, prompt)
+            return frame, [f for f in schema if not f.startswith("__")], {}  # code filled nothing
+
+    generator = Recording()
+    ScenarioEngine(generator).generate(_claims_definition(), instance_count=6, repair_attempts=1)
+    assert generator.kwargs and all(kw.get("generation_mode") == "direct" for kw in generator.kwargs)
+
+
+def test_generator_honours_a_per_call_mode():
+    from syda.generate import SyntheticDataGenerator
+    from syda.schemas import ModelConfig
+
+    with patch("syda.llm._build_pydantic_ai_model"):
+        generator = SyntheticDataGenerator(model_config=ModelConfig(generation_mode="codegen"))
+    rows = lambda schema, prompt, size: (pd.DataFrame({"id": range(size), "name": ["x"] * size}), 0, 0)
+    with patch.object(generator, "_analyze_and_generate_code", side_effect=AssertionError("code-gen ran")), \
+         patch.object(generator, "_generate_data_with_llm", side_effect=rows):
+        result = generator.generate_for_schemas(
+            {"T": {"id": "integer", "name": "text"}}, sample_sizes={"T": 3}, generation_mode="direct",
+        )
+    assert len(result["T"]) == 3
+
+
+def test_code_answer_format_has_no_free_form_dict():
+    """Anthropic's strict output mode can only return {} for a free-form dict."""
+    import json
+    from syda.generate import _SchemaAnalysis
+
+    schema = json.dumps(_SchemaAnalysis.model_json_schema())
+    assert '"additionalProperties": {"type": "string"}' not in schema
+    analysis = _SchemaAnalysis.model_validate({"functions": [{"column": "a", "code": "def generate_a(row, col_name):\n    return 1"}], "semantic": ["b"]})
+    assert analysis.simple == {"a": "def generate_a(row, col_name):\n    return 1"}
