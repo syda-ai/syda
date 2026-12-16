@@ -371,3 +371,40 @@ def test_reply_cleanup_keeps_snake_case_names():
 
     text = "1. Customer: id, signup_date.\n2. Order: id, customer_id, book_title, _italic_ and __bold__."
     assert _clean_agent_message(text) == "1. Customer: id, signup_date.\n2. Order: id, customer_id, book_title, italic and bold."
+
+
+def test_a_draft_starts_small_when_the_user_gives_no_size(monkeypatch):
+    from pydantic_ai.messages import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    requests = []
+
+    def respond(messages, info):
+        requests.append(messages)
+        if len(requests) == 1:
+            return ModelResponse(parts=[ToolCallPart("create_scenario_draft", {})])
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"message": "Drafted."})])
+
+    _fake_llm(monkeypatch, FunctionModel(respond))
+    response = asyncio.run(compile_scenario_agent(
+        prompt="Design healthcare insurance claims where 1 to 3 claims per patient are denied",
+        provider_selection={"agent_model": True, "id": "gemini", "model": "mock", "key": "test"},
+    ))
+
+    assert response.scenario is not None
+    assert response.scenario.record_count == 100
+
+
+def test_the_size_the_user_asked_for_is_told_apart_from_counts_per_parent():
+    from app.agents.scenario_agent import _requested_size
+
+    assert _requested_size("Design 10000 healthcare insurance claims with 15% denied") == 10000
+    assert _requested_size("a plant shop, 30 customers, 1 to 3 items from a catalog of 40 plants") == 30
+    assert _requested_size("5,000 patient journeys") == 5000
+    assert _requested_size("each customer has 2 to 5 visits, 200 members") == 200
+    assert _requested_size("customers with 1 to 3 orders per customer") is None
+    assert _requested_size("3 orders per customer") is None
+    assert _requested_size("between 1 and 4 orders") is None
+    assert _requested_size("1-3 orders each") is None
+    assert _requested_size("Fill the 5 tables (customers, orders) with realistic test data") is None
+    assert _requested_size('Fill these tables\n\nDatabase schema context (shop; …):\n{"orders": {"__row_count__": 3}} 40 orders') is None

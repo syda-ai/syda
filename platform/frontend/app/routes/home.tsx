@@ -93,17 +93,17 @@ const promptSuggestions: PromptSuggestion[] = [
   {
     label: "Insurance claims",
     prompt:
-      "Design a synthetic data scenario for 10,000 insurance claims where 15% are denied, with realistic diagnoses, providers, and payment timelines.",
+      "Design a synthetic data scenario for 100 insurance claims where 15% are denied, with realistic diagnoses, providers, and payment timelines.",
   },
   {
     label: "Patient journeys",
     prompt:
-      "Design a scenario for 5,000 longitudinal patient journeys with diagnoses, treatments, follow-ups, and realistic care gaps.",
+      "Design a scenario for 100 longitudinal patient journeys with diagnoses, treatments, follow-ups, and realistic care gaps.",
   },
   {
     label: "E-commerce orders",
     prompt:
-      "Plan an e-commerce dataset with 25,000 orders, customers, products, refunds, and seasonal purchasing patterns.",
+      "Plan an e-commerce dataset for 100 customers with their orders, products, refunds, and seasonal purchasing patterns.",
   },
 ];
 

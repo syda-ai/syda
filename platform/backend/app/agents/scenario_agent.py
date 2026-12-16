@@ -74,7 +74,7 @@ Natural business language translation:
 A scenario consists of:
 1. title: A concise, professional title.
 2. description: A clear description of the business process and constraints.
-3. record_count: Complete lifecycle instances to generate (e.g., 50, 100, 10000). Default to 10000 unless specified.
+3. record_count: Complete lifecycle instances to generate. When the user gives no number, use 100: enough to see the data and run the tests, and quick and cheap to preview. Never pick a bigger number on your own, also not when a database is attached (its row counts are ratios, not a size). When you chose 100 yourself, say in one short sentence that the plan starts at 100 and they can raise it in the editor or by asking.
 4. secondary_metric: An important domain-specific constraint or ratio (e.g., "Rejection rate": "20%", "Denial rate": "15%", "Fraud rate": "3%").
 5. workflow: Sequential entity names preserving causal order (e.g., ["Applicant", "Application", "Underwriting", "Disbursement", "Repayment"]).
 6. paths: Weighted branches with name, included workflow steps, per-step field overrides, and optional per-path rowsPerInstance. Whenever an absence_by_value rule or conditional outcome (e.g., rejection/denial/cancellation) is present, define the corresponding paths (e.g. an approved/standard path with all steps, and a rejected/cancelled path that omits the absent tables with the matching percentage weight like 0.8 and 0.2).
@@ -273,13 +273,16 @@ def _clean_agent_message(text: str) -> str:
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
 
+# When the user gives no size: enough to see the data and run the tests, quick and cheap to preview.
+DEFAULT_RECORD_COUNT = 100
+
 # Domain profiles for fallback and intelligent templating with native syda schemas
 DOMAIN_TEMPLATES = [
     {
         "matches": re.compile(r"insurance|claim|denial|policy|adjudicat", re.IGNORECASE),
         "title": "Insurance claims",
         "description": "Healthcare insurance claims with causal adjudication and payment constraints.",
-        "record_count": 10000,
+        "record_count": DEFAULT_RECORD_COUNT,
         "secondary_metric": {"label": "Denial rate", "value": "15%"},
         "workflow": ["Patient", "Policy", "Provider", "Diagnosis", "Claim", "Payment"],
         "paths": [
@@ -373,7 +376,7 @@ DOMAIN_TEMPLATES = [
         "matches": re.compile(r"e-?commerce|commerce|retail|order|cart|product|checkout|refund", re.IGNORECASE),
         "title": "E-commerce orders",
         "description": "Multi-table retail transaction lifecycle spanning customer orders, payments, and refunds.",
-        "record_count": 25000,
+        "record_count": DEFAULT_RECORD_COUNT,
         "secondary_metric": {"label": "Tables", "value": "5"},
         "workflow": ["Customer", "Order", "Payment", "Refund"],
         # Every customer orders from the same catalog, made once.
@@ -424,7 +427,7 @@ DOMAIN_TEMPLATES = [
         "matches": re.compile(r"patient|journey|clinical|hospital|health|care gap", re.IGNORECASE),
         "title": "Patient care journeys",
         "description": "Longitudinal patient clinical care pathways with temporal event ordering.",
-        "record_count": 5000,
+        "record_count": DEFAULT_RECORD_COUNT,
         "secondary_metric": {"label": "Care-gap rate", "value": "8%"},
         "workflow": ["Patient", "Encounter", "Diagnosis", "TreatmentPlan"],
         "rules": [
@@ -467,7 +470,7 @@ DOMAIN_TEMPLATES = [
         "matches": re.compile(r"fraud|anti-money|aml|suspicious|alert|financial\s+risk", re.IGNORECASE),
         "title": "Financial transactions & fraud",
         "description": "Banking transactions with anti-money laundering and fraudulent pattern signals.",
-        "record_count": 50000,
+        "record_count": DEFAULT_RECORD_COUNT,
         "secondary_metric": {"label": "Fraud rate", "value": "2.5%"},
         "workflow": ["Account", "Transaction", "FraudAlert"],
         "rules": [
@@ -504,7 +507,7 @@ DOMAIN_TEMPLATES = [
         "matches": re.compile(r"loan|lending|origination|underwrit|mortgage|borrower|credit\s*app", re.IGNORECASE),
         "title": "Loan origination & underwriting",
         "description": "Multi-table lending lifecycle spanning borrower applications, credit underwriting, loan disbursements, and repayments.",
-        "record_count": 10000,
+        "record_count": DEFAULT_RECORD_COUNT,
         "secondary_metric": {"label": "Rejection rate", "value": "20%"},
         "workflow": ["Applicant", "Application", "Underwriting", "Disbursement", "Repayment"],
         "paths": [
@@ -578,7 +581,7 @@ DOMAIN_TEMPLATES = [
 DEFAULT_TEMPLATE = {
     "title": "Custom synthetic scenario",
     "description": "Multi-table relational synthetic data scenario with causal and referential integrity.",
-    "record_count": 10000,
+    "record_count": DEFAULT_RECORD_COUNT,
     "secondary_metric": {"label": "Rules", "value": "4"},
     "workflow": ["Entity", "Event", "Outcome"],
     "rules": [
@@ -1016,12 +1019,27 @@ def _has_scenario_change_intent(prompt: str) -> bool:
     )
 
 
+_SIZE_PATTERN = (
+    r"\b(\d[\d,]*)\s*(?:(?!(?:per|each|to|or|and|a|an)\b)[a-z][a-z-]*\s+){0,2}(?:(?:lifecycle\s+)?instances?|records?|rows?|claims?|orders?|patients?|transactions?|samples?|"
+    r"customers?|members?|users?|accounts?|policies|loans?|applicants?|employees?|journeys?)\b"
+)
+
+
 def _record_count_match(prompt: str) -> re.Match[str] | None:
-    return re.search(
-        r"\b(\d[\d,]*)\s*(?:(?:lifecycle\s+)?instances?|records?|rows?|claims?|orders?|patients?|transactions?|samples?)\b",
-        prompt,
-        re.IGNORECASE,
-    )
+    return re.search(_SIZE_PATTERN, prompt, re.IGNORECASE)
+
+
+def _requested_size(prompt: str) -> Optional[int]:
+    """The dataset size the user asked for ("10,000 claims"), not a count per parent ("1 to 3 orders per customer")."""
+    text = prompt.split("\n\nDatabase schema context (")[0]
+    for match in re.finditer(_SIZE_PATTERN, text, re.IGNORECASE):
+        before, after = text[:match.start()], text[match.end():]
+        if re.search(r"(\bto|\bor|\band|-|–)\s*$", before) or re.match(r"\s*(-|–|to\b|or\b|per\b|each\b|for each\b|a\s|an\s)", after):
+            continue
+        number = int(match.group(1).replace(",", ""))
+        if 1 <= number <= 1_000_000:
+            return number
+    return None
 
 
 def _is_initial_scenario_request(prompt: str) -> bool:
@@ -1279,6 +1297,11 @@ async def compile_scenario_agent(
                 patch_context = f"{patch.title or ''} {patch.description or ''}\n{conversation_context}"
                 candidate_data = _starter_scenario_for_context(patch_context).model_dump(by_alias=True)
                 changes = patch.model_dump(by_alias=True, exclude_unset=True)
+                if changes.get("recordCount") is None:
+                    # The model left the size out: use the one the user gave, else the starter's small default.
+                    named = _requested_size(prompt)
+                    if named:
+                        changes["recordCount"] = named
                 _catalog_requests_for_model_templates(changes, {})
                 documents = changes.pop("documents", None) or []
                 _without_document_steps(changes, documents, {})
