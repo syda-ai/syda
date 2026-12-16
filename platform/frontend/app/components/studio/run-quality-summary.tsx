@@ -28,6 +28,7 @@ export function RunQualitySummary({
             <p className="mt-1 text-xs text-muted-foreground">
               {scenario.recordCount.toLocaleString()} requested scenario instances generated {stats.recordsGenerated.toLocaleString()} rows across {Object.keys(stats.tableRowCounts).length.toLocaleString()} tables.
             </p>
+            {codeColumnsSummary(stats.codeColumns) && <p className="mt-1 text-xs text-muted-foreground">{codeColumnsSummary(stats.codeColumns)}</p>}
           </div>
           <dl className="grid shrink-0 grid-cols-2 gap-x-8 gap-y-3 text-xs">
             <div>
