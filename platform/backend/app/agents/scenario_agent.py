@@ -1,4 +1,5 @@
 import re
+import functools
 import asyncio
 import logging
 import json
@@ -874,14 +875,14 @@ def _removed_tables_note(starter_tables: list[str], scenario: ScenarioConfigurat
     removed = [table for table in starter_tables if table not in (scenario.schemas or {})]
     if not removed:
         return {}
-    return {
-        "removed_tables": removed,
-        "rules": scenario.rules,
-        "note": (
-            "These starter tables were removed because the user did not ask for them. Do not describe them in your "
-            "reply. If the draft's title or description mentions them, call update_scenario_draft to correct it."
-        ),
-    }
+    text = f"{scenario.title} {scenario.description}".lower()
+    mentioned = [table for table in removed if re.search(rf"\b{re.escape(table.lower())}s?\b", text)]
+    note = "These starter tables were removed because the user did not ask for them. Do not describe them in your reply."
+    if mentioned:
+        note += f" The draft's title or description still mentions {', '.join(mentioned)}: call update_scenario_draft once to correct it."
+    else:
+        note += " The title and description are fine; no update is needed."
+    return {"removed_tables": removed, "rules": scenario.rules, "note": note}
 
 
 def _tables_to_keep(candidate_data: dict[str, Any], changes: dict[str, Any], context: str) -> Optional[list[str]]:
@@ -1258,7 +1259,26 @@ async def compile_scenario_agent(
                     evaluation_changes={key: value for key, value in evaluation_changes.items() if key in staged_drafts},
                 )
 
-            @agent.tool_plain
+            # After a draft exists, tool calls that change nothing (empty patches, repeats, failed
+            # no-ops) mean the model is done but circling; after two in a row its tools are
+            # withdrawn so the only way left is to reply.
+            idle_calls = {"count": 0}
+
+            def counted(tool: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+                @functools.wraps(tool)
+                def run_tool(*args: Any, **kwargs: Any) -> dict[str, Any]:
+                    result = tool(*args, **kwargs)
+                    if staged_drafts and isinstance(result, dict):
+                        idle = result.get("valid") is False or bool(result.get("unchanged")) or bool(result.get("errors"))
+                        idle_calls["count"] = idle_calls["count"] + 1 if idle else 0
+                    return result
+                return run_tool
+
+            async def while_useful(ctx: Any, tool_def: Any) -> Any:
+                return None if idle_calls["count"] >= 2 else tool_def
+
+            @agent.tool_plain(prepare=while_useful, sequential=True)
+            @counted
             def propose_scenarios(ideas: List[ScenarioIdea]) -> dict[str, Any]:
                 """Show the user a shortlist of scenario ideas to pick from, for brainstorming. Creates nothing."""
                 if evaluation_changes:
@@ -1275,7 +1295,8 @@ async def compile_scenario_agent(
                     "about the generated data with query_dataset.\n"
                 )
 
-                @agent.tool_plain
+                @agent.tool_plain(prepare=while_useful, sequential=True)
+                @counted
                 def query_dataset(sql: Optional[str] = None) -> dict[str, Any]:
                     """Run one read-only SQLite SELECT over this chat's latest generated dataset (each CSV is a table). Omit sql to list tables, columns and row counts."""
                     from syda.query import query_dataset as run_query
@@ -1287,7 +1308,8 @@ async def compile_scenario_agent(
                     status("Querying the generated data…")
                     return run_query(dataset_dir, sql)
 
-            @agent.tool_plain
+            @agent.tool_plain(prepare=while_useful, sequential=True)
+            @counted
             def create_scenario_draft(patch: ScenarioCreationPatch) -> dict[str, Any]:
                 """Apply requested changes to a validated domain starter, then validate and stage the new draft."""
                 if evaluation_changes:
@@ -1361,9 +1383,11 @@ async def compile_scenario_agent(
                     **_removed_tables_note(starter_tables, validated),
                     "table_count": len(validated.schemas or {}),
                     "record_count": validated.record_count,
+                    "next": "The draft is ready. Reply to the user now, unless their message asks for more changes.",
                 }
 
-            @agent.tool_plain
+            @agent.tool_plain(prepare=while_useful, sequential=True)
+            @counted
             def update_scenario_draft(patch: ScenarioDraftPatch) -> dict[str, Any]:
                 """Apply only the model-selected fields to one of the chat's scenarios (scenario_id; required when the chat has several), preserving all unspecified values."""
                 status("Updating the draft…")
@@ -1422,7 +1446,8 @@ async def compile_scenario_agent(
                     "record_count": validated.record_count,
                 }
 
-            @agent.tool_plain
+            @agent.tool_plain(prepare=while_useful, sequential=True)
+            @counted
             def change_evaluations(change: EvaluationChange) -> dict[str, Any]:
                 """Add, replace (same name) or remove one scenario's checks, and set built-in evaluations or checks to off, report or must_pass. Changes only what is passed."""
                 status("Updating the evaluations…")

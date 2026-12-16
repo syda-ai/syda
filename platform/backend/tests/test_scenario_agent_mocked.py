@@ -459,3 +459,47 @@ def test_a_draft_made_before_the_request_limit_is_kept(monkeypatch):
     assert len(response.scenarios) == 1
     assert response.message.startswith('I set up "')
     assert "request_limit" not in response.message
+
+
+def test_the_removed_tables_note_asks_for_an_update_only_when_one_is_needed():
+    from app.agents.scenario_agent import _removed_tables_note
+    from app.models.scenario import ScenarioConfiguration
+
+    def scenario(description):
+        return ScenarioConfiguration.model_validate({
+            "title": "Gym", "description": description, "recordCount": 100, "workflow": ["Member"], "rules": [], "secondaryMetric": {"label": "Rules", "value": "0"},
+            "schemas": {"Member": {"member_id": {"type": "integer", "constraints": {"primary_key": True}}}},
+        })
+
+    clean = _removed_tables_note(["Entity", "Event", "Member"], scenario("Members join a gym."))
+    assert clean["removed_tables"] == ["Entity", "Event"]
+    assert "update_scenario_draft" not in clean["note"] and "no update is needed" in clean["note"]
+    stale = _removed_tables_note(["Entity", "Event", "Member"], scenario("Each entity has events."))
+    assert "still mentions Entity, Event" in stale["note"] and "update_scenario_draft once" in stale["note"]
+
+
+def test_tools_are_withdrawn_after_two_calls_that_change_nothing(monkeypatch):
+    from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    offered = []
+
+    def respond(messages, info):
+        offered.append(sorted(tool.name for tool in info.function_tools))
+        step = len(offered)
+        if step == 1:
+            return ModelResponse(parts=[ToolCallPart("create_scenario_draft", {})])
+        if info.function_tools:
+            return ModelResponse(parts=[ToolCallPart("update_scenario_draft", {"patch": {}})])
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"message": "Here is your draft."})])
+
+    _fake_llm(monkeypatch, FunctionModel(respond))
+    response = asyncio.run(compile_scenario_agent(
+        prompt="Design healthcare insurance claims for a small clinic",
+        provider_selection={"agent_model": True, "id": "gemini", "model": "mock", "key": "test"},
+    ))
+
+    assert response.message == "Here is your draft."
+    assert response.scenario is not None
+    assert len(offered) == 4  # create, two empty updates, then a reply with no tools offered
+    assert offered[-1] == []
