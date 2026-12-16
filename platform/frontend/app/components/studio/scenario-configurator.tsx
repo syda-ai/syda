@@ -13,6 +13,7 @@ import { Field, FieldDescription, FieldGroup, FieldLabel, FieldSet, FieldLegend 
 import { Input } from "~/components/ui/input";
 import { Textarea } from "~/components/ui/textarea";
 import { EvaluationsEditor } from "~/components/studio/evaluations-editor";
+import { GenerationSettingsEditor } from "~/components/studio/generation-settings";
 import { SchemaEditor } from "~/components/studio/schema-editor";
 import { canBeShared, followedTables, instanceNoun, makePerInstance, makeShared, overrideWords, pathShares, pickedBy, rowNoun, tableWords } from "~/lib/scenario-words";
 import type { RowRange, ScenarioConfiguration } from "~/lib/studio-types";
@@ -221,6 +222,7 @@ export function ScenarioConfigurator({
                 ? <>Each {noun.one} is one complete story: Syda makes its own rows in {laterTables.join(", ")}, all linked to it. Set how many rows each {noun.one} gets in Workflow.</>
                 : <>Each {noun.one} is one complete story.</>}{sharedTables.length > 0 && <> {sharedTables.map(tableWords).join(", ")} {sharedTables.length === 1 ? "is a shared table" : "are shared tables"}: made once, and every {noun.one} picks from {sharedTables.length === 1 ? "it" : "them"}.</>}</FieldDescription>
             </Field>
+            <GenerationSettingsEditor onChange={onChange} scenario={scenario} />
           </FieldGroup>
         </CardContent>
       </Card>}

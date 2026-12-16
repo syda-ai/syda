@@ -73,6 +73,31 @@ class DocumentReview(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class GenerationSettings(BaseModel):
+    """How a scenario's rows are made. Every field is optional; unset means Studio's default."""
+
+    method: Literal["auto", "direct", "codegen"] = Field(
+        default="auto",
+        description=(
+            "auto: the AI writes code for tables with more rows than codegenThreshold and writes "
+            "the rows itself otherwise. direct: the AI writes every row. codegen: the AI writes "
+            "code for every table. Free-text columns are always written by the AI."
+        ),
+    )
+    codegen_threshold: int = Field(default=500, ge=1, le=1_000_000, alias="codegenThreshold")
+    rows_per_call: Optional[int] = Field(
+        default=None, ge=1, le=100, alias="rowsPerCall",
+        description="Rows the AI writes per request (default 50). Fewer is slower but can be more careful.",
+    )
+    temperature: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    top_p: Optional[float] = Field(default=None, ge=0.0, le=1.0, alias="topP")
+    top_k: Optional[int] = Field(default=None, ge=1, le=500, alias="topK")
+    max_tokens: Optional[int] = Field(default=None, ge=256, le=200_000, alias="maxTokens")
+    seed: Optional[int] = Field(default=None, ge=0, le=2**31 - 1)
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+
+
 class ScenarioConfiguration(BaseModel):
     title: str = Field(description="Title of the synthetic data scenario")
     description: str = Field(description="Summary description of what the dataset models")
@@ -127,6 +152,10 @@ class ScenarioConfiguration(BaseModel):
         default=True,
         alias="autoFix",
         description="Generate rows that break a check again (up to twice), telling the model what to fix.",
+    )
+    generation: Optional[GenerationSettings] = Field(
+        default=None,
+        description="How rows are made (AI-written rows or AI-written code) and model settings for this scenario. Set by the user; leave unset.",
     )
     evaluations: Dict[str, EvaluationSetting] = Field(
         default_factory=dict,
@@ -284,6 +313,8 @@ class JobStats(BaseModel):
     files_kept: bool = Field(default=False, alias="filesKept")
     # Auto-fix totals: rows generated again (each try counted), rows fixed, rows that still break a check.
     auto_fix: Optional[Dict[str, int]] = Field(default=None, alias="autoFix")
+    # Per table, the columns written by AI-written code instead of row by row.
+    code_columns: Dict[str, List[str]] = Field(default_factory=dict, alias="codeColumns")
     # Set when the evaluations were run again on the saved files (ISO time).
     retested_at: Optional[str] = Field(default=None, alias="retestedAt")
 

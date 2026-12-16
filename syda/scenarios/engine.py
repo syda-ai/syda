@@ -20,6 +20,7 @@ from typing import (
     Set,
     Tuple,
     Union,
+    cast,
 )
 
 import ast
@@ -647,8 +648,15 @@ class ScenarioEngine:
         total_enrichment_rows = sum(
             len(plan.tables[table]) for table in enrichment_schemas
         )
-        completed_enrichment_rows = 0
+        progress = {"done": 0}
+
+        def advance(rows: int, table: str) -> None:
+            progress["done"] += rows
+            if progress_callback:
+                progress_callback(progress["done"], total_enrichment_rows, table)
+
         repairs: Dict[str, Dict[str, int]] = {}
+        code_columns: Dict[str, List[str]] = {}
 
         # Shared tables come first: workflow rows are generated knowing the catalog row they pick.
         for catalog in definition.catalogs:
@@ -663,45 +671,12 @@ class ScenarioEngine:
                 if prompts and catalog.table in prompts
                 else _catalog_prompt(definition, catalog.table, catalog.rows)
             )
-            label_field = _first_text_field(schema, set())
-            made: List[str] = []
-            parts = []
-            for start in range(0, len(contexts), context_batch_size):
-                chunk_contexts = contexts[start : start + context_batch_size]
-                chunk_keys = [item["rowKey"] for item in chunk_contexts]
-                request_schema = {
-                    _ROW_KEY_FIELD: {
-                        "type": "text",
-                        "description": "Copy the rowKey from the matching context exactly.",
-                        "constraints": {"enum": chunk_keys},
-                    },
-                    **schema,
-                }
-                already = (
-                    f"\n\nRows already made (don't repeat them): {'; '.join(made[-150:])}"
-                    if made else ""
-                )
-                request_kwargs = dict(kwargs)
-                request_kwargs["batch_size"] = len(chunk_contexts)
-                enriched = self.generator.generate_for_schemas(
-                    schemas={catalog.table: request_schema},
-                    prompts={catalog.table: _scenario_enrichment_prompt(base_prompt, chunk_contexts) + already},
-                    sample_sizes={catalog.table: len(chunk_contexts)},
-                    **request_kwargs,
-                )
-                if catalog.table not in enriched:
-                    raise ValueError(f"Generator did not return shared table '{catalog.table}'.")
-                part = enriched[catalog.table]
-                self._validate_enrichment_chunk(catalog.table, schema, chunk_keys, part)
-                parts.append(part)
-                if label_field:
-                    made.extend(str(value) for value in part[label_field].tolist() if not _is_missing(value))
-                completed_enrichment_rows += len(chunk_contexts)
-                if progress_callback:
-                    progress_callback(completed_enrichment_rows, total_enrichment_rows, catalog.table)
+            generated = self._enrich_rows(
+                catalog.table, schema, contexts, base_prompt, kwargs, context_batch_size,
+                advance, code_columns, shared=True,
+            )
             tables[catalog.table] = self._merge_enrichment_table(
-                definition, catalog.table, ledger, schema, row_keys,
-                pd.concat(parts, ignore_index=True), metadata=[],
+                definition, catalog.table, ledger, schema, row_keys, generated, metadata=[],
             )
 
         for step_index, step in enumerate(definition.steps):
@@ -721,58 +696,15 @@ class ScenarioEngine:
                 step.table,
                 row_keys,
             )
-            parts: List[pd.DataFrame] = []
-            for start in range(0, len(contexts), context_batch_size):
-                chunk_contexts = contexts[start : start + context_batch_size]
-                chunk_keys = [item["rowKey"] for item in chunk_contexts]
-                request_schema = {
-                    _ROW_KEY_FIELD: {
-                        "type": "text",
-                        "description": (
-                            "Copy the rowKey from the matching context exactly."
-                        ),
-                        "constraints": {"enum": chunk_keys},
-                    },
-                    **schema,
-                }
-                base_prompt = (
-                    prompts[step.table]
-                    if prompts and step.table in prompts
-                    else _scenario_prompt(definition, step.table, plan.path_counts)
-                )
-                request_prompt = _scenario_enrichment_prompt(
-                    base_prompt,
-                    chunk_contexts,
-                )
-                request_kwargs = dict(kwargs)
-                request_kwargs["batch_size"] = len(chunk_contexts)
-                enriched = self.generator.generate_for_schemas(
-                    schemas={step.table: request_schema},
-                    prompts={step.table: request_prompt},
-                    sample_sizes={step.table: len(chunk_contexts)},
-                    **request_kwargs,
-                )
-                if step.table not in enriched:
-                    raise ValueError(
-                        f"Generator did not return scenario table '{step.table}'."
-                    )
-                part = enriched[step.table]
-                self._validate_enrichment_chunk(
-                    step.table,
-                    schema,
-                    chunk_keys,
-                    part,
-                )
-                parts.append(part)
-                completed_enrichment_rows += len(chunk_contexts)
-                if progress_callback:
-                    progress_callback(
-                        completed_enrichment_rows,
-                        total_enrichment_rows,
-                        step.table,
-                    )
-
-            generated = pd.concat(parts, ignore_index=True)
+            base_prompt = (
+                prompts[step.table]
+                if prompts and step.table in prompts
+                else _scenario_prompt(definition, step.table, plan.path_counts)
+            )
+            generated = self._enrich_rows(
+                step.table, schema, contexts, base_prompt, kwargs, context_batch_size,
+                advance, code_columns,
+            )
             ledger = tables[step.table]
             tables[step.table] = self._merge_enrichment_table(
                 definition,
@@ -804,6 +736,7 @@ class ScenarioEngine:
             pathCounts=plan.path_counts,
             violations=violations,
             repairs=repairs,
+            code_columns=code_columns,
         )
         if violations:
             raise ScenarioValidationError(result)
@@ -2137,6 +2070,126 @@ class ScenarioEngine:
             )
         return contexts
 
+    def _wants_code(self, rows: int) -> bool:
+        """Whether a table of ``rows`` rows gets model-written code (generation mode / threshold)."""
+        if not callable(getattr(self.generator, "generate_columns_with_code", None)):
+            return False
+        config = getattr(self.generator, "model_config", None)
+        mode = getattr(config, "generation_mode", "direct")
+        if mode == "codegen":
+            return True
+        if mode == "auto":
+            threshold = getattr(config, "codegen_threshold", 500)
+            return isinstance(threshold, int) and rows > threshold
+        return False
+
+    def _fill_with_code(
+        self,
+        table: str,
+        schema: Mapping[str, Any],
+        contexts: Sequence[Mapping[str, Any]],
+        base_prompt: str,
+    ) -> Tuple[Optional[pd.DataFrame], Dict[str, Any]]:
+        """Fill what code can fill; returns (row key + those fields, the schema left for the model)."""
+        fields = list(_schema_fields(schema))
+        try:
+            frame, left, _ = self.generator.generate_columns_with_code(  # type: ignore[union-attr]
+                table, dict(schema), _code_context_frame(contexts, fields), prompt=base_prompt,
+            )
+        except Exception as error:  # the model or the sandbox failed: fall back to the model
+            print(f"[syda] Code-gen for '{table}' failed ({error}); the model fills it row by row.")
+            return None, dict(schema)
+        accepted = [
+            field for field in fields
+            if field not in left and field in frame.columns
+            and _code_values_usable(frame[field], schema[field])
+        ]
+        if not accepted:
+            return None, dict(schema)
+        part = frame[accepted].copy()
+        part.insert(0, _ROW_KEY_FIELD, [str(item["rowKey"]) for item in contexts])
+        return part, {name: value for name, value in schema.items() if name not in accepted}
+
+    def _enrich_rows(
+        self,
+        table: str,
+        schema: Mapping[str, Any],
+        contexts: List[Dict[str, Any]],
+        base_prompt: str,
+        kwargs: Mapping[str, Any],
+        batch_size: int,
+        advance: Callable[[int, str], None],
+        code_columns: Dict[str, List[str]],
+        *,
+        shared: bool = False,
+    ) -> pd.DataFrame:
+        """The row key and ``schema``'s fields for each row context.
+
+        Large tables (see ``_wants_code``) get model-written code for the fields
+        code can fill; the rest (free text) go to the model in chunks, with the
+        code's values added to each row's context so the text matches them.
+        """
+        code_part: Optional[pd.DataFrame] = None
+        model_schema: Dict[str, Any] = dict(schema)
+        if contexts and self._wants_code(len(contexts)):
+            code_part, model_schema = self._fill_with_code(table, schema, contexts, base_prompt)
+        if code_part is not None:
+            code_columns[table] = [c for c in code_part.columns if c != _ROW_KEY_FIELD]
+            by_key = code_part.set_index(_ROW_KEY_FIELD).to_dict(orient="index")
+            contexts = [
+                {**item, "currentRow": {**item.get("currentRow", {}), **{
+                    k: _json_safe(v) for k, v in by_key.get(str(item["rowKey"]), {}).items() if not _is_missing(v)
+                }}}
+                for item in contexts
+            ]
+
+        if not _schema_fields(model_schema):
+            advance(len(contexts), table)
+            return cast(pd.DataFrame, code_part)
+
+        label_field = _first_text_field(model_schema, set()) if shared else None
+        made: List[str] = []
+        parts: List[pd.DataFrame] = []
+        for start in range(0, len(contexts), batch_size):
+            chunk_contexts = contexts[start : start + batch_size]
+            chunk_keys = [item["rowKey"] for item in chunk_contexts]
+            request_schema = {
+                _ROW_KEY_FIELD: {
+                    "type": "text",
+                    "description": "Copy the rowKey from the matching context exactly.",
+                    "constraints": {"enum": chunk_keys},
+                },
+                **model_schema,
+            }
+            already = (
+                f"\n\nRows already made (don't repeat them): {'; '.join(made[-150:])}"
+                if made else ""
+            )
+            request_kwargs = dict(kwargs)
+            request_kwargs["batch_size"] = len(chunk_contexts)
+            enriched = self.generator.generate_for_schemas(  # type: ignore[union-attr]
+                schemas={table: request_schema},
+                prompts={table: _scenario_enrichment_prompt(base_prompt, chunk_contexts) + already},
+                sample_sizes={table: len(chunk_contexts)},
+                **request_kwargs,
+            )
+            if table not in enriched:
+                kind = "shared table" if shared else "scenario table"
+                raise ValueError(f"Generator did not return {kind} '{table}'.")
+            part = enriched[table]
+            self._validate_enrichment_chunk(table, model_schema, chunk_keys, part)
+            parts.append(part)
+            if label_field:
+                made.extend(str(value) for value in part[label_field].tolist() if not _is_missing(value))
+            advance(len(chunk_contexts), table)
+
+        model_part = pd.concat(parts, ignore_index=True)
+        if code_part is None:
+            return model_part
+        model_part = model_part[[_ROW_KEY_FIELD, *_schema_fields(model_schema)]].copy()
+        model_part[_ROW_KEY_FIELD] = model_part[_ROW_KEY_FIELD].astype(str)
+        return code_part.merge(model_part, on=_ROW_KEY_FIELD, how="left")
+
     @staticmethod
     def _catalog_contexts(
         definition: ScenarioDefinition,
@@ -2616,3 +2669,45 @@ class ScenarioEngine:
             if len(errors) > 10:
                 details += f"; and {len(errors) - 10} more"
             raise ValueError(f"Scenario integrity validation failed: {details}.")
+
+
+
+def _code_context_frame(contexts: Sequence[Mapping[str, Any]], fill_fields: Sequence[str]) -> pd.DataFrame:
+    """One row per context, with the fields model-written code may read.
+
+    The row's own known values keep their names; ``scenario_path`` is the
+    row's path; fields of linked records are ``<table>.<field>`` (the latest
+    record of each table).
+    """
+    fill = set(fill_fields)
+    rows = []
+    for item in contexts:
+        row: Dict[str, Any] = {}
+        if item.get("scenarioPath") is not None:
+            row["scenario_path"] = item["scenarioPath"]
+        for field, value in (item.get("currentRow") or {}).items():
+            if field not in fill:
+                row[field] = value
+        for linked_table, records in (item.get("knownRecords") or {}).items():
+            if linked_table == item.get("currentTable") or not records:
+                continue
+            for field, value in records[-1].items():
+                row[f"{linked_table}.{field}"] = value
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def _code_values_usable(values: pd.Series, spec: Any) -> bool:
+    """Whether code's values for a field can be kept: some values, allowed enum values, no
+    blanks in a required field."""
+    present = [value for value in values.tolist() if not _is_missing(value)]
+    if not present:
+        return False
+    constraints = spec.get("constraints", {}) if isinstance(spec, Mapping) else {}
+    enum = constraints.get("enum") or (spec.get("enum") if isinstance(spec, Mapping) else None)
+    if enum and any(value not in enum for value in present):
+        return False
+    required = constraints.get("nullable") is False or constraints.get("not_null") or (
+        isinstance(spec, Mapping) and spec.get("required") is True
+    )
+    return not (required and len(present) < len(values))

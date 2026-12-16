@@ -865,6 +865,8 @@ class ScenarioGenerationResult(BaseModel):
     # Per table, with repair_attempts: rows generated again ("retried", counting each try),
     # rows that broke a check and now pass ("fixed"), and rows that still break one ("stillFailing").
     repairs: Dict[str, Dict[str, int]] = Field(default_factory=dict)
+    # Per table, the columns filled by model-written code instead of row-by-row model calls.
+    code_columns: Dict[str, List[str]] = Field(default_factory=dict)
 
     model_config = ConfigDict(
         arbitrary_types_allowed=True,

@@ -4,6 +4,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { StatusBadge } from "~/components/studio/status";
 import { failedMustPass, mustPassLabel, withheldBy as filesWithheldBy } from "~/lib/evaluations";
 import type { JobStats, ScenarioConfiguration } from "~/lib/studio-types";
+import { codeColumnsSummary } from "~/lib/generation-settings";
 
 type RunQualitySummaryProps = {
   stats?: JobStats;
@@ -88,6 +89,7 @@ export function RunQualitySummary({
         {stats.autoFix.stillFailing ? `, ${stats.autoFix.stillFailing.toLocaleString()} still break a check` : ""}.
       </p>
     )}
+    {codeColumnsSummary(stats.codeColumns) && <p className="text-xs text-muted-foreground">{codeColumnsSummary(stats.codeColumns)}</p>}
     {unchecked.length > 0 && <p className="text-xs text-muted-foreground">Not evaluated: {unchecked.map(m => m.label).join(" · ")}</p>}
   </section>;
 }

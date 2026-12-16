@@ -846,6 +846,31 @@ def _no_external_resources(url, *args, **kwargs):
     raise ValueError("Linked documents cannot load external resources")
 
 
+def generation_options(scenario) -> tuple[dict, dict]:
+    """ModelConfig settings and scenario-engine arguments from a scenario's generation settings.
+
+    Unset settings keep Studio's defaults (and the connection's temperature and top-p).
+    Max output tokens never go above the server's limit (GENERATION_MAX_TOKENS).
+    """
+    chosen = scenario.generation
+    cap = model_max_tokens()
+    settings: dict = {"max_tokens": cap}
+    engine: dict = {}
+    if chosen is None:
+        return settings, engine
+    settings["generation_mode"] = chosen.method
+    settings["codegen_threshold"] = chosen.codegen_threshold
+    if chosen.max_tokens is not None:
+        settings["max_tokens"] = min(chosen.max_tokens, cap)
+    for field in ("temperature", "top_p", "top_k", "seed"):
+        value = getattr(chosen, field)
+        if value is not None:
+            settings[field] = value
+    if chosen.rows_per_call is not None:
+        engine["batch_size"] = chosen.rows_per_call
+    return settings, engine
+
+
 def _fill_document_copies(dfs: Dict[str, pd.DataFrame], schemas: Dict[str, Any]) -> None:
     """Fill the values documents copy from their row's tables, e.g. an invoice's customer name.
 
@@ -1120,9 +1145,10 @@ def run_generation(
             })
 
     # The provider is fixed when the run is submitted, even if settings change.
+    settings, engine_kwargs = generation_options(scenario)
     if provider["id"] != "offline":
         # Prompts and model endpoints come from users, so model-written code runs isolated.
-        model_cfg = provider_model_config(provider, batch_size=10, max_tokens=model_max_tokens(), codegen_sandbox=True)
+        model_cfg = provider_model_config(provider, batch_size=10, codegen_sandbox=True, **settings)
         generator = SyntheticDataGenerator(model_config=model_cfg)
     else:
         generator = _LocalTableGenerator()
@@ -1130,6 +1156,7 @@ def run_generation(
         result = ScenarioEngine(generator).generate(
             definition,
             scenario.record_count,
+            generation_kwargs=engine_kwargs,
             progress_callback=report_generation_progress,
             repair_attempts=AUTO_FIX_ATTEMPTS if scenario.auto_fix and provider["id"] != "offline" else 0,
         )
@@ -1185,6 +1212,7 @@ def run_generation(
             key: sum(table.get(key, 0) for table in result.repairs.values())
             for key in ("retried", "fixed", "stillFailing")
         } if result.repairs else None,
+        codeColumns=result.code_columns,
     )
 
     stats.files_kept = True

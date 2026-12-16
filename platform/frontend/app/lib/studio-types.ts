@@ -24,6 +24,23 @@ export interface ScenarioConfiguration {
   documentReviews?: DocumentReview[];
   /** Generate rows that break a check again (up to twice). On unless false. */
   autoFix?: boolean;
+  /** How rows are made and model settings for this scenario; unset fields keep Studio's defaults. */
+  generation?: GenerationSettings;
+}
+
+export type GenerationMethod = "auto" | "direct" | "codegen";
+
+export interface GenerationSettings {
+  /** auto: AI-written code for tables over codegenThreshold rows; direct: the AI writes every row; codegen: code for every table. */
+  method?: GenerationMethod;
+  codegenThreshold?: number;
+  /** Rows the AI writes per request (default 50). */
+  rowsPerCall?: number | null;
+  temperature?: number | null;
+  topP?: number | null;
+  topK?: number | null;
+  maxTokens?: number | null;
+  seed?: number | null;
 }
 
 export interface DocumentReview { name: string; table: string; rule: string; sample?: number }
@@ -85,6 +102,8 @@ export interface JobStats {
   filesKept?: boolean;
   /** Auto-fix totals: rows generated again (each try counted), fixed, and still breaking a check. */
   autoFix?: { retried: number; fixed: number; stillFailing: number } | null;
+  /** Per table, the columns written by AI-written code instead of row by row. */
+  codeColumns?: Record<string, string[]>;
   /** When the evaluations were last run again on the saved files. */
   retestedAt?: string | null;
 }

@@ -384,3 +384,16 @@ def test_oversized_chunks_are_split_and_retried(monkeypatch):
         server.shutdown(); server.server_close()
     assert result.values["id"] == list(range(1, 24))
     assert max(s for s in seen_sizes if s <= 5) <= 5 and 23 in seen_sizes
+
+
+def test_runner_refuses_a_negative_content_length(runner_service):
+    import socket as _socket
+
+    path = runner_service()
+    sock = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+    sock.settimeout(5)
+    sock.connect(path)
+    sock.sendall(b"POST /v1/run HTTP/1.1\r\nHost: x\r\nContent-Length: -1\r\n\r\n")
+    status_line = sock.recv(200).split(b"\r\n", 1)[0]
+    sock.close()
+    assert b" 400 " in status_line + b" "

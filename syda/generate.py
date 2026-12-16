@@ -63,6 +63,12 @@ def _stream_fmt(path: str) -> str:
     return "json" if path.endswith(".json") else "csv"
 
 
+class _SchemaAnalysis(__import__("pydantic").BaseModel):
+    """The model's code-gen answer: generator source per simple column, and semantic columns."""
+    simple: Dict[str, str]
+    semantic: List[str]
+
+
 def _slim(df: "pd.DataFrame", fk_cols: Optional[set], schema: dict) -> "pd.DataFrame":
     """Return df reduced to fk_cols, or an empty-schema frame if none needed."""
     if fk_cols:
@@ -624,7 +630,7 @@ class SyntheticDataGenerator:
 
         _eff_mode = self.model_config.generation_mode
         if _eff_mode == 'auto':
-            _eff_mode = 'direct' if sample_size <= 500 else 'codegen'
+            _eff_mode = 'direct' if sample_size <= self.model_config.codegen_threshold else 'codegen'
 
         stream_path: Optional[str] = None
         if output_dir and sample_size > _STREAM_THRESHOLD and _eff_mode == 'direct':
@@ -1127,42 +1133,21 @@ class SyntheticDataGenerator:
             return 100
         return 200
 
-    def _analyze_and_generate_code(
+    def _codegen_prompt(
         self, table_schema: Dict, metadata: Dict, table_description: Optional[str], schema_name: str,
-        user_prompt: str = "",
-        cache: Optional["CodegenCache"] = None,
-        table_report: Optional["TableReport"] = None,
-    ) -> List[str]:
+        user_prompt: str = "", skip: Optional[set] = None,
+        row_fields: Optional[Dict[str, List[Any]]] = None,
+    ) -> str:
+        """The code-gen analysis prompt for the columns of ``table_schema`` not in ``skip``.
+
+        ``row_fields`` maps fields each row already holds to a few example values;
+        generator functions may read them (``row["field"]``) to stay consistent.
         """
-        LLM analysis call for code-gen mode: classifies columns as simple or semantic,
-        generates Python functions for simple columns, returns list of semantic column names.
-        """
-        from pydantic import BaseModel as _PydanticBase
-        try:
-            from pydantic_ai import ModelRetry
-        except ImportError:
-            ModelRetry = None
-
-        class SchemaAnalysis(_PydanticBase):
-            simple: Dict[str, str]
-            semantic: List[str]
-
-        # Columns that already have generators registered (FK samplers set up by
-        # apply_foreign_keys before this call) must be excluded from code-gen — we
-        # must not overwrite them with LLM-generated code.
-        pre_registered = set(self.generator_manager.column_generators.keys())
-
-        # Columns explicitly marked force_llm: true in schema are always semantic —
-        # skip them in the code-gen analysis prompt and add directly to semantic_cols.
-        forced_semantic = {
-            col for col, meta in metadata.items()
-            if meta.get("force_llm") and col not in pre_registered
-        }
-
+        skip = skip or set()
         col_descriptions = []
         for col_name, col_type in table_schema.items():
-            if col_name in pre_registered or col_name in forced_semantic:
-                continue  # FK or force_llm — skip code-gen analysis
+            if col_name in skip:
+                continue
             col_type_str = col_type if isinstance(col_type, str) else col_type.get('type', 'text')
             parts = [f"- {col_name} ({col_type_str})"]
             if col_name in metadata:
@@ -1180,12 +1165,24 @@ class SyntheticDataGenerator:
             f"\nUser description / constraints for this table:\n{user_prompt}\n"
             if user_prompt else ""
         )
-        analysis_prompt = f"""Analyze this database schema and classify each column for synthetic data generation.
+        row_fields_section = ""
+        if row_fields:
+            lines = [
+                f"  - {name}: e.g. {', '.join(repr(v) for v in examples[:3])}"
+                for name, examples in row_fields.items()
+            ]
+            row_fields_section = (
+                "\nEach row already holds these fields (read them as row[\"field\"]). "
+                "Make every generated value consistent with them: for example a "
+                "denied claim gets a denial reason, amounts fit the row's plan, "
+                "dates follow the row's dates.\n" + "\n".join(lines) + "\n"
+            )
+        return f"""Analyze this database schema and classify each column for synthetic data generation.
 
 Table: {table_description or schema_name}
 Columns:
 {chr(10).join(col_descriptions)}
-{user_prompt_section}
+{user_prompt_section}{row_fields_section}
 Classify each column as:
 - "simple": can be generated with a Python function (IDs, dates, enums, emails, phones, codes, numbers, booleans)
 - "semantic": requires LLM to be meaningful (clinical notes, diagnoses, narratives, free-text descriptions, summaries, doctor observations — any column where random text is gibberish)
@@ -1213,8 +1210,15 @@ Return valid JSON exactly:
 
 Every column must appear in exactly one list."""
 
+    def _request_codegen(self, prompt: str) -> Tuple["_SchemaAnalysis", int, int]:
+        """Ask the model for generator functions; returns (analysis, input tokens, output tokens)."""
+        try:
+            from pydantic_ai import ModelRetry
+        except ImportError:
+            ModelRetry = None
+
         agent = self.llm_client.create_agent(
-            output_type=SchemaAnalysis,
+            output_type=_SchemaAnalysis,
             system_prompt=(
                 "You are a code generation assistant that writes Python generator functions "
                 "for synthetic database column values."
@@ -1224,7 +1228,7 @@ Every column must appear in exactly one list."""
 
         if ModelRetry is not None:
             @cast(Any, agent).output_validator
-            def _validate_code(output: SchemaAnalysis) -> SchemaAnalysis:
+            def _validate_code(output: _SchemaAnalysis) -> _SchemaAnalysis:
                 for col_name, code in output.simple.items():
                     try:
                         compile(code, '<string>', 'exec')
@@ -1233,6 +1237,72 @@ Every column must appear in exactly one list."""
                             f"Syntax error in generator for '{col_name}': {e}. Fix the Python code."
                         )
                 return output
+
+        self._wait_for_global_backoff()
+        result = agent.run_sync(prompt, model_settings=self.llm_client.get_model_settings())
+        in_tok = out_tok = 0
+        try:
+            usage = result.usage
+            in_tok = (getattr(usage, 'input_tokens', None) or 0) if usage else 0
+            out_tok = (getattr(usage, 'output_tokens', None) or 0) if usage else 0
+        except Exception:
+            pass
+        return cast(_SchemaAnalysis, result.output), in_tok, out_tok
+
+    @staticmethod
+    def _compile_generators(simple_source: Dict[str, str], sandboxed: bool) -> Tuple[Dict[str, Any], List[str]]:
+        """Callables for each generator's source, and the columns whose code was unusable."""
+        fns: Dict[str, Any] = {}
+        failed: List[str] = []
+        for col_name, code in simple_source.items():
+            if sandboxed:
+                try:
+                    fns[col_name] = SandboxedColumnGenerator(col_name, code)
+                except UnsafeGeneratorError as e:
+                    print(f"[syda] Warning: generator for '{col_name}' rejected by the sandbox ({e}), falling back to LLM")
+                    failed.append(col_name)
+                continue
+            ns: Dict[str, Any] = {}
+            try:
+                exec(code, ns)  # noqa: S102
+                fn = ns.get(f"generate_{col_name}") or next(
+                    (v for v in ns.values() if callable(v)), None
+                )
+                if fn:
+                    fns[col_name] = _mark_codegen(fn)
+                else:
+                    failed.append(col_name)
+            except Exception as e:
+                print(f"[syda] Warning: generator for '{col_name}' failed at runtime ({e}), falling back to LLM")
+                failed.append(col_name)
+        return fns, failed
+
+    def _analyze_and_generate_code(
+        self, table_schema: Dict, metadata: Dict, table_description: Optional[str], schema_name: str,
+        user_prompt: str = "",
+        cache: Optional["CodegenCache"] = None,
+        table_report: Optional["TableReport"] = None,
+    ) -> List[str]:
+        """
+        LLM analysis call for code-gen mode: classifies columns as simple or semantic,
+        generates Python functions for simple columns, returns list of semantic column names.
+        """
+        # Columns that already have generators registered (FK samplers set up by
+        # apply_foreign_keys before this call) must be excluded from code-gen — we
+        # must not overwrite them with LLM-generated code.
+        pre_registered = set(self.generator_manager.column_generators.keys())
+
+        # Columns explicitly marked force_llm: true in schema are always semantic —
+        # skip them in the code-gen analysis prompt and add directly to semantic_cols.
+        forced_semantic = {
+            col for col, meta in metadata.items()
+            if meta.get("force_llm") and col not in pre_registered
+        }
+
+        analysis_prompt = self._codegen_prompt(
+            table_schema, metadata, table_description, schema_name,
+            user_prompt=user_prompt, skip=pre_registered | forced_semantic,
+        )
 
         # ── Cache lookup ─────────────────────────────────────────────────────
         schema_hash = table_report.schema_hash if table_report else ""
@@ -1267,11 +1337,8 @@ Every column must appear in exactly one list."""
             ]
             from_cache = True
         else:
-            model_settings = self.llm_client.get_model_settings()
             try:
-                self._wait_for_global_backoff()
-                result = agent.run_sync(analysis_prompt, model_settings=model_settings)
-                analysis = cast(SchemaAnalysis, result.output)
+                analysis, in_tok, out_tok = self._request_codegen(analysis_prompt)
             except Exception as e:
                 print(
                     f"[syda] Warning: code-gen analysis failed for '{schema_name}' ({e}). "
@@ -1286,34 +1353,9 @@ Every column must appear in exactly one list."""
             semantic_cols = sorted(forced_semantic) + semantic_cols
             from_cache = False
 
-            try:
-                usage = result.usage
-                in_tok = (getattr(usage, 'input_tokens', None) or 0) if usage else 0
-                out_tok = (getattr(usage, 'output_tokens', None) or 0) if usage else 0
-            except Exception:
-                pass
-
-            # Exec source strings to get callables
-            simple_fns = {}
-            for col_name, code in simple_source.items():
-                if sandboxed:
-                    try:
-                        simple_fns[col_name] = SandboxedColumnGenerator(col_name, code)
-                    except UnsafeGeneratorError as e:
-                        print(f"[syda] Warning: generator for '{col_name}' rejected by the sandbox ({e}), falling back to LLM")
-                        semantic_cols.append(col_name)
-                    continue
-                ns: Dict[str, Any] = {}
-                try:
-                    exec(code, ns)  # noqa: S102
-                    fn = ns.get(f"generate_{col_name}") or next(
-                        (v for v in ns.values() if callable(v)), None
-                    )
-                    if fn:
-                        simple_fns[col_name] = _mark_codegen(fn)
-                except Exception as e:
-                    print(f"[syda] Warning: generator for '{col_name}' failed at runtime ({e}), falling back to LLM")
-                    semantic_cols.append(col_name)
+            # Source strings to callables (sandboxed or in-process)
+            simple_fns, failed = self._compile_generators(simple_source, sandboxed)
+            semantic_cols.extend(failed)
 
             if cache and schema_hash:
                 cache.save(
@@ -1435,6 +1477,90 @@ Every column must appear in exactly one list."""
             )
 
         return all_values
+
+    def generate_columns_with_code(
+        self,
+        table_name: str,
+        schema: Dict[str, Any],
+        rows: pd.DataFrame,
+        prompt: str = "",
+    ) -> Tuple[pd.DataFrame, List[str], Dict[str, str]]:
+        """Fill the columns of ``schema`` for ``rows`` with model-written Python functions.
+
+        ``rows`` already holds context fields the functions may read
+        (``row["field"]``), such as the values the scenario engine has set for
+        each row. One model call writes the functions; they then run over every
+        row, in the sandbox when ``codegen_sandbox`` (or SYDA_CODEGEN_SANDBOX) is on.
+
+        Returns ``(frame, left_for_model, sources)``: ``frame`` is ``rows`` with the
+        columns filled by code; ``left_for_model`` lists the columns that still need
+        the model row by row (free text, ``force_llm`` columns, or code that failed);
+        ``sources`` maps each filled column to its function's code.
+        """
+        table_schema, metadata, description, *_ = self.schema_loader.load_schema(dict(schema))
+        forced = {col for col, meta in metadata.items() if meta.get("force_llm")}
+
+        row_fields: Dict[str, List[Any]] = {}
+        for column in rows.columns:
+            if column in table_schema:
+                continue
+            examples: List[Any] = []
+            for value in rows[column].tolist():
+                if value is None or (isinstance(value, float) and math.isnan(value)):
+                    continue
+                shown = value if not isinstance(value, str) else value[:60]
+                if shown not in examples:
+                    examples.append(shown)
+                if len(examples) == 3:
+                    break
+            if examples:
+                row_fields[str(column)] = examples
+
+        analysis, _, _ = self._request_codegen(self._codegen_prompt(
+            table_schema, metadata, description, table_name,
+            user_prompt=prompt, skip=forced, row_fields=row_fields,
+        ))
+        sources = {
+            col: code for col, code in analysis.simple.items()
+            if col in table_schema and col not in forced
+        }
+        sandboxed = sandbox_enabled(getattr(self.model_config, "codegen_sandbox", False))
+        fns, failed = self._compile_generators(sources, sandboxed)
+
+        frame = rows.copy().reset_index(drop=True).astype(object)
+        for column in table_schema:
+            if column not in frame.columns:
+                frame[column] = None
+        order = [col for col in table_schema if col in fns]
+        if sandboxed:
+            result = run_sandboxed_generators(frame, [fns[col] for col in order])
+            for col in order:
+                if col in result.values:
+                    frame[col] = result.values[col]
+                else:
+                    print(f"[syda] Warning: generator for '{col}' failed in the sandbox: {result.errors.get(col)}")
+                    failed.append(col)
+        else:
+            for col in order:
+                try:
+                    frame[col] = frame.apply(lambda row, g=fns[col], c=col: g(row, c), axis=1)
+                except Exception as e:
+                    print(f"[syda] Warning: generator for '{col}' failed: {e}")
+                    failed.append(col)
+
+        filled = [col for col in order if col not in failed]
+        if filled:
+            frame = self._apply_constraints(
+                frame,
+                {col: table_schema[col] for col in filled},
+                {col: metadata[col] for col in filled if col in metadata},
+            )
+        left = [col for col in table_schema if col not in filled]
+        print(
+            f"[syda] Code-gen for '{table_name}': {len(filled)} columns by code, "
+            f"{len(left)} left for the model, {len(frame):,} rows"
+        )
+        return frame, left, {col: sources[col] for col in filled}
 
     def _run_local_generation(self, table_schema: Dict, sample_size: int) -> pd.DataFrame:
         """Fill a DataFrame using registered column generators (code-gen mode simple columns)."""
@@ -1610,7 +1736,7 @@ Every column must appear in exactly one list."""
         # Resolve generation mode
         mode = self.model_config.generation_mode
         if mode == 'auto':
-            mode = 'direct' if sample_size <= 500 else 'codegen'
+            mode = 'direct' if sample_size <= self.model_config.codegen_threshold else 'codegen'
 
         effective_retries = max_retries if max_retries is not None else self.model_config.max_retries
 

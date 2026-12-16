@@ -155,6 +155,22 @@ and binding targets cannot write to those fields. Referenced parent identities m
 also remain non-null and globally unique so every child foreign key identifies
 exactly one parent row in the same scenario instance.
 
+## Code-gen for large scenario tables
+
+The generator's `generation_mode` applies to scenarios too. In `auto` mode a scenario table with more rows than `codegen_threshold` (default 500) uses model-written code; `codegen` uses code for every table; `direct` never does.
+
+For such a table the model makes one call that writes a Python function per column it can fill with code (codes, numbers, dates, enums). Each function receives the row, which already holds what the engine knows about it: the row's own ledger values (keys, state, timestamps, path overrides), `scenario_path`, and fields of the records it links to as `<table>.<field>` (for example `row["Patient.age"]`). So a denied claim can get an amount of 0 and a paid one a real amount. The functions then run over every row, in the code-gen sandbox when `codegen_sandbox` is on.
+
+Free-text columns (notes, descriptions) still go to the model row by row, in batches, with the code's values added to each row's context so the text matches the numbers. A column whose code fails, returns nothing, or returns a value outside its enum also goes to the model; if the code call fails entirely, the table is generated row by row as before. `ScenarioGenerationResult.code_columns` lists, per table, the columns code made.
+
+```python
+generator = SyntheticDataGenerator(model_config=ModelConfig(
+    generation_mode="auto", codegen_threshold=500, codegen_sandbox=True,
+))
+result = ScenarioEngine(generator).generate(definition, instance_count=5_000)
+result.code_columns  # {"Claim": ["amount", "procedure_code"], "Patient": ["age"]}
+```
+
 ## Causal validation and rejected datasets
 
 Declare executable checks in `ScenarioDefinition.checks`. Free-text `rules` provide

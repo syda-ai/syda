@@ -51,9 +51,17 @@ class ModelConfig(BaseModel):
     generation_mode: Literal["auto", "direct", "codegen"] = Field(
         "auto",
         description=(
-            "'auto': direct when sample_size<=500, codegen otherwise. "
+            "'auto': direct when sample_size<=codegen_threshold, codegen otherwise. "
             "'direct': always use chunked LLM calls. "
             "'codegen': LLM writes Python generators, local code fills rows."
+        ),
+    )
+    codegen_threshold: int = Field(
+        500,
+        ge=1,
+        description=(
+            "In 'auto' mode, tables with more rows than this use code-gen. "
+            "The scenario engine applies it to each scenario table too."
         ),
     )
     codegen_sandbox: bool = Field(
