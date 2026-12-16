@@ -46,6 +46,24 @@ Used automatically for tables with > 500 rows (or when forced with `generation_m
 
 Simple columns run entirely locally with zero further LLM calls. For a table with 10,000 rows and 2 semantic columns out of 8 total, only 3 LLM calls are made regardless of row count (1 analysis + 2 semantic).
 
+### Running Generated Code Safely
+
+In code-gen mode the model's functions run as Python on the machine running syda. That is fine when you choose the model and write the prompt yourself. If other people supply prompts, schemas or model endpoints (for example, syda behind a web app or shared service), turn on the sandbox:
+
+```python
+ModelConfig(provider="openai", model_name="gpt-4o-mini", codegen_sandbox=True)
+# or set SYDA_CODEGEN_SANDBOX=1 in the environment
+```
+
+With the sandbox on, generated code never runs in the syda process:
+
+- It must pass a static check: only function definitions and imports from a small allowlist (`random`, `string`, `datetime`, `math`, `uuid`, `decimal`, `re`, ...); no private or dunder attributes, `eval`/`exec`/`open`/`getattr` and similar builtins. Rejected columns fall back to LLM generation.
+- It runs in a separate Python process with an empty environment, an empty working directory, CPU, memory and file-size limits, and no permission to start processes.
+- Before any generated code runs, that process denies file access, network access, new imports, subprocesses and `exec`/`compile` through a Python audit hook.
+- Values come back as JSON, never pickled.
+
+Limits are tunable with `SYDA_CODEGEN_SANDBOX_TIMEOUT` (seconds, default 120) and `SYDA_CODEGEN_SANDBOX_MEMORY_MB` (default 1024). Python-level checks are not a complete sandbox on their own; for stronger isolation, also run the worker under an OS-level sandbox such as gVisor, Kata Containers or nsjail. Syda Studio always enables the sandbox.
+
 ### Auto-Select
 
 `generation_mode="auto"` (the default) selects the mode based on row count:

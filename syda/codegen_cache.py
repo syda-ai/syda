@@ -54,26 +54,35 @@ class CodegenCache:
         prefix = f"{hint_table_name}_" if hint_table_name else ""
         return f"{prefix}{schema_hash}.py"
 
-    def load(self, schema_hash: str) -> Optional[Dict]:
-        """Return ``{"simple": {col: callable}, "simple_source": {col: str}}`` or None.
+    def load(self, schema_hash: str, execute: bool = True) -> Optional[Dict]:
+        """Return ``{"simple": {col: callable}, "simple_source": {col: str}, "module_source": str}`` or None.
 
         Globs for ``*{hash}.py`` so it works regardless of the table-name prefix.
         Columns not present in ``simple`` are treated as semantic by the caller.
+        With ``execute=False`` the file is only parsed, never run: ``simple`` is
+        empty and the caller runs ``module_source`` itself (e.g. in the sandbox).
         """
         matches = glob.glob(os.path.join(self.cache_dir, f"*{schema_hash}.py"))
         if not matches:
             return None
         try:
             source = open(matches[0]).read()
-            ns: Dict = {}
-            exec(source, ns)  # noqa: S102
+            simple_fns: Dict[str, Callable] = {}
+            if execute:
+                ns: Dict = {}
+                exec(source, ns)  # noqa: S102
 
-            # Collect generate_* callables
-            simple_fns: Dict[str, Callable] = {
-                name[len("generate_"):]: fn
-                for name, fn in ns.items()
-                if name.startswith("generate_") and callable(fn)
-            }
+                # Collect generate_* callables
+                simple_fns = {
+                    name[len("generate_"):]: fn
+                    for name, fn in ns.items()
+                    if name.startswith("generate_") and callable(fn)
+                }
+                for fn in simple_fns.values():
+                    try:
+                        fn._syda_codegen = True
+                    except AttributeError:
+                        pass
 
             # Extract per-function source via AST for ColumnReport / HTML report
             simple_source: Dict[str, str] = {}
@@ -93,7 +102,7 @@ class CodegenCache:
             except Exception:
                 pass
 
-            return {"simple": simple_fns, "simple_source": simple_source}
+            return {"simple": simple_fns, "simple_source": simple_source, "module_source": source}
         except Exception as e:
             print(f"[syda] Warning: codegen cache load failed ({e}), treating as cache miss")
             return None

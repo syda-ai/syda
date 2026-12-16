@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+- **Code-gen sandbox** — `ModelConfig(codegen_sandbox=True)` (or `SYDA_CODEGEN_SANDBOX=1`) runs model-written column generators in an isolated child process instead of `exec()` in the caller: a static allowlist check, an empty environment, CPU/memory/file-size/process limits, and an audit hook that denies file, network, import, subprocess and `exec` operations before any generated code runs. Values return as JSON. Use it whenever prompts, schemas or model endpoints come from someone other than the person running syda. The cached code-gen file is only parsed, never executed, in this mode. Syda Studio always enables it, because its users control both the prompt and the model endpoint.
+- **Separate code-gen runner** — `SYDA_CODEGEN_RUNNER_URL` (`unix://` or `http(s)://`) sends sandboxed generators to a runner service instead of a local child process; `python -m syda.codegen_runner_server` is a ready-made one. Rows go in chunks sized by `SYDA_CODEGEN_RUNNER_CHUNK_ROWS` / `SYDA_CODEGEN_RUNNER_MAX_REQUEST_BYTES`, in parallel, and chunks answered with HTTP 413 are split and retried, so runners with payload limits work. A runner that can't be reached fails the job instead of leaving empty columns. Optional bearer token via `SYDA_CODEGEN_RUNNER_TOKEN`.
+- **Code-gen policy** — `SYDA_CODEGEN_POLICY=strict` (default) keeps the static check and audit-hook lock-down; `isolated` allows any code and installed package and is honoured only with a separate runner that is itself set to `isolated`. `faker` and `numpy` are allowed in strict mode when installed, and `SYDA_CODEGEN_ALLOWED_IMPORTS` adds more.
+- **Studio Docker Compose** runs code-gen in a new `codegen-runner` container with no network, no secrets, a read-only filesystem, dropped capabilities and process/memory limits; the worker reaches it over a Unix socket.
+
+### Fixed
+- **Studio generation failed with model providers** — Studio built its model settings without an output token limit, so some SDKs fell back to 4096 tokens and cut 50-row scenario batches short; the model returned empty results and every run failed after retries. Studio now sets a limit (`GENERATION_MAX_TOKENS`, default 16384) for generation and the scenario agent.
+- **Code-gen columns were generated twice** — after `_run_local_generation` filled them, `apply_type_generators` ran the same generators again, overwriting the uniqueness and min/max fixes applied in between. Code-gen generators are now applied once.
+
+### Added
+- **Scenario engine** — deterministic, ledger-first generation for weighted multi-table business workflows, including exact path allocation, per-instance identity and foreign-key alignment, shared-value bindings, ordered timestamps, context-aware LLM enrichment, and post-generation integrity validation.
+- **`query_dataset` MCP tool** — chat with a generated dataset. Loads every `<table>.csv` in `output_dir` into an in-memory SQLite database and runs a single read-only `SELECT`/`WITH` query (writes, `ATTACH` and `PRAGMA` are denied by a SQLite authorizer; results capped at `max_rows`). Call without `sql` to list tables, columns and row counts. The assistant writes the SQL, so users can ask "what % of claims were denied?" or check quality (orphaned FKs, out-of-range values) in plain English.
+- **Dataset Q&A in the studio chat** — the scenario agent gets a `query_dataset` tool over the conversation's newest completed run (owned by the same user), so users can ask questions about generated data right in the chat. The logic lives in `syda/query.py`, which has no MCP dependency; the MCP server wraps it.
 
 ## [0.4.0] - 2026-08-08
 

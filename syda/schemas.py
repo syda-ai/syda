@@ -4,7 +4,7 @@ Contains Pydantic models used for data validation and configuration.
 """
 
 from pydantic import BaseModel, Field, model_validator, field_validator
-from typing import Dict, Optional, Any, Literal, List, Union, Set, Annotated
+from typing import ClassVar, Dict, Optional, Any, Literal, List, Union, Set, Annotated
 import re
 
 
@@ -54,6 +54,16 @@ class ModelConfig(BaseModel):
             "'auto': direct when sample_size<=500, codegen otherwise. "
             "'direct': always use chunked LLM calls. "
             "'codegen': LLM writes Python generators, local code fills rows."
+        ),
+    )
+    codegen_sandbox: bool = Field(
+        False,
+        description=(
+            "Run model-written code-gen functions in an isolated child process "
+            "(empty environment, no network or file access, CPU and memory limits) "
+            "instead of in-process. Turn this on whenever the people supplying "
+            "prompts or model endpoints are not the people running syda, e.g. a "
+            "shared service. SYDA_CODEGEN_SANDBOX=1 also turns it on."
         ),
     )
     max_workers: int = Field(
@@ -315,7 +325,7 @@ class Schema(BaseModel):
     fields: Dict[str, Union[str, Dict, SchemaField]] = Field(default_factory=dict)
     
     # Valid field types
-    VALID_TYPES: Set[str] = {
+    VALID_TYPES: ClassVar[Set[str]] = {
         # Core types
         'text', 'string', 'integer', 'int', 'float', 'number', 
         'boolean', 'bool', 'date', 'datetime', 'array', 'object',

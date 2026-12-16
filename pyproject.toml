@@ -12,11 +12,11 @@ authors = [
     {name = "Rama Krishna Kumar Lingamgunta", email = "ramkumar2606@gmail.com"}
 ]
 keywords = [
-    "synthetic data", 
-    "AI", 
-    "machine learning", 
-    "data generation", 
-    "testing", 
+    "synthetic data",
+    "AI",
+    "machine learning",
+    "data generation",
+    "testing",
     "privacy",
     "SQLAlchemy",
     "OpenAI",
@@ -35,8 +35,6 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.8",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -48,7 +46,7 @@ classifiers = [
     "Environment :: Console",
     "Framework :: Pydantic",
 ]
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 
 # Core runtime dependencies
 dependencies = [
@@ -84,7 +82,7 @@ dependencies = [
 [project.optional-dependencies]
 # MCP server — expose Syda to Claude Desktop, Cursor, Windsurf, etc.
 mcp = [
-    "mcp>=1.0.0",
+    "mcp>=1.0.0,<2",
 ]
 
 # Development dependencies
@@ -244,4 +242,8 @@ module = [
     "boto3.*",
     "azure.*",
 ]
-ignore_missing_imports = true 
+ignore_missing_imports = true
+
+# Pyright configuration
+[tool.pyright]
+extraPaths = ["platform/backend"]
