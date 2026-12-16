@@ -1404,6 +1404,14 @@ async def compile_scenario_agent(
                 if validated is None:
                     status("Fixing validation issues…")
                     return {"valid": False, "errors": errors}
+                if validated.model_dump() == base.model_dump():
+                    # Repeating an update that is already applied can loop until the request limit.
+                    return {
+                        "valid": True,
+                        "scenario_id": scenario_id,
+                        "unchanged": True,
+                        "done": "Nothing changed: the draft already has these values. Don't call update_scenario_draft again for them; reply to the user.",
+                    }
                 stage(scenario_id, validated)
                 return {
                     "valid": True,
@@ -1494,11 +1502,19 @@ async def compile_scenario_agent(
                     usage_limits=UsageLimits(request_limit=40, tool_calls_limit=40),
                 )
             except UsageLimitExceeded:
-                if not evaluation_changes:
+                if evaluation_changes:
+                    # The tests were changed; report that rather than lose it.
+                    logger.warning("Scenario agent hit its request limit after changing tests; replying with the changes")
+                    return respond(_evaluation_changes_message(evaluation_changes, staged_drafts))
+                if not staged_drafts:
                     raise
-                # The tests were changed; report that rather than lose it.
-                logger.warning("Scenario agent hit its request limit after changing tests; replying with the changes")
-                return respond(_evaluation_changes_message(evaluation_changes, staged_drafts))
+                # A valid draft was already made; show it rather than lose it.
+                logger.warning("Scenario agent hit its request limit after staging drafts; replying with them")
+                titles = ", ".join(f'"{draft.title}"' for draft in staged_drafts.values())
+                return respond(
+                    f"I set up {titles}. Have a look at the plan below and tell me what to change.",
+                    staged_candidate["scenario"],
+                )
             request_count, tool_call_count = _run_usage_counts(result)
             logger.info(
                 "Scenario agent turn completed (requests=%s, tool_calls=%s)",
@@ -1592,8 +1608,8 @@ async def compile_scenario_agent(
             if "usagelimit" in type(e).__name__.lower() or "usage limit" in error_str:
                 return ChatResponse(
                     message=(
-                        f"I couldn’t create a scenario because the scenario agent exceeded its tool execution budget ({e}). "
-                        "Please try simplifying your prompt or asking for fewer table modifications in a single message."
+                        "I ran out of steps before the scenario was ready. "
+                        "Please try again, or ask for fewer changes in one message."
                     ),
                     scenario=current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
                 )

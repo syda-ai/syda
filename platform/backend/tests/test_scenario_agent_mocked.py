@@ -408,3 +408,54 @@ def test_the_size_the_user_asked_for_is_told_apart_from_counts_per_parent():
     assert _requested_size("1-3 orders each") is None
     assert _requested_size("Fill the 5 tables (customers, orders) with realistic test data") is None
     assert _requested_size('Fill these tables\n\nDatabase schema context (shop; …):\n{"orders": {"__row_count__": 3}} 40 orders') is None
+
+
+def test_repeating_an_applied_update_says_nothing_changed(monkeypatch):
+    from pydantic_ai.messages import ModelResponse, ToolCallPart, ToolReturnPart
+    from pydantic_ai.models.function import FunctionModel
+
+    requests = []
+
+    def respond(messages, info):
+        requests.append(messages)
+        step = len(requests)
+        if step == 1:
+            return ModelResponse(parts=[ToolCallPart("create_scenario_draft", {})])
+        if step in (2, 3):
+            return ModelResponse(parts=[ToolCallPart("update_scenario_draft", {"description": "Claims for a small clinic."})])
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"message": "Done."})])
+
+    _fake_llm(monkeypatch, FunctionModel(respond))
+    asyncio.run(compile_scenario_agent(
+        prompt="Design healthcare insurance claims for a small clinic",
+        provider_selection={"agent_model": True, "id": "gemini", "model": "mock", "key": "test"},
+    ))
+
+    returns = [part.content for message in requests[-1] for part in getattr(message, "parts", [])
+               if isinstance(part, ToolReturnPart) and part.tool_name == "update_scenario_draft"]
+    assert returns[0]["changed_fields"] == ["description"]
+    assert returns[1]["unchanged"] is True and "reply to the user" in returns[1]["done"]
+
+
+def test_a_draft_made_before_the_request_limit_is_kept(monkeypatch):
+    from pydantic_ai.messages import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    calls = []
+
+    def respond(messages, info):
+        calls.append(1)
+        if len(calls) == 1:
+            return ModelResponse(parts=[ToolCallPart("create_scenario_draft", {})])
+        return ModelResponse(parts=[ToolCallPart("update_scenario_draft", {"description": f"Claims, take {len(calls)}."})])
+
+    _fake_llm(monkeypatch, FunctionModel(respond))
+    response = asyncio.run(compile_scenario_agent(
+        prompt="Design healthcare insurance claims for a small clinic",
+        provider_selection={"agent_model": True, "id": "gemini", "model": "mock", "key": "test"},
+    ))
+
+    assert response.scenario is not None
+    assert len(response.scenarios) == 1
+    assert response.message.startswith('I set up "')
+    assert "request_limit" not in response.message
