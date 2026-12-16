@@ -10,6 +10,7 @@ from .generate import SyntheticDataGenerator
 from .run_report import ColumnReport, RunReport, TableReport
 from .scenarios import (
     ScenarioBinding,
+    ScenarioCatalog,
     ScenarioDefinition,
     ScenarioEngine,
     ScenarioValidationError,
@@ -32,6 +33,7 @@ __all__ = [
     "TableReport",
     "ColumnReport",
     "ScenarioBinding",
+    "ScenarioCatalog",
     "ScenarioDefinition",
     "ScenarioEngine",
     "ScenarioValidationError",
