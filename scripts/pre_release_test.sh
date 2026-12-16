@@ -70,7 +70,7 @@ pass "pyproject.toml found"
 EXPECTED_VERSION=$(grep '^version' "$PROJECT_ROOT/pyproject.toml" | head -1 | sed 's/.*"\(.*\)".*/\1/')
 info "Package version from pyproject.toml: $EXPECTED_VERSION"
 
-INIT_VERSION=$(grep '__version__' "$PROJECT_ROOT/syda/__init__.py" | sed "s/.*'\(.*\)'.*/\1/")
+INIT_VERSION=$(grep '__version__' "$PROJECT_ROOT/syda/__init__.py" | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/")
 if [[ "$EXPECTED_VERSION" == "$INIT_VERSION" ]]; then
   pass "Version consistent: pyproject.toml ($EXPECTED_VERSION) == __init__.py ($INIT_VERSION)"
 else
