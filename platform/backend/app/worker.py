@@ -8,7 +8,7 @@ import logging
 import os
 import signal
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, wait
 from threading import Event
 from . import database
 from .job_queue import (
@@ -21,6 +21,8 @@ from .job_runner import execute_job
 logger = logging.getLogger("syda.worker")
 CONCURRENCY = max(1, int(os.getenv("GENERATION_CONCURRENCY", "1")))
 RECONCILE_INTERVAL = max(5, int(os.getenv("GENERATION_RECONCILE_INTERVAL", "15")))
+# Docker's stop_grace_period for the worker is 65s; finish just inside it.
+SHUTDOWN_GRACE_SECONDS = max(1, int(os.getenv("GENERATION_SHUTDOWN_GRACE", "60")))
 
 
 class GenerationWorker:
@@ -97,8 +99,13 @@ class GenerationWorker:
 
                 if futures:
                     logger.info("Waiting for %d running jobs to complete...", len(futures))
-                    for f in as_completed(futures, timeout=30):
-                        pass
+                    _, still_running = wait(futures, timeout=SHUTDOWN_GRACE_SECONDS)
+                    if still_running:
+                        # Their leases lapse and reconcile_jobs hands them to the next worker.
+                        logger.warning(
+                            "%d jobs still running after %ss; stopping without them.",
+                            len(still_running), SHUTDOWN_GRACE_SECONDS,
+                        )
 
         logger.info("Worker stopped cleanly.")
 

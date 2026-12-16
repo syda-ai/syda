@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import secrets
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -25,6 +26,9 @@ from ..sign_in import email_code_enabled, guard_password_login, guard_password_s
 logger = logging.getLogger(__name__)
 
 
+MIN_SECRET_LENGTH = 32
+
+
 def _auth_secret() -> str:
     configured = os.getenv("AUTH_SECRET_KEY")
     if configured:
@@ -32,12 +36,26 @@ def _auth_secret() -> str:
     path = Path(__file__).resolve().parents[2] / "data" / "settings" / "auth_secret"
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        return path.read_text().strip()
+        saved = path.read_text().strip()
     except FileNotFoundError:
-        secret = secrets.token_urlsafe(64)
-        path.write_text(secret)
-        os.chmod(path, 0o600)
-        return secret
+        saved = ""
+    if len(saved) >= MIN_SECRET_LENGTH:
+        return saved
+    if saved or path.exists():
+        # An empty or truncated file (an interrupted first start, a bad restore)
+        # would sign every session with a guessable key. Replace it.
+        logger.warning("Auth secret file is empty or too short; generating a new one. Existing sessions end.")
+    secret = secrets.token_urlsafe(64)
+    descriptor, name = tempfile.mkstemp(prefix=".auth-secret-", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w") as file:
+            file.write(secret)
+        os.chmod(name, 0o600)
+        os.replace(name, path)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+    return secret
 
 
 SECRET = _auth_secret()

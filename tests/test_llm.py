@@ -193,6 +193,23 @@ class TestConnectionOptions:
         client = LLMClient(ModelConfig(provider="openai", model_name="m", extra_kwargs={**GATEWAY, "follow_redirects": False}))._model.client
         assert client._client.follow_redirects is False
 
+    @pytest.mark.parametrize("provider", ["openai", "anthropic", "gemini"])
+    def test_a_custom_transport_carries_every_request(self, provider):
+        built = {}
+
+        def factory(httpx_module):
+            # Each SDK passes the httpx package it uses (Anthropic's is httpx2).
+            built["transport"] = httpx_module.MockTransport(lambda request: httpx_module.Response(500))
+            return built["transport"]
+
+        extra = {**GATEWAY, "follow_redirects": False, "http_transport": factory}
+        model = LLMClient(ModelConfig(provider=provider, model_name="m", extra_kwargs=extra))._model
+        if provider == "gemini":
+            assert model.client._api_client._http_options.async_client_args["transport"] is built["transport"]
+        else:
+            assert model.client._client._transport is built["transport"]
+            assert model.client._client.follow_redirects is False
+
     def test_header_auth_gateway_needs_no_key(self, monkeypatch):
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         options = {"base_url": "https://gateway.example.com/v1", "default_headers": {"x-portkey-api-key": "pk"}}

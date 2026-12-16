@@ -163,7 +163,14 @@ def provider_model_config(provider: dict[str, Any], **settings: Any):
     from syda.schemas import ModelConfig
 
     options = provider.get("options") or {}
-    extra: dict[str, Any] = {"api_key": provider.get("key") or None, "follow_redirects": False}
+    from .net_guard import guarded_transport
+
+    # Every request connects only to an address the guard has vetted at connect time.
+    extra: dict[str, Any] = {
+        "api_key": provider.get("key") or None,
+        "follow_redirects": False,
+        "http_transport": guarded_transport,  # called with each SDK's httpx package
+    }
     if provider.get("base_url"):
         extra["azure_endpoint" if provider["id"] == "azureopenai" else "base_url"] = provider["base_url"]
     if provider.get("headers"):

@@ -3,6 +3,7 @@ Unified LLM client for different providers using pydantic-ai.
 Provides a standard interface for creating pydantic-ai Agents with any supported provider.
 """
 
+import importlib
 import os
 from typing import Optional, Dict, Any, Union, Type
 from pydantic_ai import Agent
@@ -14,8 +15,11 @@ def _client_options(extra: Dict[str, Any]) -> Dict[str, Any]:
     """Connection settings from ``extra_kwargs`` that every provider honours.
 
     ``base_url`` (gateways and proxies), ``default_headers`` (gateway auth or
-    routing headers), ``timeout`` (seconds), ``max_retries`` and
-    ``follow_redirects`` (default True, as in the provider SDKs).
+    routing headers), ``timeout`` (seconds), ``max_retries``,
+    ``follow_redirects`` (default True, as in the provider SDKs) and
+    ``http_transport``: an async transport every request goes through (e.g. one
+    that checks the address it connects to), or a function that takes the httpx
+    package an SDK uses (some SDKs ship their own copy) and returns one.
     """
     headers = extra.get("default_headers") or extra.get("headers") or {}
     if not isinstance(headers, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in headers.items()):
@@ -28,7 +32,19 @@ def _client_options(extra: Dict[str, Any]) -> Dict[str, Any]:
         "timeout": float(timeout) if timeout is not None else None,
         "max_retries": int(max_retries) if max_retries is not None else None,
         "follow_redirects": bool(extra.get("follow_redirects", True)),
+        "transport": extra.get("http_transport"),
     }
+
+
+def _transport(options: Dict[str, Any], client_class) -> Any:
+    """The transport for an SDK whose HTTP client is ``client_class``."""
+    transport = options["transport"]
+    if transport is None or not callable(transport):
+        return transport
+    for base in client_class.__mro__:
+        if base.__name__ == "AsyncClient":
+            return transport(importlib.import_module(base.__module__.split(".")[0]))
+    raise ValueError(f"Can't tell which httpx package {client_class.__name__} uses")
 
 
 def _sdk_kwargs(options: Dict[str, Any], sdk) -> Dict[str, Any]:
@@ -42,8 +58,11 @@ def _sdk_kwargs(options: Dict[str, Any], sdk) -> Dict[str, Any]:
         kwargs["timeout"] = options["timeout"]
     if options["max_retries"] is not None:
         kwargs["max_retries"] = options["max_retries"]
-    if not options["follow_redirects"]:
-        kwargs["http_client"] = sdk.DefaultAsyncHttpxClient(follow_redirects=False)
+    if not options["follow_redirects"] or options["transport"] is not None:
+        client_args: Dict[str, Any] = {"follow_redirects": options["follow_redirects"]}
+        if options["transport"] is not None:
+            client_args["transport"] = _transport(options, sdk.DefaultAsyncHttpxClient)
+        kwargs["http_client"] = sdk.DefaultAsyncHttpxClient(**client_args)
     return kwargs
 
 
@@ -97,8 +116,14 @@ def _build_pydantic_ai_model(model_config: ModelConfig):
             http["timeout"] = int(options["timeout"] * 1000)  # google.genai takes milliseconds
         if options["max_retries"] is not None:
             http["retry_options"] = types.HttpRetryOptions(attempts=options["max_retries"] + 1)
+        client_args: Dict[str, Any] = {}
         if not options["follow_redirects"]:
-            http["async_client_args"] = {"follow_redirects": False}
+            client_args["follow_redirects"] = False
+        if options["transport"] is not None:
+            import httpx  # google.genai's async client is httpx.AsyncClient
+            client_args["transport"] = _transport(options, httpx.AsyncClient)
+        if client_args:
+            http["async_client_args"] = client_args
         if not http:
             return GoogleModel(model_name, provider=GoogleProvider(api_key=api_key) if api_key else GoogleProvider())
         client = Client(api_key=api_key, http_options=types.HttpOptions(**http))

@@ -294,7 +294,6 @@ class SyntheticDataGenerator:
         batch_size: Optional[int] = None,
         cache_dir: Optional[str] = None,
         max_workers: Optional[int] = None,
-        **kwargs: Any,
     ) -> Dict[str, pd.DataFrame]:
         """
         Generate synthetic data for multiple related schemas with automatic 

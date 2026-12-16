@@ -133,3 +133,59 @@ def vet_url(url: str) -> list[str]:
 
 async def vet_url_async(url: str) -> list[str]:
     return await asyncio.to_thread(vet_url, url)
+
+
+class _VettingBackend:
+    """An httpcore network backend that vets every host when it connects.
+
+    It resolves and vets the host itself, then connects to a vetted address,
+    so a second DNS answer (DNS rebinding) can't swap in an internal target.
+    TLS still verifies the certificate against the original host name.
+    """
+
+    def __init__(self, inner, connect_error: type[Exception]):
+        self._inner = inner
+        self._connect_error = connect_error  # the matching httpcore package's ConnectError
+
+    async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        import anyio
+
+        try:
+            addresses = await anyio.to_thread.run_sync(vet_host, host, port)
+        except (AddressNotAllowed, HostUnresolvable) as error:
+            raise self._connect_error(f"{host}: {error}") from None
+        last_error: Exception | None = None
+        for address in addresses:
+            try:
+                return await self._inner.connect_tcp(
+                    address, port, timeout=timeout, local_address=local_address, socket_options=socket_options
+                )
+            except self._connect_error as error:
+                last_error = error
+        raise last_error or self._connect_error(f"Could not connect to {host}")
+
+    async def connect_unix_socket(self, path, timeout=None, socket_options=None):
+        raise self._connect_error(NOT_ALLOWED)
+
+    async def sleep(self, seconds):
+        await self._inner.sleep(seconds)
+
+
+def guarded_transport(httpx_module=None):
+    """An async transport whose connections only reach vetted addresses.
+
+    ``httpx_module`` is the httpx package the client uses (default ``httpx``;
+    the Anthropic SDK ships its own copy, ``httpx2``).
+    """
+    import importlib
+
+    if httpx_module is None:
+        import httpx as httpx_module
+    transport = httpx_module.AsyncHTTPTransport()
+    pool = getattr(transport, "_pool", None)
+    if pool is None or not hasattr(pool, "_network_backend"):
+        # Fail closed if an httpx/httpcore upgrade moves these internals.
+        raise RuntimeError("httpx transport internals changed; the address guard can't be installed.")
+    core = importlib.import_module(type(pool).__module__.split(".")[0])
+    pool._network_backend = _VettingBackend(pool._network_backend, core.ConnectError)
+    return transport

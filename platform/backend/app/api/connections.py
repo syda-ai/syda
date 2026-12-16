@@ -1,6 +1,7 @@
 """Authenticated saved profiles, schema inspection and direct dataset export.
 
 A saved profile may keep its password, encrypted; it is never returned to the browser."""
+import socket
 import uuid
 from typing import Literal, Optional, List
 import pandas as pd
@@ -139,11 +140,24 @@ def delete_profile(profile_id: uuid.UUID, db: Session = Depends(get_db), user: U
         raise HTTPException(404, "Connection not found")
 
 def _pinned_address(request: ConnectionRequest) -> str:
-    """Vet the host and return the address to connect to, so DNS can't change it afterwards."""
+    """Vet the host and return the address to connect to, so DNS can't change it afterwards.
+
+    A name can have several addresses (failover pairs, IPv4 and IPv6); use the
+    first one that accepts a connection, as the database drivers would.
+    """
     try:
-        return vet_host(request.host, request.port)[0]
+        addresses = vet_host(request.host, request.port)
     except (AddressNotAllowed, HostUnresolvable) as error:
         raise HTTPException(400, str(error)) from None
+    if len(addresses) == 1:
+        return addresses[0]
+    for address in addresses:
+        try:
+            socket.create_connection((address, request.port), timeout=3).close()
+            return address
+        except OSError:
+            continue
+    return addresses[0]  # none answered: let the driver report the error
 
 def connection_engine(request: ConnectionRequest, read_only: bool = True):
     address = _pinned_address(request)

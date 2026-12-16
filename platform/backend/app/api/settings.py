@@ -25,7 +25,7 @@ from .auth import require_authenticated
 from ..database import get_db
 from ..models.entities import UserPreference
 from ..models.user import User
-from ..net_guard import AddressNotAllowed, HostUnresolvable, vet_url_async
+from ..net_guard import AddressNotAllowed, HostUnresolvable, guarded_transport, vet_url_async
 from ..provider_settings import (
     DEFAULT_AZURE_API_VERSION,
     PROVIDERS,
@@ -265,7 +265,7 @@ async def _available_models(connection: dict[str, Any]) -> tuple[list[str], bool
     if url is None:
         return [], False
     try:
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False, transport=guarded_transport()) as client:
             response = await client.get(url, headers=_request_headers(connection))
     except httpx.RequestError as error:
         raise HTTPException(status_code=503, detail=f"Could not reach {connection['base_url'] or name} to check this key.") from error

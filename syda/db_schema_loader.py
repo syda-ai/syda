@@ -460,13 +460,15 @@ class DatabaseSchemaLoader:
         if kind == "float" and isinstance(scale, int) and scale >= 0:
             constraints["decimals"] = scale
         if bounds and kind in ("integer", "float"):
-            step = 1 if kind == "integer" else 0
+            # A strict bound (amount > 0) excludes the value itself: step past it by
+            # the column's smallest unit (1, or 10**-scale for decimals).
+            step = 1 if kind == "integer" else (10 ** -scale if isinstance(scale, int) and scale >= 0 else 0.01)
             low = bounds.get("min", bounds["strict_min"] + step if "strict_min" in bounds else None)
             high = bounds.get("max", bounds["strict_max"] - step if "strict_max" in bounds else None)
             if low is None or high is None or low <= high:
                 for key, value in (("min", low), ("max", high)):
                     if value is not None:
-                        constraints[key] = int(value) if kind == "integer" else value
+                        constraints[key] = int(value) if kind == "integer" else round(value, 10)
         if constraints:
             col_def["constraints"] = constraints
 

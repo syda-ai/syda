@@ -210,3 +210,80 @@ def test_worker_rechecks_model_endpoint(monkeypatch):
     job_runner.execute_job("job-1", claimed=("token", {}, snapshot, uuid.uuid4()))
     ran.assert_not_called()
     assert isinstance(failed["error"], net_guard.AddressNotAllowed)
+
+
+# ── Connect-time guard (DNS rebinding) ─────────────────────────────────────
+
+import asyncio
+import http.server
+import threading
+
+import httpx
+
+
+class _Hello(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = self.headers.get("Host", "").encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def local_server():
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Hello)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield server.server_address[1]
+    server.shutdown()
+
+
+async def _get(url):
+    async with httpx.AsyncClient(transport=net_guard.guarded_transport(), follow_redirects=False) as client:
+        return await client.get(url)
+
+
+def test_guarded_transport_connects_to_the_vetted_address(local_server, monkeypatch):
+    # The name only ever reaches the address vet_host returned, and keeps its Host header.
+    monkeypatch.setattr(net_guard, "vet_host", lambda host, port=None: ["127.0.0.1"])
+    response = asyncio.run(_get(f"http://models.example.test:{local_server}/v1/models"))
+    assert response.status_code == 200
+    assert response.text == f"models.example.test:{local_server}"
+
+
+def test_guarded_transport_refuses_a_rebound_address(monkeypatch):
+    # The name passed the first check, then resolves to the metadata service when connecting.
+    def rebound(host, port=None):
+        raise net_guard.AddressNotAllowed()
+
+    monkeypatch.setattr(net_guard, "vet_host", rebound)
+    with pytest.raises(httpx.ConnectError):
+        asyncio.run(_get("http://rebind.example.test/latest/meta-data"))
+
+
+def test_guarded_transport_tries_each_vetted_address(local_server, monkeypatch):
+    # The first address refuses the connection (nothing listens on ::1 here); the next one answers.
+    monkeypatch.setattr(net_guard, "vet_host", lambda host, port=None: ["::1", "127.0.0.1"])
+    response = asyncio.run(_get(f"http://pair.example.test:{local_server}/"))
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "openai_compatible", "gemini", "azureopenai"])
+def test_provider_clients_use_the_guarded_transport(provider):
+    # Every SDK gets a guarded transport built from its own httpx package
+    # (the Anthropic SDK uses httpx2, the others httpx).
+    from syda.llm import LLMClient
+
+    from app.provider_settings import provider_model_config
+
+    config = provider_model_config({"id": provider, "model": "m", "key": "k", "base_url": "https://gw.example.test/v1"})
+    model = LLMClient(config)._model
+    if provider == "gemini":
+        transport = model.client._api_client._http_options.async_client_args["transport"]
+    else:
+        transport = model.client._client._transport
+    assert isinstance(transport._pool._network_backend, net_guard._VettingBackend)

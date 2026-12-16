@@ -421,7 +421,8 @@ class TestRicherMetadata(unittest.TestCase):
 
     def test_check_ranges_become_min_and_max(self):
         policy = self.loader.load_schemas()["policy"]
-        self.assertEqual(policy["premium"]["constraints"]["min"], 0)
+        # premium > 0 on NUMERIC(10, 2): the smallest allowed value is 0.01, not 0.
+        self.assertEqual(policy["premium"]["constraints"]["min"], 0.01)
         self.assertEqual(policy["deductible"]["constraints"], {"min": 0, "max": 5000})
         self.assertEqual(policy["dependents"]["constraints"], {"min": 0, "max": 8})
         self.assertNotIn("constraints", policy["risk"])  # OR: not a plain bound

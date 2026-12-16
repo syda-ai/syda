@@ -37,7 +37,8 @@ def model_lists(monkeypatch):
         return httpx.Response(404, json={"error": "not found"})
 
     real = httpx.AsyncClient
-    monkeypatch.setattr(settings.httpx, "AsyncClient", lambda **kwargs: real(transport=httpx.MockTransport(handler), **kwargs))
+    # The mock replaces the guarded transport (tested in test_net_guard.py).
+    monkeypatch.setattr(settings.httpx, "AsyncClient", lambda **kwargs: real(**{**kwargs, "transport": httpx.MockTransport(handler)}))
     return routes, seen
 
 
@@ -103,7 +104,10 @@ def test_anthropic_through_a_gateway_with_custom_headers(user, model_lists, test
         resolved = resolve_provider(db, user_id)
     assert resolved["id"] == "anthropic" and resolved["model"] == "claims-sonnet"
     config = provider_model_config(resolved, max_tokens=100)
-    assert config.extra_kwargs == {
+    extra = dict(config.extra_kwargs)
+    from app.net_guard import guarded_transport
+    assert extra.pop("http_transport") is guarded_transport
+    assert extra == {
         "api_key": "sk-ant-gateway-123", "follow_redirects": False, "base_url": GATEWAY,
         "default_headers": {"x-team-token": HEADER_SECRET}, "timeout": 90, "max_retries": 1,
     }

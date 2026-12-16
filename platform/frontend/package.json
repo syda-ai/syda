@@ -16,7 +16,8 @@
     "test:drafts": "node --experimental-strip-types --test tests/chat-drafts.test.mjs",
     "test:evals": "node --experimental-strip-types --test tests/evaluations.test.mjs",
     "test:builder": "node --experimental-strip-types --test tests/check-builder.test.mjs",
-    "test:prompts": "node --experimental-strip-types --test tests/database-prompts.test.mjs"
+    "test:prompts": "node --experimental-strip-types --test tests/database-prompts.test.mjs",
+    "test:markdown": "node --experimental-strip-types --test tests/clean-markdown.test.mjs"
   },
   "dependencies": {
     "@ai-sdk/react": "^4.0.97",
