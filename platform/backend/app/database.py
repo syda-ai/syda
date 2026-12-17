@@ -1,7 +1,7 @@
 import os
 import logging
 from pathlib import Path
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -16,11 +16,32 @@ DATABASE_URL = os.getenv("DATABASE_URL", DEFAULT_DB_URL)
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
 
+
+def let_sqlite_read_while_writing(sync_engine) -> None:
+    """Turn on SQLite's write-ahead log, so requests don't block each other.
+
+    In SQLite's default mode a reader and a writer lock each other out, and a
+    chat message sent while a page loads could fail with "database is locked".
+    """
+    @event.listens_for(sync_engine, "connect")
+    def set_wal(connection, _record):
+        cursor = connection.cursor()
+        try:
+            # Wait for another process that is switching the file right now.
+            cursor.execute("PRAGMA busy_timeout = 10000")
+            cursor.execute("PRAGMA journal_mode = WAL")
+        except Exception as error:  # e.g. a read-only file; the default mode still works
+            logger.warning("SQLite write-ahead log not available: %s", error)
+        finally:
+            cursor.close()
+
+
 if DATABASE_URL.startswith("sqlite"):
     engine = create_engine(
         DATABASE_URL,
         connect_args={"check_same_thread": False},
     )
+    let_sqlite_read_while_writing(engine)
 else:
     engine = create_engine(
         DATABASE_URL,
@@ -41,6 +62,8 @@ else:
     ASYNC_DATABASE_URL = DATABASE_URL
 
 async_engine = create_async_engine(ASYNC_DATABASE_URL, pool_pre_ping=True)
+if DATABASE_URL.startswith("sqlite"):
+    let_sqlite_read_while_writing(async_engine.sync_engine)
 AsyncSessionLocal = async_sessionmaker(async_engine, expire_on_commit=False)
 
 
