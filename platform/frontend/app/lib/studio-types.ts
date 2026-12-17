@@ -112,7 +112,7 @@ export interface GenerationJob {
   jobId: string;
   scenarioId?: string | null;
   /** The chat the run was started from, when there is one. */
-  chat?: { id: string; title: string } | null;
+  chat?: ChatReference | null;
   status: string;
   progress: number;
   currentStage: string;
@@ -142,7 +142,7 @@ export interface SavedScenario {
   rules: string[];
   configuration: ScenarioConfiguration;
   /** In the Scenarios list: the chat it was designed in, when that chat still exists. */
-  chat?: { id: string; title: string } | null;
+  chat?: ChatReference | null;
   /** In the Scenarios list: its runs, previews left out. */
   runCount?: number;
   lastRun?: Pick<GenerationJob, "jobId" | "status" | "progress" | "stats" | "createdAt"> | null;
@@ -167,9 +167,14 @@ export interface ScenarioIdea {
   tables?: string[];
 }
 
-export interface SavedConversationSummary {
+export interface ChatReference {
   id: string;
   title: string;
+  /** When it was started; set only when another chat has the same name. */
+  startedAt?: string | null;
+}
+
+export interface SavedConversationSummary extends ChatReference {
   createdAt: string | null;
   updatedAt: string | null;
   messageCount: number;

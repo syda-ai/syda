@@ -8,9 +8,10 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 from .auth import require_authenticated
-from .. import chat_drafts
+from .. import chat_drafts, chat_names
 from ..database import get_db
 from ..models.entities import ChatConversation
 from ..models.scenario import ScenarioConfiguration
@@ -69,7 +70,11 @@ def list_conversations(
         .limit(limit)
         .all()
     )
-    return [conversation.to_dict(include_content=False) for conversation in conversations]
+    started = chat_names.started_when_shared(db, user.id)
+    return [
+        {**conversation.to_dict(include_content=False), "startedAt": started.get(conversation.id)}
+        for conversation in conversations
+    ]
 
 
 @router.post("", status_code=201)
@@ -124,7 +129,11 @@ def update_conversation(
         if source and len(json.dumps(source)) > MAX_SCHEMA_SOURCE_BYTES:
             raise HTTPException(status_code=413, detail="These tables are too large to keep with the chat. Attach fewer tables.")
         conversation.schema_source = source
-    conversation.updated_at = datetime.now(timezone.utc)
+    if request.model_fields_set <= {"title"}:
+        # A rename is no activity: keep the time (and so the place in the list), past the column's onupdate.
+        flag_modified(conversation, "updated_at")
+    else:
+        conversation.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(conversation)
     return conversation.to_dict(include_content=False)

@@ -10,6 +10,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "~/components/u
 import { Input } from "~/components/ui/input";
 import { Spinner } from "~/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "~/components/ui/table";
+import { chatStarted, onChatRenamed } from "~/lib/chats";
 import type { GenerationJob } from "~/lib/studio-types";
 import { StatusMessage } from "~/components/studio/status";
 
@@ -40,6 +41,8 @@ export default function GenerationHistory() {
     return () => window.clearInterval(timer);
   }, [refresh]);
 
+  useEffect(() => onChatRenamed(() => void refresh()), [refresh]);
+
   const filtered = jobs.filter((job) => `${job.scenario?.title ?? ""} ${job.chat?.title ?? ""} ${job.jobId}`.toLowerCase().includes(query.toLowerCase()) && (statusFilter === "all" || job.status === statusFilter));
 
   return <AppShell title="All runs">
@@ -53,7 +56,7 @@ export default function GenerationHistory() {
           <div className="flex flex-wrap gap-2"><Input aria-label="Search runs" className="max-w-sm" onChange={(event) => setQuery(event.target.value)} placeholder="Search scenario, chat or run ID" value={query} /><select aria-label="Filter by status" className="h-10 border-[1.5px] bg-card px-3 text-sm" onChange={(event) => setStatusFilter(event.target.value)} value={statusFilter}><option value="all">All statuses</option><option value="queued">Queued</option><option value="generating">Generating</option><option value="validating">Validating</option><option value="evaluating">Evaluating</option><option value="complete">Complete</option><option value="failed">Failed</option></select></div>
           <Table><TableHeader><TableRow><TableHead>Scenario</TableHead><TableHead>Status</TableHead><TableHead className="hidden sm:table-cell">Progress</TableHead><TableHead className="hidden md:table-cell">Created</TableHead></TableRow></TableHeader>
             <TableBody>{filtered.map((job) => <TableRow key={job.jobId}>
-              <TableCell className="min-w-0 whitespace-normal"><div className="flex items-start gap-3"><RunMark className="mt-0.5" job={job} /><div className="min-w-0"><Link className="font-semibold text-link underline decoration-[1.5px] underline-offset-3" to={`/runs/${job.jobId}`}>{job.scenario?.title ?? `Run ${job.jobId}`}</Link>{job.chat && <p className="mt-1 text-xs text-muted-foreground">From chat: <Link className="text-link underline underline-offset-3" to={`/app/${job.chat.id}`}>{job.chat.title}</Link></p>}{job.scenario?.title && <span className="mt-1 hidden font-mono text-[11px] text-muted-foreground sm:block">{job.jobId}</span>}</div></div></TableCell>
+              <TableCell className="min-w-0 whitespace-normal"><div className="flex items-start gap-3"><RunMark className="mt-0.5" job={job} /><div className="min-w-0"><Link className="font-semibold text-link underline decoration-[1.5px] underline-offset-3" to={`/runs/${job.jobId}`}>{job.scenario?.title ?? `Run ${job.jobId}`}</Link>{job.chat && <p className="mt-1 text-xs text-muted-foreground">From chat: <Link className="text-link underline underline-offset-3" to={`/app/${job.chat.id}`}>{job.chat.title}</Link>{job.chat.startedAt && ` · ${chatStarted(job.chat.startedAt)}`}</p>}{job.scenario?.title && <span className="mt-1 hidden font-mono text-[11px] text-muted-foreground sm:block">{job.jobId}</span>}</div></div></TableCell>
               <TableCell><JobStatusBadge job={job} /></TableCell>
               <TableCell className="hidden font-mono tabular-nums sm:table-cell">{job.progress}%</TableCell>
               <TableCell className="hidden text-muted-foreground md:table-cell">{job.createdAt ? new Date(job.createdAt).toLocaleString() : "—"}</TableCell>

@@ -22,7 +22,7 @@ from syda.schemas import validate_schema
 from syda.scenarios import ScenarioEngine
 
 from .auth import require_authenticated
-from .. import extensions
+from .. import chat_names, extensions
 from .settings import vetted_provider_endpoint
 from ..database import get_db
 from ..models.entities import ChatConversation, JobRecord, ScenarioRecord
@@ -260,8 +260,8 @@ def _saved_scenario_ids(db: Session, user: User, ids: set[Optional[str]]) -> set
     )} if wanted else set()
 
 
-def _chats_by_job(db: Session, user: User, since: Optional[datetime]) -> Dict[str, Dict[str, str]]:
-    """The chat each run was started from ({id, title}), so history can group a brainstorm's runs together.
+def _chats_by_job(db: Session, user: User, since: Optional[datetime]) -> Dict[str, Dict[str, Optional[str]]]:
+    """The chat each run was started from ({id, title, startedAt}), so history can group a brainstorm's runs together.
 
     ``since`` is when the oldest listed run was created (None: no runs). Adding a run updates its chat,
     so chats last changed before that can't hold a listed run, and their saved runs aren't read.
@@ -275,12 +275,13 @@ def _chats_by_job(db: Session, user: User, since: Optional[datetime]) -> Dict[st
         # A minute of slack: the run and its chat can be saved together, in either order.
         ChatConversation.updated_at >= since - timedelta(minutes=1),
     ).all()
-    chats: Dict[str, Dict[str, str]] = {}
+    started = chat_names.started_when_shared(db, user.id)
+    chats: Dict[str, Dict[str, Optional[str]]] = {}
     for conversation in conversations:
         for run in conversation.runs or []:
             job_id = run.get("jobId") if isinstance(run, dict) else None
             if isinstance(job_id, str):
-                chats[job_id] = {"id": conversation.id, "title": conversation.title}
+                chats[job_id] = {"id": conversation.id, "title": conversation.title, "startedAt": started.get(conversation.id)}
     return chats
 
 

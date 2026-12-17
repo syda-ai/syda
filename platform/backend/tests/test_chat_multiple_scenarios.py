@@ -219,7 +219,7 @@ def test_history_names_the_chat_each_run_came_from(chat_db):
         # The listed runs are all newer than this chat's last change, so it isn't read.
         assert generation._chats_by_job(db, user, since=saved + timedelta(hours=1)) == {}
         assert generation._chats_by_job(db, user, since=None) == {}
-    assert chats == {"job-1": {"id": conversation_id, "title": "Multi"}}
+    assert chats == {"job-1": {"id": conversation_id, "title": "Multi", "startedAt": None}}
 
 
 # --- Scenarios save themselves, and runs belong to them --------------------
@@ -249,7 +249,7 @@ def test_a_chat_reply_saves_its_scenarios_once_and_keeps_them_up_to_date(monkeyp
     with factory() as db:
         listed = scenarios_api.list_scenarios(db=db, user=user, limit=100)
         assert {item["id"] for item in listed} == set(links.values()) and set(links) == {"a1", "n9"}
-        assert all(item["chat"] == {"id": conversation_id, "title": "Multi"} for item in listed)
+        assert all(item["chat"] == {"id": conversation_id, "title": "Multi", "startedAt": None} for item in listed)
         assert all(item["runCount"] == 0 and item["lastRun"] is None for item in listed)
         assert db.get(ChatConversation, conversation_id).messages[-1]["metadata"] == {"scenarioIds": links}
 
@@ -315,3 +315,22 @@ def test_runs_are_listed_under_their_scenario(chat_db):
         # Deleting a scenario keeps its runs, with no link to a page that is gone.
         scenarios_api.delete_scenario(scenario_id, db=db, user=user)
         assert [(run["jobId"], run["scenarioId"]) for run in runs()] == [("loose", saved["id"]), ("new", None), ("old", None)]
+
+
+def test_renaming_keeps_the_chats_place_and_shared_names_show_when_each_started(chat_db):
+    from app.api import conversations as chats_api
+
+    factory, user, _ = chat_db
+    with factory() as db:
+        first = chats_api.create_conversation(chats_api.ConversationCreate(title="Claims"), db, user)
+        second = chats_api.create_conversation(chats_api.ConversationCreate(title="claims"), db, user)
+        listed = {row["id"]: row for row in chats_api.list_conversations(db, user, limit=50)}
+        assert listed[first["id"]]["startedAt"] == listed[first["id"]]["createdAt"]
+        assert listed[second["id"]]["startedAt"]
+
+        renamed = chats_api.update_conversation(first["id"], chats_api.ConversationUpdate(title=" Denied claims "), db, user)
+        assert renamed["title"] == "Denied claims" and renamed["updatedAt"] == first["updatedAt"]
+        assert all(row["startedAt"] is None for row in chats_api.list_conversations(db, user, limit=50))
+
+        changed = chats_api.update_conversation(first["id"], chats_api.ConversationUpdate(messages=[]), db, user)
+        assert changed["updatedAt"] > first["updatedAt"]

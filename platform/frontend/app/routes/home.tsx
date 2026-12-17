@@ -1,3 +1,4 @@
+import { onChatRenamed, renameChat } from "~/lib/chats";
 import type { SchemaSource } from "~/components/studio/live-connections";
 import { SchemaExplorer } from "~/components/studio/schema-explorer";
 import { DatabaseMenu } from "~/components/studio/database-menu";
@@ -216,14 +217,12 @@ function referenceSchemaSummary(referenceData: ReferenceData) {
   }).join("; ");
 }
 
+const UNTITLED = "New conversation";
+
 function titleForPrompt(prompt: string) {
   const normalized = prompt.replace(/\s+/g, " ").trim();
-  if (/^(hi|hello|hey|thanks|thank you|ok|okay|test)\W*$/i.test(normalized)) return "New conversation";
-  return normalized.length > 72 ? `${normalized.slice(0, 69).trimEnd()}…` : normalized || "New conversation";
-}
-
-function isUntitledConversation(title: string) {
-  return !title || title === "New conversation" || /^(hi|hello|hey|thanks|thank you|ok|okay|test)\W*$/i.test(title);
+  if (/^(hi|hello|hey|thanks|thank you|ok|okay|test)\W*$/i.test(normalized)) return UNTITLED;
+  return normalized.length > 72 ? `${normalized.slice(0, 69).trimEnd()}…` : normalized || UNTITLED;
 }
 
 function firstUserPrompt(messages: SydaMessage[]) {
@@ -231,7 +230,7 @@ function firstUserPrompt(messages: SydaMessage[]) {
   return firstUser?.parts
     .filter((part) => part.type === "text")
     .map((part) => part.text)
-    .join(" ") ?? "New conversation";
+    .join(" ") ?? UNTITLED;
 }
 
 let legacyChatMigration: Promise<SavedConversation> | undefined;
@@ -860,7 +859,7 @@ export default function Home() {
           setMessages(legacyMessages);
           setLoadedConversationId(conversation.id);
           conversationIdRef.current = conversation.id;
-          persistedSnapshotRef.current = JSON.stringify({ title: conversation.title, messages: [], runs: [], scenarioDraft: undefined, schemaSource: null });
+          persistedSnapshotRef.current = JSON.stringify({ messages: [], runs: [], scenarioDraft: undefined, schemaSource: null });
           sessionStorage.setItem("syda:legacy-chat-migrated", "true");
           sessionStorage.removeItem("syda:chat-messages");
           sessionStorage.removeItem("syda:chat-runs");
@@ -901,7 +900,6 @@ export default function Home() {
         setLoadedConversationId(conversation.id);
         conversationIdRef.current = conversation.id;
         persistedSnapshotRef.current = JSON.stringify({
-          title: conversation.title,
           messages: restoredMessages,
           runs: restoredRuns,
           scenarioDraft: conversation.scenarioDraft ?? undefined,
@@ -914,6 +912,10 @@ export default function Home() {
       .finally(() => { if (active) setConversationLoading(false); });
     return () => { active = false; };
   }, [conversationId, navigate, setMessages, stop]);
+
+  useEffect(() => onChatRenamed(({ id, title }) => {
+    if (id === conversationIdRef.current) setConversationTitle(title);
+  }), []);
 
   useEffect(() => {
     if (!conversationId || !isAwaitingResponse) return;
@@ -932,7 +934,6 @@ export default function Home() {
             setMessages(restoredMessages);
             setChatRuns(conversation.runs ?? []);
             persistedSnapshotRef.current = JSON.stringify({
-              title: conversation.title,
               messages: restoredMessages,
               runs: conversation.runs ?? [],
               scenarioDraft: conversation.scenarioDraft ?? undefined,
@@ -951,7 +952,8 @@ export default function Home() {
 
   useEffect(() => {
     if (!conversationId || loadedConversationId !== conversationId || status === "streaming") return;
-    const payload = { title: conversationTitle, messages, runs: chatRuns, scenarioDraft: latestScenario, schemaSource: source };
+    // Not the name: a chat open in another tab would put its old one back after a rename.
+    const payload = { messages, runs: chatRuns, scenarioDraft: latestScenario, schemaSource: source };
     const snapshot = JSON.stringify(payload);
     if (snapshot === persistedSnapshotRef.current) return;
     saveQueueRef.current = saveQueueRef.current
@@ -970,7 +972,7 @@ export default function Home() {
       .catch((saveError) => {
         setConversationError(saveError instanceof Error ? saveError.message : "Could not save chat history.");
       });
-  }, [chatRuns, conversationId, conversationTitle, latestScenario, loadedConversationId, messages, source, status]);
+  }, [chatRuns, conversationId, latestScenario, loadedConversationId, messages, source, status]);
 
   useEffect(() => () => {
     stop();
@@ -998,7 +1000,7 @@ export default function Home() {
         setConversationTitle(conversation.title);
         setChatRuns([]);
         setLoadedConversationId(conversation.id);
-        persistedSnapshotRef.current = JSON.stringify({ title: conversation.title, messages: [], runs: [], scenarioDraft: undefined, schemaSource: null });
+        persistedSnapshotRef.current = JSON.stringify({ messages: [], runs: [], scenarioDraft: undefined, schemaSource: null });
         // The chat now saves its tables on the server.
         writeNewChatSchema(null);
         window.dispatchEvent(new Event("syda:conversations-changed"));
@@ -1009,8 +1011,9 @@ export default function Home() {
       }
     }
 
-    if (conversationId && isUntitledConversation(conversationTitle) && !isUntitledConversation(text)) {
-      setConversationTitle(titleForPrompt(text));
+    // A chat that began with "hi" takes its name from the first real request; one you named keeps it.
+    if (conversationId && (!conversationTitle || conversationTitle === UNTITLED) && titleForPrompt(text) !== UNTITLED) {
+      await renameChat(conversationId, titleForPrompt(text)).catch(() => {});
     }
 
     const referenceContext = referenceAttachment

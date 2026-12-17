@@ -1,8 +1,8 @@
-import type { SavedScenario } from "./studio-types";
+import type { ChatReference, SavedScenario } from "./studio-types";
 
 export interface ScenarioGroup {
   /** The chat these were designed in, when it holds two or more of the listed scenarios. */
-  chat?: { id: string; title: string };
+  chat?: ChatReference;
   scenarios: SavedScenario[];
 }
 

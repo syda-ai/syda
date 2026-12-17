@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session, load_only
 
 from .auth import require_authenticated
-from .. import chat_drafts
+from .. import chat_drafts, chat_names
 from ..database import get_db
 from ..models.entities import ChatConversation, JobRecord, ScenarioRecord, utc_iso
 from ..models.scenario import ScenarioConfiguration
@@ -60,9 +60,12 @@ def list_scenarios(db: Session = Depends(get_db), user: User = Depends(require_a
     chats = dict(db.query(ChatConversation.id, ChatConversation.title).filter(
         ChatConversation.user_id == user.id, ChatConversation.id.in_(chat_ids)
     ).all()) if chat_ids else {}
+    started = chat_names.started_when_shared(db, user.id) if chats else {}
     return [{
         **record.to_dict(),
-        "chat": {"id": record.conversation_id, "title": chats[record.conversation_id]} if record.conversation_id in chats else None,
+        "chat": {
+            "id": record.conversation_id, "title": chats[record.conversation_id], "startedAt": started.get(record.conversation_id),
+        } if record.conversation_id in chats else None,
         **runs.get(record.id, {"runCount": 0, "lastRun": None}),
     } for record in records]
 
