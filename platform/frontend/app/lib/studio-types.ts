@@ -141,6 +141,11 @@ export interface SavedScenario {
   workflow: string[];
   rules: string[];
   configuration: ScenarioConfiguration;
+  /** In the Scenarios list: the chat it was designed in, when that chat still exists. */
+  chat?: { id: string; title: string } | null;
+  /** In the Scenarios list: its runs, previews left out. */
+  runCount?: number;
+  lastRun?: Pick<GenerationJob, "jobId" | "status" | "progress" | "stats" | "createdAt"> | null;
   createdAt: string;
   updatedAt: string;
 }

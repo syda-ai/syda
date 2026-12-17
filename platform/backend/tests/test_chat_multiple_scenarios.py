@@ -220,3 +220,98 @@ def test_history_names_the_chat_each_run_came_from(chat_db):
         assert generation._chats_by_job(db, user, since=saved + timedelta(hours=1)) == {}
         assert generation._chats_by_job(db, user, since=None) == {}
     assert chats == {"job-1": {"id": conversation_id, "title": "Multi"}}
+
+
+# --- Scenarios save themselves, and runs belong to them --------------------
+
+def _reply(monkeypatch, factory, user, conversation_id, scenarios):
+    """One chat turn whose reply shows these {draft id: scenario}. Returns the stream's events."""
+    async def compile_reply(**kwargs):
+        return ChatResponse(message="Done.", scenario=list(scenarios.values())[-1],
+                            scenarios=[ChatDraft(draft_id=key, scenario=value) for key, value in scenarios.items()])
+
+    monkeypatch.setattr(agent, "compile_scenario_agent", compile_reply)
+    request = agent.ChatStreamRequest(conversationId=conversation_id,
+                                      messages=[{"role": "user", "parts": [{"type": "text", "text": "Go"}]}])
+
+    async def exercise():
+        with factory() as db:
+            response = await agent.chat_with_agent(request, RequestConnection(), db, user)
+            return [chunk async for chunk in response.body_iterator]
+
+    return decode_events(asyncio.run(exercise()))
+
+
+def test_a_chat_reply_saves_its_scenarios_once_and_keeps_them_up_to_date(monkeypatch, chat_db):
+    factory, user, conversation_id = chat_db
+    events = _reply(monkeypatch, factory, user, conversation_id, {"a1": claims(), "n9": other()})
+    links = next(event for event in events if event["type"] == "message-metadata")["messageMetadata"]["scenarioIds"]
+    with factory() as db:
+        listed = scenarios_api.list_scenarios(db=db, user=user, limit=100)
+        assert {item["id"] for item in listed} == set(links.values()) and set(links) == {"a1", "n9"}
+        assert all(item["chat"] == {"id": conversation_id, "title": "Multi"} for item in listed)
+        assert all(item["runCount"] == 0 and item["lastRun"] is None for item in listed)
+        assert db.get(ChatConversation, conversation_id).messages[-1]["metadata"] == {"scenarioIds": links}
+
+    # Changing one in the chat updates its saved copy.
+    _reply(monkeypatch, factory, user, conversation_id, {"a1": claims().model_copy(update={"record_count": 12})})
+    with factory() as db:
+        assert db.query(ScenarioRecord).count() == 2
+        assert db.get(ScenarioRecord, links["a1"]).record_count == 12
+        # A page that doesn't know it was saved yet updates it too, instead of making a copy.
+        saved = scenarios_api.create_scenario(claims().model_copy(update={"record_count": 13}),
+                                              conversation_id=conversation_id, draft_id="a1", db=db, user=user)
+        assert saved["id"] == links["a1"] and db.query(ScenarioRecord).count() == 2
+
+
+def test_a_deleted_scenario_comes_back_only_when_the_chat_changes_it(monkeypatch, chat_db):
+    factory, user, conversation_id = chat_db
+    _reply(monkeypatch, factory, user, conversation_id, {"a1": claims()})
+    with factory() as db:
+        scenarios_api.delete_scenario(db.query(ScenarioRecord).one().id, db=db, user=user)
+    _reply(monkeypatch, factory, user, conversation_id, {"a1": claims()})  # the same scenario, shown again
+    with factory() as db:
+        assert db.query(ScenarioRecord).count() == 0
+    _reply(monkeypatch, factory, user, conversation_id, {"a1": claims().model_copy(update={"record_count": 12})})
+    with factory() as db:
+        assert db.query(ScenarioRecord).one().record_count == 12
+
+
+def test_runs_are_listed_under_their_scenario(chat_db):
+    from datetime import datetime
+
+    from app.api import generation
+    from app.models.entities import JobRecord
+
+    factory, user, _ = chat_db
+    with factory() as db:
+        scenario_id = scenarios_api.create_scenario(claims(), conversation_id=None, draft_id=None, db=db, user=user)["id"]
+        configuration = claims().model_dump(by_alias=True)
+        passed = {"evaluationResult": "pass", "evaluationMetrics": [{"status": "pass", "mustPass": True, "detail": "long"}], "violations": []}
+        for name, day, values in (
+            ("old", 1, {"status": "failed"}),
+            ("new", 2, {"status": "complete", "progress": 100, "stats": passed}),
+            ("sample", 3, {"status": "complete", "preview": True}),
+            ("loose", 4, {"status": "complete", "scenario_id": None}),
+        ):
+            db.add(JobRecord(**{"id": name, "user_id": user.id, "scenario_id": scenario_id, "scenario": configuration,
+                                "created_at": datetime(2026, 12, day), **values}))
+        db.commit()
+
+        def runs(**query):
+            return asyncio.run(generation.list_jobs(db=db, user=user, limit=50, **{"scenario_id": None, **query}))
+
+        item = scenarios_api.list_scenarios(db=db, user=user, limit=100)[0]
+        assert item["runCount"] == 2 and item["lastRun"]["jobId"] == "new"
+        assert item["lastRun"]["createdAt"] == "2026-12-02T00:00:00+00:00"  # with its offset, so browsers show local time
+        assert item["lastRun"]["stats"] == {"evaluationResult": "pass", "evaluationMetrics": [{"status": "pass", "mustPass": True}]}
+        assert [run["jobId"] for run in runs(scenario_id=scenario_id)] == ["new", "old"]
+        assert [run["jobId"] for run in runs()] == ["loose", "new", "old"]
+
+        # Saving a loose run's scenario brings the run with it.
+        saved = scenarios_api.create_scenario(claims(), conversation_id=None, draft_id=None, job_id="loose", db=db, user=user)
+        assert [run["jobId"] for run in runs(scenario_id=saved["id"])] == ["loose"]
+
+        # Deleting a scenario keeps its runs, with no link to a page that is gone.
+        scenarios_api.delete_scenario(scenario_id, db=db, user=user)
+        assert [(run["jobId"], run["scenarioId"]) for run in runs()] == [("loose", saved["id"]), ("new", None), ("old", None)]

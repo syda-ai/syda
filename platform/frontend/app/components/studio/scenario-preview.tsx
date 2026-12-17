@@ -32,7 +32,7 @@ export function RowsPerTable({ scenario, counts }: { scenario: ScenarioConfigura
 
 /**
  * A small real sample made with the current settings, shown in a dialog.
- * Preview runs stay out of Generation history and chats.
+ * Preview runs stay out of the scenario's runs and chats.
  */
 export function useScenarioPreview(scenario: ScenarioConfiguration | undefined, scenarioId?: string): {
   start: () => void;
@@ -99,7 +99,7 @@ export function useScenarioPreview(scenario: ScenarioConfiguration | undefined, 
     <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-4xl">
       <DialogHeader>
         <DialogTitle>Preview: {what}</DialogTitle>
-        <DialogDescription>A small sample made with your current settings, including unsaved changes. It isn't added to Generation history.</DialogDescription>
+        <DialogDescription>A small sample made with your current settings, including unsaved changes. It isn't added to this scenario's runs.</DialogDescription>
       </DialogHeader>
       {error ? <StatusMessage tone="destructive">{error}</StatusMessage>
         : failed ? <StatusMessage tone="destructive">The preview didn't finish: {job.currentStage}</StatusMessage>

@@ -5,6 +5,7 @@ import type { Route } from "./+types/scenario-editor";
 import { AppShell } from "~/components/studio/app-shell";
 import { ScenarioConfigurator } from "~/components/studio/scenario-configurator";
 import { RowsPerTable, useScenarioPreview } from "~/components/studio/scenario-preview";
+import { ScenarioRuns } from "~/components/studio/scenario-runs";
 import { Alert, AlertDescription, AlertTitle } from "~/components/ui/alert";
 import { Button } from "~/components/ui/button";
 import { Card, CardContent } from "~/components/ui/card";
@@ -52,7 +53,7 @@ export default function ScenarioEditor() {
   const [generating, setGenerating] = useState(false);
   const [estimate, setEstimate] = useState<CostEstimate>();
   const [problems, setProblems] = useState<ScenarioProblem[]>();
-  const [tab, setTab] = useState<Section>("overview");
+  const [tab, setTab] = useState<Section | "runs">(search.get("tab") === "runs" ? "runs" : "overview");
   const [error, setError] = useState<string>();
 
   useEffect(() => {
@@ -181,13 +182,14 @@ export default function ScenarioEditor() {
         {error && <Alert variant="destructive"><AlertTitle>Scenario needs attention</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
         {!draft ? <div className="flex items-center gap-2 py-12 text-sm text-muted-foreground">{error ? "" : <><Spinner /> Loading scenario…</>}</div> : <>
           <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_280px]">
-            <Tabs className="min-w-0 scroll-mt-4" id="editor-tabs" onValueChange={(value) => setTab(value as Section)} value={tab}>
-              <TabsList className="max-w-full flex-wrap" variant="line">{sections.map((section) => {
+            <Tabs className="min-w-0 scroll-mt-4" id="editor-tabs" onValueChange={(value) => setTab(value as Section | "runs")} value={tab}>
+              <TabsList className="h-auto! max-w-full flex-wrap justify-start gap-y-2" variant="line">{sections.map((section) => {
                 const found = problems?.filter((problem) => problem.tab === section.value) ?? [];
                 const worst = found.some((problem) => problem.severity === "error") ? "error" : found.length ? "warning" : undefined;
                 return <TabsTrigger key={section.value} value={section.value}>{section.label}{worst && <><ProblemDot severity={worst} /><span className="sr-only">{worst === "error" ? " (needs fixing)" : " (worth a look)"}</span></>}</TabsTrigger>;
-              })}</TabsList>
+              })}<TabsTrigger value="runs">Runs</TabsTrigger></TabsList>
               {sections.map((section) => <TabsContent className="pt-3" key={section.value} value={section.value}><ScenarioConfigurator onChange={updateDraft} scenario={draft} scenarioId={scenarioId} section={section.value} /></TabsContent>)}
+              <TabsContent className="pt-3" value="runs">{scenarioId && <ScenarioRuns scenarioId={scenarioId} />}</TabsContent>
             </Tabs>
             <Card className="xl:sticky xl:top-0">
               <CardContent className="space-y-4">

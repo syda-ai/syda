@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useRouteLoaderData } from "react-router";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Add01Icon, AiMagicIcon, Analytics01Icon, Logout01Icon } from "@hugeicons/core-free-icons";
+import { Add01Icon, AiMagicIcon, Logout01Icon } from "@hugeicons/core-free-icons";
 import { Database, MessageSquareText, Moon, Puzzle, Sun, Trash2 } from "lucide-react";
 
 import { Alert, AlertDescription } from "~/components/ui/alert";
@@ -136,8 +136,7 @@ export function AppShell({
           {/* What you work on sits at the top; Connections, theme and log out stay in the footer. */}
           <SidebarGroup>
             <SidebarGroupContent><SidebarMenu>
-              <SidebarMenuItem><SidebarMenuButton isActive={pathname === "/scenarios"} render={<Link to="/scenarios" />} tooltip="Scenarios"><HugeiconsIcon icon={AiMagicIcon} strokeWidth={2} /><span>Scenarios</span></SidebarMenuButton></SidebarMenuItem>
-              <SidebarMenuItem><SidebarMenuButton isActive={pathname.startsWith("/history") || pathname.startsWith("/runs/")} render={<Link to="/history" />} tooltip="Generation history"><HugeiconsIcon icon={Analytics01Icon} strokeWidth={2} /><span>Generation history</span></SidebarMenuButton></SidebarMenuItem>
+              <SidebarMenuItem><SidebarMenuButton isActive={["/scenarios", "/history", "/runs"].some((path) => pathname === path || pathname.startsWith(`${path}/`))} render={<Link to="/scenarios" />} tooltip="Scenarios"><HugeiconsIcon icon={AiMagicIcon} strokeWidth={2} /><span>Scenarios</span></SidebarMenuButton></SidebarMenuItem>
             </SidebarMenu></SidebarGroupContent>
           </SidebarGroup>
           <SidebarGroup>

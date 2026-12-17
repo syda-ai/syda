@@ -8,6 +8,7 @@ from __future__ import annotations
 import uuid
 from typing import Any, Optional
 
+from .models.entities import ScenarioRecord
 from .models.scenario import ScenarioConfiguration
 
 MAIN = "main"
@@ -117,3 +118,36 @@ def update_linked(conversation: Any, scenario_id: str, scenario: dict[str, Any])
         conversation.scenario_draft = updated[-1].get("scenario") if isinstance(updated[-1], dict) else scenario
         conversation.draft_version = (conversation.draft_version or 0) + 1
     return changed
+
+
+def linked_scenario(db: Any, conversation: Any, draft_id: str) -> tuple[Optional[str], Optional[ScenarioRecord]]:
+    """The saved scenario of one draft: the id the chat remembers, and the record (None once it is deleted)."""
+    entry = next((entry for entry in stored(conversation) if entry["draftId"] == draft_id), {})
+    linked_id = entry.get("scenarioId") or (conversation.scenario_id if draft_id == MAIN else None)
+    if not linked_id:
+        return None, None
+    return linked_id, db.query(ScenarioRecord).filter(
+        ScenarioRecord.id == linked_id, ScenarioRecord.user_id == conversation.user_id
+    ).first()
+
+
+def save(db: Any, conversation: Any, draft_id: str, scenario: dict[str, Any]) -> Optional[str]:
+    """Save a draft in the chat and in the Scenarios list, creating its saved scenario the first time.
+
+    Returns the saved scenario's id. A scenario the person deleted stays deleted until the chat changes it.
+    """
+    previous = next((entry.get("scenario") for entry in stored(conversation) if entry["draftId"] == draft_id), None)
+    linked_id, record = linked_scenario(db, conversation, draft_id)
+    if record is None and linked_id and previous == scenario:
+        upsert(conversation, draft_id, scenario)
+        return None
+    if record is None:
+        record = ScenarioRecord(id=str(uuid.uuid4()), user_id=conversation.user_id, conversation_id=conversation.id)
+        record.apply(scenario)
+        db.add(record)
+    elif record.configuration != scenario:
+        record.apply(scenario)
+    upsert(conversation, draft_id, scenario, scenario_id=record.id)
+    if draft_id == MAIN:
+        conversation.scenario_id = record.id
+    return record.id

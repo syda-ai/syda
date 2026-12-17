@@ -163,6 +163,14 @@ def _shown_drafts(response: Any, active_draft_id: str | None) -> list[tuple[str,
     return []
 
 
+def _scenario_links(saved: dict[str, str]) -> dict[str, Any]:
+    """Message metadata naming each draft's saved scenario, in the shape the chat page stores."""
+    links: dict[str, Any] = {"scenarioIds": saved}
+    if chat_drafts.MAIN in saved:
+        links["scenarioId"] = saved[chat_drafts.MAIN]
+    return links
+
+
 def _scenario_parts(response: Any, active_draft_id: str | None) -> list[dict[str, Any]]:
     parts: list[dict[str, Any]] = []
     changed = getattr(response, "evaluation_changes", None) or {}
@@ -260,6 +268,9 @@ async def chat_with_agent(
     def report_status(text: str) -> None:
         loop.call_soon_threadsafe(status_queue.put_nowait, text)
 
+    # Saved scenario of each draft this turn shows, so the page knows it is already in Scenarios.
+    saved_scenarios: dict[str, str] = {}
+
     async def run_compilation_and_persist():
         response = await compile_scenario_agent(
             prompt=prompt,
@@ -282,9 +293,12 @@ async def chat_with_agent(
                         .first()
                     )
                     if target_conv:
+                        saved: dict[str, str] = {}
                         for draft_id, scenario in _shown_drafts(response, active_draft_id):
                             if scenario and _scenario_is_valid_draft(scenario):
-                                chat_drafts.upsert(target_conv, draft_id, scenario.model_dump(by_alias=True))
+                                saved_id = chat_drafts.save(session, target_conv, draft_id, scenario.model_dump(by_alias=True))
+                                if saved_id:
+                                    saved[draft_id] = saved_id
 
                         assistant_parts: list[dict[str, Any]] = [
                             {"type": "text", "text": response.message, "state": "done"},
@@ -295,6 +309,8 @@ async def chat_with_agent(
                             "role": "assistant",
                             "parts": assistant_parts,
                         }
+                        if saved:
+                            assistant_msg["metadata"] = _scenario_links(saved)
                         cur_messages = list(target_conv.messages or messages)
                         already_present = any(
                             m.get("role") == "assistant"
@@ -310,6 +326,7 @@ async def chat_with_agent(
                         target_conv.messages = cur_messages
                         target_conv.updated_at = datetime.now(timezone.utc)
                         session.commit()
+                        saved_scenarios.update(saved)
             except Exception as persist_err:
                 logger.error("Failed to persist assistant turn for %s: %s", conv_id, persist_err)
         return response
@@ -352,6 +369,8 @@ async def chat_with_agent(
             yield _sse({"type": "text-end", "id": text_id})
             for part in _scenario_parts(response, active_draft_id):
                 yield _sse(part)
+            if saved_scenarios:
+                yield _sse({"type": "message-metadata", "messageMetadata": _scenario_links(saved_scenarios)})
             yield _sse({"type": "finish", "finishReason": "stop"})
         except Exception as error:
             yield _sse({"type": "error", "errorText": str(error)})

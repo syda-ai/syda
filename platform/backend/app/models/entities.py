@@ -10,6 +10,13 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def utc_iso(value: datetime | None) -> str | None:
+    """A stored time with its UTC offset; the columns drop it, and browsers read a bare time as local."""
+    if value is None:
+        return None
+    return (value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value).isoformat()
+
+
 class JobRecord(Base):
     """Stores synthetic data generation job executions and evaluation states."""
 
@@ -48,8 +55,8 @@ class JobRecord(Base):
             "stats": self.stats,
             "downloadUrl": self.download_url,
             "preview": bool(self.preview),
-            "createdAt": self.created_at.isoformat() if self.created_at else None,
-            "updatedAt": self.updated_at.isoformat() if self.updated_at else None,
+            "createdAt": utc_iso(self.created_at),
+            "updatedAt": utc_iso(self.updated_at),
         }
 
 
@@ -67,8 +74,20 @@ class ScenarioRecord(Base):
     workflow: Mapped[Any] = mapped_column(JSON, nullable=False)
     rules: Mapped[Any] = mapped_column(JSON, nullable=False)
     configuration: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    # The chat it was designed in, so a chat's scenarios can be listed together. The chat may be deleted later.
+    conversation_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+    def apply(self, configuration: dict[str, Any]) -> None:
+        """Take every value from a scenario configuration (by alias, as the API sends it)."""
+        self.title = configuration["title"]
+        self.description = configuration["description"]
+        self.record_count = configuration["recordCount"]
+        self.secondary_metric = configuration["secondaryMetric"]
+        self.workflow = configuration["workflow"]
+        self.rules = configuration["rules"]
+        self.configuration = configuration
 
     def to_dict(self):
         configuration = self.configuration or {
@@ -88,8 +107,8 @@ class ScenarioRecord(Base):
             "workflow": self.workflow,
             "rules": self.rules,
             "configuration": configuration,
-            "createdAt": self.created_at.isoformat() if self.created_at else None,
-            "updatedAt": self.updated_at.isoformat() if self.updated_at else None,
+            "createdAt": utc_iso(self.created_at),
+            "updatedAt": utc_iso(self.updated_at),
         }
 
 
@@ -150,8 +169,8 @@ class ChatConversation(Base):
             "id": self.id,
             "title": self.title,
             "scenarioId": self.scenario_id,
-            "createdAt": self.created_at.isoformat() if self.created_at else None,
-            "updatedAt": self.updated_at.isoformat() if self.updated_at else None,
+            "createdAt": utc_iso(self.created_at),
+            "updatedAt": utc_iso(self.updated_at),
             "messageCount": len(self.messages) if isinstance(self.messages, (list, tuple)) else 0,
         }
         if include_content:
@@ -189,7 +208,7 @@ class ConnectionProfile(Base):
             "port": self.port, "database": self.database, "username": self.username,
             "hasPassword": bool(self.encrypted_password),
             "exampleValues": bool(self.example_values),
-            "updatedAt": self.updated_at.isoformat() if self.updated_at else None,
+            "updatedAt": utc_iso(self.updated_at),
         }
 
 

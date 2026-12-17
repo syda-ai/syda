@@ -120,3 +120,27 @@ def test_unrelated_tables_do_not_trigger_the_legacy_bridge(engine):
     database.init_db()
     assert _revision(engine) == _head()
     assert "something_else" in inspect(engine).get_table_names()
+
+
+def test_saved_scenarios_learn_which_chat_they_came_from(engine):
+    from alembic import command
+
+    database.init_db()
+    owner = uuid.uuid4()
+    with database.SessionLocal() as session:
+        session.add(User(id=owner, email="owner@example.com", hashed_password="hash", is_active=True,
+                         is_superuser=False, is_verified=True, display_name="Owner"))
+        session.flush()
+        for name in ("s-main", "s-draft", "s-alone"):
+            session.add(ScenarioRecord(id=name, user_id=owner, title=name, description="", workflow=[], rules=[]))
+        session.add(ChatConversation(id="c-1", user_id=owner, title="Chat", messages=[], runs=[], scenario_id="s-main",
+                                     scenario_drafts=[{"draftId": "a", "scenarioId": "s-draft"}, {"draftId": "b", "scenarioId": None}]))
+        session.add(ChatConversation(id="c-2", user_id=owner, title="Empty", messages=[], runs=[]))
+        session.commit()
+    with engine.begin() as connection:
+        config = database._alembic_config(connection)
+        command.downgrade(config, "0010")
+        command.upgrade(config, "head")
+    with database.SessionLocal() as session:
+        chats = {record.id: record.conversation_id for record in session.query(ScenarioRecord)}
+    assert chats == {"s-main": "c-1", "s-draft": "c-1", "s-alone": None}

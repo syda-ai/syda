@@ -236,11 +236,28 @@ async def get_job_status(job_id: str, db: Session = Depends(get_db), user: User 
 
 
 @router.get("/jobs")
-async def list_jobs(db: Session = Depends(get_db), user: User = Depends(require_authenticated), limit: int = 50):
-    """Return the persisted history of synthetic generation jobs."""
-    jobs = db.query(JobRecord).filter(JobRecord.user_id == user.id, JobRecord.preview.is_(False)).order_by(JobRecord.created_at.desc()).limit(limit).all()
+async def list_jobs(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_authenticated),
+    limit: int = 50,
+    scenario_id: Optional[str] = Query(None, alias="scenarioId", description="Only this saved scenario's runs"),
+):
+    """Return the persisted history of synthetic generation jobs, newest first."""
+    query = db.query(JobRecord).filter(JobRecord.user_id == user.id, JobRecord.preview.is_(False))
+    if scenario_id:
+        query = query.filter(JobRecord.scenario_id == scenario_id)
+    jobs = query.order_by(JobRecord.created_at.desc()).limit(limit).all()
     chats = _chats_by_job(db, user, since=min((job.created_at for job in jobs), default=None))
-    return [{**_job_payload(job), "chat": chats.get(job.id)} for job in jobs]
+    saved = _saved_scenario_ids(db, user, {job.scenario_id for job in jobs})
+    return [{**_job_payload(job, saved), "chat": chats.get(job.id)} for job in jobs]
+
+
+def _saved_scenario_ids(db: Session, user: User, ids: set[Optional[str]]) -> set[str]:
+    """Which of these scenarios still exist; a run outlives its deleted scenario."""
+    wanted = ids - {None}
+    return {row.id for row in db.query(ScenarioRecord.id).filter(
+        ScenarioRecord.user_id == user.id, ScenarioRecord.id.in_(wanted)
+    )} if wanted else set()
 
 
 def _chats_by_job(db: Session, user: User, since: Optional[datetime]) -> Dict[str, Dict[str, str]]:
@@ -267,8 +284,10 @@ def _chats_by_job(db: Session, user: User, since: Optional[datetime]) -> Dict[st
     return chats
 
 
-def _job_payload(job: JobRecord) -> Dict[str, Any]:
+def _job_payload(job: JobRecord, saved_scenarios: set[str]) -> Dict[str, Any]:
     payload = job.to_dict()
+    if job.scenario_id not in saved_scenarios:
+        payload["scenarioId"] = None  # deleted: nothing to link to
     job_dir = output_directory(job, DATA_DIR)
     payload["filesAvailable"] = job.status == "complete" and job_dir.exists() and any(job_dir.glob("*.csv"))
     return payload
@@ -286,7 +305,7 @@ async def get_job(job_id: str, db: Session = Depends(get_db), user: User = Depen
     job = db.query(JobRecord).filter(JobRecord.id == job_id, JobRecord.user_id == user.id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-    return _job_payload(job)
+    return _job_payload(job, _saved_scenario_ids(db, user, {job.scenario_id}))
 
 
 class RetestRequest(BaseModel):
@@ -332,7 +351,7 @@ async def retest_job(
     job.stats = stats.model_dump(by_alias=True)
     job.current_stage = stage
     db.commit()
-    return _job_payload(job)
+    return _job_payload(job, _saved_scenario_ids(db, user, {job.scenario_id}))
 
 
 class TryChecksRequest(BaseModel):

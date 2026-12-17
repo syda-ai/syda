@@ -402,6 +402,7 @@ function ScenarioCard({
   messageId,
   sourceName,
   superseded = false,
+  savedId,
   onAddCheck,
 }: {
   scenario: ScenarioConfiguration;
@@ -413,6 +414,8 @@ function ScenarioCard({
   sourceName: string;
   /** A later reply changed this scenario: this card is history and can't be edited or generated. */
   superseded?: boolean;
+  /** Its saved scenario, once the server has saved it. */
+  savedId?: string;
 }) {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string>();
@@ -482,6 +485,7 @@ function ScenarioCard({
             <div>
               <CardTitle>{scenario.title}</CardTitle>
               <CardDescription>{scenario.description}</CardDescription>
+              {savedId && !superseded && <p className="mt-2 text-xs text-muted-foreground">Saved in <Link className="text-link underline underline-offset-3" to="/scenarios">Scenarios</Link>. Changes you ask for here update it.</p>}
             </div>
             <div className="flex flex-wrap gap-2">
               <Badge variant="secondary">Draft plan</Badge>
@@ -738,7 +742,8 @@ export default function Home() {
         messages,
         trigger,
         messageId,
-        conversationId: conversationIdRef.current,
+        // The message names its chat: on a chat's first message the ref can still be behind the new URL.
+        conversationId: (body as { conversationId?: string } | undefined)?.conversationId ?? conversationIdRef.current,
       },
     }),
   }), []);
@@ -977,6 +982,7 @@ export default function Home() {
 
     setConversationError(undefined);
     setAgentStatus(undefined);
+    let chatId = conversationId;
     if (!conversationId) {
       try {
         const response = await fetch("/api/conversations", {
@@ -988,6 +994,7 @@ export default function Home() {
         const conversation = await response.json() as SavedConversation;
         skipConversationLoadRef.current = conversation.id;
         conversationIdRef.current = conversation.id;
+        chatId = conversation.id;
         setConversationTitle(conversation.title);
         setChatRuns([]);
         setLoadedConversationId(conversation.id);
@@ -1013,7 +1020,7 @@ export default function Home() {
     setJustAttached(false);
     clearError();
     const promptWithReference = `${text}${referenceContext}`;
-    await sendMessage({ text: source ? `${promptWithReference}\n\nDatabase schema context (${source.name}; read from the database: structure, comments, approximate row counts and, when the connection allows it, example values; output CSV):\n${JSON.stringify(source.schemas)}` : promptWithReference });
+    await sendMessage({ text: source ? `${promptWithReference}\n\nDatabase schema context (${source.name}; read from the database: structure, comments, approximate row counts and, when the connection allows it, example values; output CSV):\n${JSON.stringify(source.schemas)}` : promptWithReference }, { body: { conversationId: chatId } });
   };
 
   const startNewScenario = () => {
@@ -1035,16 +1042,19 @@ export default function Home() {
     navigate("/app");
   };
 
-  const saveMessageScenario = async (scenario: ScenarioConfiguration, messageId: string, draftId: string = MAIN_DRAFT) => {
-    // Later replies about the same scenario update the copy it already saved instead of making another.
-    // Each of the chat's scenarios has its own saved copy; never borrow another draft's.
-    const savedId = draftLinks[draftId]
+  /** The saved copy of one of the chat's scenarios, when there is one. Never borrows another draft's. */
+  const savedScenarioId = (messageId: string, draftId: string): string | undefined =>
+    draftLinks[draftId]
       ?? messages.map((message) => message.metadata?.scenarioIds?.[draftId]).filter(Boolean).at(-1)
       ?? (draftId === MAIN_DRAFT
         ? messages.find((message) => message.id === messageId)?.metadata?.scenarioId
           ?? linkedScenarioId
           ?? messages.map((message) => message.metadata?.scenarioId).filter(Boolean).at(-1)
         : undefined);
+
+  const saveMessageScenario = async (scenario: ScenarioConfiguration, messageId: string, draftId: string = MAIN_DRAFT) => {
+    // Later replies about the same scenario update the copy it already saved instead of making another.
+    const savedId = savedScenarioId(messageId, draftId);
     const id = await saveScenario(scenario, savedId, fetch, conversationIdRef.current, draftId);
     setDraftLinks((links) => ({ ...links, [draftId]: id }));
     if (draftId === MAIN_DRAFT) setLinkedScenarioId(id);
@@ -1203,6 +1213,7 @@ export default function Home() {
                                           onEdit={(nextScenario, messageId) => openEditor(nextScenario, messageId, card.draftId)}
                                           onGenerate={(nextScenario) => startGeneration(nextScenario, message.id, card.draftId)}
                                           scenario={card.scenario}
+                                          savedId={savedScenarioId(message.id, card.draftId)}
                                           superseded={newestCardMessage[card.draftId] !== message.id}
                                           onAddCheck={() => setPrompt("Add a check that ")}
                                         />

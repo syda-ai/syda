@@ -142,7 +142,7 @@ def replace_draft(
     conversation = _owned_conversation(db, conversation_id, user)
     if not any(entry["draftId"] == draft_id for entry in chat_drafts.stored(conversation)):
         raise HTTPException(status_code=404, detail="This chat has no such scenario")
-    chat_drafts.upsert(conversation, draft_id, scenario.model_dump(by_alias=True))
+    chat_drafts.save(db, conversation, draft_id, scenario.model_dump(by_alias=True))
     conversation.updated_at = datetime.now(timezone.utc)
     db.commit()
     return {"draftId": draft_id, "scenario": scenario.model_dump(by_alias=True)}

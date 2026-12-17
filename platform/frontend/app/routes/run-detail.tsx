@@ -82,7 +82,7 @@ export default function RunDetail() {
     setSavingScenario(true);
     setActionError(undefined);
     try {
-      const response = await fetch("/api/scenarios", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(job.scenario) });
+      const response = await fetch(`/api/scenarios?jobId=${encodeURIComponent(job.jobId)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(job.scenario) });
       if (!response.ok) throw new Error(`Could not save scenario (${response.status}).`);
       const saved = await response.json() as { id: string };
       navigate(`/scenarios/${saved.id}`);
@@ -93,7 +93,7 @@ export default function RunDetail() {
 
   return <AppShell title={job?.scenario?.title ?? (job ? `Run ${job.jobId}` : "Generation run")} headerActions={job && <div className="flex flex-wrap items-center justify-end gap-2">{active && <Button disabled={cancelling} onClick={() => void cancelJob()} size="sm" variant="destructive">{cancelling ? "Cancelling…" : "Cancel run"}</Button>}{job.scenarioId ? <Link className={buttonVariants({ size: "sm", variant: "outline" })} to={`/scenarios/${job.scenarioId}`}>Edit scenario</Link> : <Button disabled={savingScenario} onClick={() => void saveScenario()} size="sm" variant="outline">{savingScenario ? "Saving…" : "Save as scenario"}</Button>}{filesAvailable && <ExportToDatabase jobId={job.jobId} />}<ExtensionSlot filesAvailable={Boolean(filesAvailable)} jobId={job.jobId} name="run.actions" status={job.status} />{filesAvailable && <a className={buttonVariants({ size: "sm" })} href={job.downloadUrl ?? `/api/download/${job.jobId}`}>Download dataset</a>}{filesAvailable && <a className={buttonVariants({ size: "sm", variant: "outline" })} href={`/api/download/${job.jobId}?format=json`}>JSON</a>}</div>}>
     <main className="min-h-0 flex-1 overflow-y-auto px-5 py-6 sm:px-8"><div className="mx-auto max-w-6xl space-y-5">
-      <Link className="w-fit text-sm font-semibold text-link underline decoration-[1.5px] underline-offset-3" to="/history">← Generation history</Link>
+      <Link className="w-fit text-sm font-semibold text-link underline decoration-[1.5px] underline-offset-3" to={job?.scenarioId ? `/scenarios/${job.scenarioId}?tab=runs` : "/history"}>{job?.scenarioId ? "← Runs of this scenario" : "← All runs"}</Link>
       {error && <Alert variant="destructive"><AlertTitle>Run unavailable</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
       {actionError && <Alert variant="destructive"><AlertTitle>Action failed</AlertTitle><AlertDescription>{actionError}</AlertDescription></Alert>}
       {!job ? <div className="flex items-center gap-2 py-12 text-sm text-muted-foreground">{error ? "" : <><Spinner /> Loading run…</>}</div> : <>
