@@ -249,7 +249,20 @@ async def list_jobs(
     jobs = query.order_by(JobRecord.created_at.desc()).limit(limit).all()
     chats = _chats_by_job(db, user, since=min((job.created_at for job in jobs), default=None))
     saved = _saved_scenario_ids(db, user, {job.scenario_id for job in jobs})
-    return [{**_job_payload(job, saved), "chat": chats.get(job.id)} for job in jobs]
+    return [{**_list_item(_job_payload(job, saved)), "chat": chats.get(job.id)} for job in jobs]
+
+
+def _list_item(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """A run as lists show it: without its flagged rows and table schemas.
+
+    Those can be megabytes for a run of wide tables, and lists are polled; the
+    run itself (GET /jobs/{id}) still has them.
+    """
+    if isinstance(payload.get("stats"), dict) and "violations" in payload["stats"]:
+        payload["stats"] = {**payload["stats"], "violations": []}
+    if isinstance(payload.get("scenario"), dict) and "schemas" in payload["scenario"]:
+        payload["scenario"] = {key: value for key, value in payload["scenario"].items() if key != "schemas"}
+    return payload
 
 
 def _saved_scenario_ids(db: Session, user: User, ids: set[Optional[str]]) -> set[str]:

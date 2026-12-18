@@ -1528,3 +1528,17 @@ def test_try_checks_reports_how_a_run_does_without_saving(monkeypatch, tmp_path)
         assert client.get(f"/api/jobs/{job_id}").json() == before
         assert client.post(f"/api/jobs/{job_id}/try-checks", json={"checks": [
             {"name": "bad", "kind": "custom_rule", "table": "Parent", "expression": "shoe > 1"}]}).status_code == 422
+
+
+def test_run_list_leaves_out_flagged_rows_and_schemas(monkeypatch, tmp_path):
+    with _client(monkeypatch, tmp_path) as client:
+        scenario = _scenario()
+        scenario["checks"] = [{"name": "never", "kind": "semantic_invariant", "table": "Child", "expression": "False"}]
+        job_id = client.post("/api/generate", json={"scenario": scenario}).json()["jobId"]
+        job = client.get(f"/api/jobs/{job_id}").json()
+        assert job["stats"]["violations"] and job["scenario"]["schemas"]
+
+        listed = client.get("/api/jobs").json()[0]
+        assert listed["jobId"] == job_id and listed["stats"]["violations"] == []
+        assert "schemas" not in listed["scenario"] and listed["scenario"]["title"] == job["scenario"]["title"]
+        assert listed["stats"]["flaggedRecords"] == job["stats"]["flaggedRecords"] > 0
