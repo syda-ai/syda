@@ -287,3 +287,25 @@ def test_provider_clients_use_the_guarded_transport(provider):
     else:
         transport = model.client._client._transport
     assert isinstance(transport._pool._network_backend, net_guard._VettingBackend)
+
+
+@pytest.mark.parametrize("value", ["localhost", "http://localhost:11434/v1", "127.0.0.1", "http://127.0.0.1:8000", "::1", "http://[::1]:11434/v1", "db.localhost"])
+def test_loopback_addresses_get_a_docker_hint(value):
+    assert "host.docker.internal" in net_guard.loopback_hint(value)
+
+
+@pytest.mark.parametrize("value", ["", None, "host.docker.internal", "http://10.0.0.5:11434/v1", "db.example.com", "https://gateway.example.com/v1"])
+def test_other_addresses_get_no_hint(value):
+    assert net_guard.loopback_hint(value) == ""
+
+
+def test_a_database_on_localhost_that_fails_mentions_host_docker_internal():
+    from sqlalchemy.exc import OperationalError
+    from pydantic import SecretStr
+
+    request = connections.ConnectionRequest(dialect="PostgreSQL", host="localhost", port=5432, database="shop", username="shop", password=SecretStr("pw"))
+    with patch.object(connections, "connection_engine", side_effect=OperationalError("connect", {}, Exception("refused"))):
+        with pytest.raises(HTTPException) as raised:
+            connections._count_tables(request)
+    assert raised.value.status_code == 400
+    assert "host.docker.internal" in raised.value.detail

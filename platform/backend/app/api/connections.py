@@ -19,7 +19,7 @@ from ..database import get_db
 from ..models.entities import ConnectionProfile, JobRecord
 from ..models.user import User
 from ..job_queue import DATA_DIR, output_directory
-from ..net_guard import AddressNotAllowed, HostUnresolvable, vet_host
+from ..net_guard import AddressNotAllowed, HostUnresolvable, loopback_hint, vet_host
 from ..provider_settings import decrypt_secret, encrypt_secret
 from ..services.ddl_schema import schemas_from_ddl
 
@@ -89,7 +89,7 @@ def _count_tables(request: ConnectionRequest) -> int:
         raise _driver_missing(request.dialect) from None
     except SQLAlchemyError:
         # Driver exceptions can contain connection strings and credentials.
-        raise HTTPException(400, "Could not connect. Check the host, port, database, username, password and network access, then retry.") from None
+        raise HTTPException(400, "Could not connect. Check the host, port, database, username, password and network access, then retry." + loopback_hint(request.host)) from None
     finally:
         if engine is not None:
             engine.dispose()
@@ -194,7 +194,7 @@ def _read_schema(request: ConnectionRequest, example_values: bool = False):
         raise _driver_missing(request.dialect) from None
     except (SQLAlchemyError, pd.errors.DatabaseError):
         # Driver exceptions can contain connection strings and credentials.
-        raise HTTPException(400, "Could not read the database schema. Check the host, port, database, credentials, network access, and schema permissions, then retry.") from None
+        raise HTTPException(400, "Could not read the database schema. Check the host, port, database, credentials, network access, and schema permissions, then retry." + loopback_hint(request.host)) from None
     finally:
         if engine is not None:
             engine.dispose()

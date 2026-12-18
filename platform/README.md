@@ -145,6 +145,19 @@ and one save checks and stores them together. Gateway URLs go through the same a
 checks as database connections (see `SYDA_ALLOW_PRIVATE_NETWORKS`), and model
 clients don't follow redirects.
 
+#### Models and databases on the same machine
+
+Inside the containers, `localhost` is the Syda server itself, not your
+computer. To reach a model server or database running on the machine that
+hosts Studio, use `host.docker.internal` instead (the Compose file maps it on
+Linux too). For example, a local Ollama: **Connections → AI models → Other
+compatible API → Connect**, any API key (Ollama ignores it), and base URL
+`http://host.docker.internal:11434/v1`; then pick the model. This needs
+`SYDA_ALLOW_PRIVATE_NETWORKS=true` (the default). On Linux the service must also
+listen on more than `127.0.0.1` (for Ollama, `OLLAMA_HOST=0.0.0.0`, with the port
+firewalled from other machines). Small local models
+are much slower than hosted ones: a chat reply can take several minutes.
+
 ### Configuration
 
 `platform/.env` is read by Docker Compose:

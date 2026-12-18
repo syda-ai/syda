@@ -34,6 +34,25 @@ _CGNAT = ipaddress.ip_network("100.64.0.0/10")
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 
+LOOPBACK_HINT = (
+    " Here localhost means the Syda server itself. If Studio runs in Docker and this service runs "
+    "on the same computer, use host.docker.internal instead of localhost."
+)
+
+
+def loopback_hint(host_or_url: str | None) -> str:
+    """A sentence to add to a connection error when the address is this server's own loopback."""
+    value = (host_or_url or "").strip()
+    host = (urlsplit(value).hostname if "://" in value else value.strip("[]")) or ""
+    if host.lower() in ("localhost", "localhost.localdomain") or host.lower().endswith(".localhost"):
+        return LOOPBACK_HINT
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return ""
+    return LOOPBACK_HINT if address.is_loopback or address.is_unspecified else ""
+
+
 class AddressNotAllowed(ValueError):
     """The host resolves to an address this server refuses to connect to."""
 

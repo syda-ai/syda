@@ -25,7 +25,7 @@ from .auth import require_authenticated
 from ..database import get_db
 from ..models.entities import UserPreference
 from ..models.user import User
-from ..net_guard import AddressNotAllowed, HostUnresolvable, guarded_transport, vet_url_async
+from ..net_guard import AddressNotAllowed, HostUnresolvable, guarded_transport, loopback_hint, vet_url_async
 from ..provider_settings import (
     DEFAULT_AZURE_API_VERSION,
     PROVIDERS,
@@ -268,7 +268,7 @@ async def _available_models(connection: dict[str, Any]) -> tuple[list[str], bool
         async with httpx.AsyncClient(timeout=10.0, follow_redirects=False, transport=guarded_transport()) as client:
             response = await client.get(url, headers=_request_headers(connection))
     except httpx.RequestError as error:
-        raise HTTPException(status_code=503, detail=f"Could not reach {connection['base_url'] or name} to check this key.") from error
+        raise HTTPException(status_code=503, detail=f"Could not reach {connection['base_url'] or name} to check this key.{loopback_hint(connection['base_url'])}") from error
     if response.status_code in (401, 403):
         raise HTTPException(status_code=422, detail=f"{name} did not accept this key{' or these headers' if connection['headers'] else ''}.")
     try:
@@ -305,7 +305,7 @@ async def _test_model(connection: dict[str, Any]) -> None:
             raise HTTPException(status_code=503, detail=f"{name} is rate limiting requests; try again shortly.") from None
         raise HTTPException(status_code=422, detail=f"{name} refused a test request to '{model}' (HTTP {status}).") from None
     except (ModelAPIError, asyncio.TimeoutError, httpx.HTTPError) as error:
-        raise HTTPException(status_code=503, detail=f"Could not reach {connection['base_url'] or name} with a test request.") from error
+        raise HTTPException(status_code=503, detail=f"Could not reach {connection['base_url'] or name} with a test request.{loopback_hint(connection['base_url'])}") from error
     except UnexpectedModelBehavior:
         # The model answered, just not with plain text (a reasoning model can spend
         # the small token budget before saying anything): the connection works.
