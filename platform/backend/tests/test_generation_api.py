@@ -933,7 +933,8 @@ def test_generation_estimate_counts_only_unconstrained_fields(monkeypatch, tmp_p
         assert response.status_code == 200
         estimate = response.json()
         assert estimate["provider"] == "OpenAI"
-        assert estimate["estimatedInputTokens"] == 100
+        # Two tables of 8 rows, one request each, plus the parent row in each child row's context.
+        assert estimate["estimatedInputTokens"] == 642
         assert estimate["estimatedOutputTokens"] == 192
 
 
@@ -1542,3 +1543,20 @@ def test_run_list_leaves_out_flagged_rows_and_schemas(monkeypatch, tmp_path):
         assert listed["jobId"] == job_id and listed["stats"]["violations"] == []
         assert "schemas" not in listed["scenario"] and listed["scenario"]["title"] == job["scenario"]["title"]
         assert listed["stats"]["flaggedRecords"] == job["stats"]["flaggedRecords"] > 0
+
+
+def test_estimate_grows_with_instances_and_wide_contexts(monkeypatch, tmp_path):
+    padding = {f"attribute_{index:02d}": "text" for index in range(60)}
+    scenario = _scenario(record_count=20)
+    scenario["schemas"] = {table: {**fields, **padding} for table, fields in scenario["schemas"].items()}
+    with _client(monkeypatch, tmp_path) as client:
+        monkeypatch.setattr(generation, "resolve_provider", lambda _db, _user_id: {
+            "id": "openai", "name": "OpenAI", "model": "gpt-4o-mini", "agent_model": "openai:gpt-4o-mini",
+            "key": "test-only", "base_url": None,
+        })
+        small = client.post("/api/estimate", json={"scenario": scenario}).json()
+        scenario["recordCount"] = 200
+        large = client.post("/api/estimate", json={"scenario": scenario}).json()
+    # Ten times the rows: about ten times the requests and row contexts, not the same input.
+    assert 8 * small["estimatedInputTokens"] < large["estimatedInputTokens"] < 12 * small["estimatedInputTokens"]
+    assert large["estimatedOutputTokens"] == 10 * small["estimatedOutputTokens"]

@@ -20,6 +20,8 @@ from sqlalchemy.orm import Session, load_only
 
 from syda.schemas import validate_schema
 from syda.scenarios import ScenarioEngine
+from syda.scenarios._utils import _foreign_keys, _schema_fields
+from syda.scenarios.engine import _CONTEXT_RECORD_FIELDS, _request_rows
 
 from .auth import require_authenticated
 from .. import chat_names, extensions
@@ -164,26 +166,7 @@ async def estimate_generation(req: GenerateRequest, db: Session = Depends(get_db
     except ValueError as error:
         raise HTTPException(status_code=422, detail=scenario_validation_message(error)) from error
     summary = ScenarioEngine.summarize(definition, req.scenario.record_count)
-    field_counts = {
-        table: len(fields)
-        for table, fields in summary.enrichment_fields.items()
-        if fields
-    }
-    rows_per_table = max(
-        (summary.table_row_counts[table] for table in field_counts),
-        default=0,
-    )
-    schema_tokens = max(100, len(json.dumps(schemas)) // 4)
-    direct_mode = rows_per_table <= 500
-    estimated_input_tokens = schema_tokens * len(field_counts)
-    estimated_output_tokens = (
-        sum(
-            summary.table_row_counts[table] * max(4, field_count) * 6
-            for table, field_count in field_counts.items()
-        )
-        if direct_mode
-        else sum(field_counts.values()) * 180
-    )
+    estimated_input_tokens, estimated_output_tokens = _estimated_tokens(req.scenario, definition, summary)
 
     selection = resolve_provider(db, user.id)
     if selection["id"] == "offline":
@@ -214,6 +197,47 @@ async def estimate_generation(req: GenerateRequest, db: Session = Depends(get_db
         note="Estimate only; actual usage depends on model output and retries.",
         tableRowCounts=summary.table_row_counts,
     )
+
+
+def _estimated_tokens(scenario, definition, summary) -> tuple[int, int]:
+    """Model tokens in and out for a run, following how the engine splits the work.
+
+    A table written row by row costs one request per batch (its schema and the
+    scenario prompt) plus each row's context: the fields shown of the records it
+    follows and the shared rows they pick. A table made with code costs one
+    request that writes its functions.
+    """
+    chosen = scenario.generation
+    method = chosen.method if chosen else "auto"
+    threshold = chosen.codegen_threshold if chosen else 500
+    rows_per_call = chosen.rows_per_call if chosen else None
+    shown = {
+        table: min(len(_schema_fields(schema)), _CONTEXT_RECORD_FIELDS)
+        for table, schema in definition.schemas.items()
+    }
+    catalogs = set(definition.catalog_tables())
+    order = [*definition.catalog_tables(), *(step.table for step in definition.steps)]
+    input_tokens = output_tokens = 0
+    for index, table in enumerate(order):
+        fields = summary.enrichment_fields.get(table) or []
+        rows = summary.table_row_counts.get(table, 0)
+        if not fields or not rows:
+            continue
+        earlier = [name for name in order[: index] if name not in catalogs] if table not in catalogs else []
+        linked = {
+            parent for name in [*earlier, table]
+            for parent, _ in _foreign_keys(definition.schemas[name]).values() if parent in catalogs
+        }
+        context = 8 * sum(shown[name] for name in [*earlier, *linked]) + 40
+        prompt = len(json.dumps(definition.schemas[table])) // 4 + 300
+        if method == "codegen" or (method == "auto" and rows > threshold):
+            input_tokens += prompt + context * 2
+            output_tokens += len(fields) * 180
+        else:
+            batch = _request_rows({field: "text" for field in fields}, rows_per_call)
+            input_tokens += -(-rows // batch) * prompt + rows * context
+            output_tokens += rows * max(4, len(fields)) * 6
+    return input_tokens, output_tokens
 
 
 @router.get("/status/{job_id}", response_model=JobStatusResponse)
