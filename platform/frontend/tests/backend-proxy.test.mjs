@@ -56,3 +56,25 @@ test('a 204 answer has no body', async () => {
     assert.equal(response.body, null);
   });
 });
+
+test('a read that hits an API connection being closed goes again once', async () => {
+  let calls = 0;
+  await withBackend((req, res) => {
+    calls += 1;
+    if (calls === 1) { req.socket.destroy(); return; }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{"ok":true}');
+  }, async (backend) => {
+    const response = await proxyToBackend(new Request('http://studio.example/api/auth/registration'), backend);
+    assert.equal(response.status, 200);
+    assert.equal(calls, 2);
+  });
+});
+
+test('a write that hits a closed connection is not sent twice', async () => {
+  let calls = 0;
+  await withBackend((req, res) => { calls += 1; req.socket.destroy(); }, async (backend) => {
+    await assert.rejects(proxyToBackend(new Request('http://studio.example/api/things', { method: 'POST', body: '{}' }), backend));
+    assert.equal(calls, 1);
+  });
+});
