@@ -88,7 +88,7 @@ export function EvaluationReport({ stats, jobId }: { stats?: JobStats; jobId?: s
         <div className="flex items-start justify-between gap-3">
           <div>
             <CardTitle>Evaluation report</CardTitle>
-            <CardDescription>Quality checks completed in {stats.durationSeconds}s for {stats.recordsGenerated.toLocaleString()} generated rows.</CardDescription>
+            <CardDescription>{stats.recordsGenerated.toLocaleString()} rows generated and checked in {stats.durationSeconds}s.</CardDescription>
           </div>
           <StatusBadge tone={reportFailed ? "destructive" : reportPassed ? "success" : "warning"}>
             {stats.evaluationResult === "partial" ? "Partial evaluation" : reportPassed ? "Passed" : reportFailed ? "Failed" : stats.evaluationResult}
