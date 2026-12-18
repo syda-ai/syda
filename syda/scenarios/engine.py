@@ -499,8 +499,9 @@ def _request_rows(schema: Mapping[str, Any], requested: Optional[int]) -> int:
 # A record of another table in a row's context shows at most this many of its
 # fields: keys, fields the checks and paths name, dates and coded values first.
 # Wide records in full would fill the model's context window (a claim line's
-# context held seven 100-field records).
-_CONTEXT_RECORD_FIELDS = 30
+# context held seven 100-field records); with 30 fields each, a local model
+# answered a claim line request only after retries (25 min), with 15 at once.
+_CONTEXT_RECORD_FIELDS = 15
 
 
 def _context_fields(definition: ScenarioDefinition, table: str) -> Optional[Set[str]]:

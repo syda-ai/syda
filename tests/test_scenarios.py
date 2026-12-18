@@ -1683,14 +1683,14 @@ def test_row_contexts_show_part_of_a_wide_record():
     contexts = generator.prompts["Claim"].split("Row contexts:\n", 1)[1].splitlines()
     member = json.loads(contexts[0])["knownRecords"]["Member"][0]
     # Keys, the field a check names and coded fields come first, then the table's first fields.
-    assert len(member) == 30
+    assert len(member) == 15
     assert {"member_id", "segment", "risk_tier", "attribute_000"} <= set(member)
     assert "attribute_099" not in member
 
     generator = FakeTableGenerator()
-    ScenarioEngine(generator).generate(_wide_definition(width=10), instance_count=2)
+    ScenarioEngine(generator).generate(_wide_definition(width=12), instance_count=2)
     contexts = generator.prompts["Claim"].split("Row contexts:\n", 1)[1].splitlines()
-    assert len(json.loads(contexts[0])["knownRecords"]["Member"][0]) == 13
+    assert len(json.loads(contexts[0])["knownRecords"]["Member"][0]) == 15
 
 
 def test_structural_validation_checks_step_order_and_instance_links():

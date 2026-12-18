@@ -228,7 +228,7 @@ def _estimated_tokens(scenario, definition, summary) -> tuple[int, int]:
             parent for name in [*earlier, table]
             for parent, _ in _foreign_keys(definition.schemas[name]).values() if parent in catalogs
         }
-        context = 8 * sum(shown[name] for name in [*earlier, *linked]) + 40
+        context = 12 * sum(shown[name] for name in [*earlier, *linked]) + 40
         prompt = len(json.dumps(definition.schemas[table])) // 4 + 300
         if method == "codegen" or (method == "auto" and rows > threshold):
             input_tokens += prompt + context * 2
