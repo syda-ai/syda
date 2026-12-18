@@ -1321,15 +1321,25 @@ class ScenarioEngine:
                     column = _resolve_col(frame, field)
                     if frame is None or column is None:
                         continue
-                    for idx, row in frame.iterrows():
-                        value = row[column]
-                        if not _is_missing(value) and (
-                            not pd.api.types.is_scalar(value)
-                            or pd.isna(pd.to_datetime(value, errors="coerce", utc=True))
-                        ):
+                    # Only this column is read: walking whole rows is slow for wide tables.
+                    row_ids = (
+                        frame[instance_field].tolist() if instance_field in frame.columns
+                        else list(frame.index)
+                    )
+                    parsed: Dict[Any, bool] = {}
+                    for row_id, value in zip(row_ids, frame[column].tolist()):
+                        if _is_missing(value):
+                            continue
+                        if not pd.api.types.is_scalar(value):
+                            invalid = True
+                        else:
+                            if value not in parsed:
+                                parsed[value] = bool(pd.isna(pd.to_datetime(value, errors="coerce", utc=True)))
+                            invalid = parsed[value]
+                        if invalid:
                             violations_list.append({
                                 "table": real_table or table,
-                                "row": row.get(instance_field, idx),
+                                "row": row_id,
                                 "rule": check.name,
                                 "error": f"Invalid timestamp in '{table}.{field}': {value!r}.",
                             })
@@ -1489,22 +1499,21 @@ class ScenarioEngine:
                         after_values[col_after] = pd.to_datetime(
                             after_values[col_after], errors="coerce", utc=True
                         )
-                        before_groups = before_values.groupby(instance_field)[col_before]
-                        after_groups = after_values.groupby(instance_field)[col_after]
-                        shared_instances = before_groups.indices.keys() & after_groups.indices.keys()
-                        for instance_id in shared_instances:
-                            earlier = before_groups.get_group(instance_id).dropna()
-                            later = after_groups.get_group(instance_id).dropna()
-                            if earlier.empty or later.empty:
+                        # Latest "before" and earliest "after" per instance, in one pass each.
+                        latest_before = before_values.groupby(instance_field)[col_before].max()
+                        earliest_after = after_values.groupby(instance_field)[col_after].min()
+                        for instance_id, earliest in earliest_after.items():
+                            latest = latest_before.get(instance_id)
+                            if latest is None or pd.isna(latest) or pd.isna(earliest):
                                 continue
-                            is_violation = (earlier.max() > later.min()) if not check.strict else (earlier.max() >= later.min())
+                            is_violation = (latest > earliest) if not check.strict else (latest >= earliest)
                             if is_violation:
                                 op_str = "<" if check.strict else "<="
                                 violations_list.append({
                                     "table": real_after_name or after_table,
                                     "row": instance_id,
                                     "rule": check.name,
-                                    "error": f"Temporal violation: '{check.before}' ({earlier.max().isoformat()}) must be {op_str} '{check.after}' ({later.min().isoformat()}).",
+                                    "error": f"Temporal violation: '{check.before}' ({latest.isoformat()}) must be {op_str} '{check.after}' ({earliest.isoformat()}).",
                                 })
 
             # 3. ABSENCE BY VALUE
@@ -1786,6 +1795,11 @@ class ScenarioEngine:
                         definition, eval_df, table_name, tables, cleaned_expr, list(df.columns), joined_tables,
                     )
 
+                    empty_scopes: Dict[str, Dict[str, Any]] = {}
+                    # Column names listed once: iterating a pandas Index for every row is
+                    # slow for wide tables.
+                    own_columns = list(df.columns)
+                    other_columns = {name: list(frame.columns) for name, frame in tables.items()}
                     for idx, row in eval_df.iterrows():
                         row_id = row.get(instance_field, idx)
                         row_dict = {}
@@ -1799,7 +1813,7 @@ class ScenarioEngine:
                         if table_name:
                             primary_scope = {
                                 col: row_dict.get(col)
-                                for col in df.columns
+                                for col in own_columns
                                 if col in row_dict
                             }
                             row_dict[table_name] = primary_scope
@@ -1809,7 +1823,7 @@ class ScenarioEngine:
                             if other_name.lower() != table_name.lower():
                                 other_scope = {}
                                 if other_name in joined_tables:
-                                    for c in other_df.columns:
+                                    for c in other_columns[other_name]:
                                         suffixed = f"{c}_{other_name}"
                                         if suffixed in row_dict:
                                             other_scope[c] = row_dict[suffixed]
@@ -1818,8 +1832,10 @@ class ScenarioEngine:
                                         else:
                                             other_scope[c] = None
                                 else:
-                                    for c in other_df.columns:
-                                        other_scope[c] = None
+                                    # Read-only and the same for every row: built once per check.
+                                    if other_name not in empty_scopes:
+                                        empty_scopes[other_name] = {c: None for c in other_columns[other_name]}
+                                    other_scope = empty_scopes[other_name]
                                 row_dict[other_name] = other_scope
                                 row_dict[other_name.lower()] = other_scope
 
@@ -1916,6 +1932,11 @@ class ScenarioEngine:
                         definition, eval_df, table_name, tables, cleaned_expr, list(df.columns), joined_tables,
                     )
 
+                    empty_scopes: Dict[str, Dict[str, Any]] = {}
+                    # Column names listed once: iterating a pandas Index for every row is
+                    # slow for wide tables.
+                    own_columns = list(df.columns)
+                    other_columns = {name: list(frame.columns) for name, frame in tables.items()}
                     for idx, row in eval_df.iterrows():
                         row_id = row.get(instance_field, idx)
                         row_dict = {}
@@ -1927,7 +1948,7 @@ class ScenarioEngine:
                         if table_name:
                             primary_scope = {
                                 col: row_dict.get(col)
-                                for col in df.columns
+                                for col in own_columns
                                 if col in row_dict
                             }
                             row_dict[table_name] = primary_scope
@@ -1937,7 +1958,7 @@ class ScenarioEngine:
                             if other_name.lower() != table_name.lower():
                                 other_scope = {}
                                 if other_name in joined_tables:
-                                    for c in other_df.columns:
+                                    for c in other_columns[other_name]:
                                         suffixed = f"{c}_{other_name}"
                                         if suffixed in row_dict:
                                             other_scope[c] = row_dict[suffixed]
@@ -1946,8 +1967,10 @@ class ScenarioEngine:
                                         else:
                                             other_scope[c] = None
                                 else:
-                                    for c in other_df.columns:
-                                        other_scope[c] = None
+                                    # Read-only and the same for every row: built once per check.
+                                    if other_name not in empty_scopes:
+                                        empty_scopes[other_name] = {c: None for c in other_columns[other_name]}
+                                    other_scope = empty_scopes[other_name]
                                 row_dict[other_name] = other_scope
                                 row_dict[other_name.lower()] = other_scope
 
@@ -2016,14 +2039,15 @@ class ScenarioEngine:
         for context_step in definition.steps[: step_index + 1]:
             context_frame = tables[context_step.table]
             by_instance: Dict[Any, List[Dict[str, Any]]] = {}
-            for instance_id, group in context_frame.groupby(
-                instance_field,
-                sort=False,
-            ):
-                by_instance[instance_id] = [
+            # One to_dict for the whole table: per-instance groups cost a pandas
+            # call per column each, which is slow for wide tables.
+            for record in context_frame.to_dict(orient="records"):
+                instance_id = record[instance_field]
+                if _is_missing(instance_id):
+                    continue
+                by_instance.setdefault(instance_id, []).append(
                     _known_record(record, instance_field, path_field)
-                    for record in group.to_dict(orient="records")
-                ]
+                )
             records_by_table[context_step.table] = by_instance
 
         # Shared rows by key, and which fields of each table point at them.

@@ -1538,3 +1538,48 @@ def test_unreadable_rules_fail_validation(expression, message):
             steps=[ScenarioStep(name="Claim", table="Claim")],
             checks=[ScenarioCheck(name="bad", kind="semantic_invariant", table="Claim", expression=expression)],
         )
+
+
+def test_checks_on_wide_tables_report_the_same_rows():
+    """Temporal and rule checks read only the columns they need, so wide tables stay fast."""
+    padding = {f"attribute_{index:02d}": "text" for index in range(100)}
+    schemas = {
+        "Claim": {"claim_id": "integer", "claim_date": "date", "status": "text", **padding},
+        "Payment": {"payment_id": "integer", "payment_date": "date", "paid_amount": "float", **padding},
+    }
+    definition = ScenarioDefinition(
+        name="Wide", schemas=schemas,
+        steps=[ScenarioStep(name="Claim", table="Claim"), ScenarioStep(name="Payment", table="Payment")],
+        checks=[
+            ScenarioCheck(name="claim_before_payment", kind="temporal_order",
+                          before="Claim.claim_date", after="Payment.payment_date"),
+            ScenarioCheck(name="positive_payment", kind="semantic_invariant", table="Payment",
+                          condition="paid_amount is not None", assertion="paid_amount > 0"),
+        ],
+    )
+    fill = {name: "x" for name in padding}
+    claims = pd.DataFrame([
+        {"scenario_instance_id": "ok", "claim_date": "2026-01-01", **fill},
+        {"scenario_instance_id": "late", "claim_date": "2026-03-01", **fill},
+        {"scenario_instance_id": "no-date", "claim_date": None, **fill},
+        {"scenario_instance_id": "bad", "claim_date": "not-a-date", **fill},
+        {"scenario_instance_id": "bad2", "claim_date": "not-a-date", **fill},
+    ])
+    payments = pd.DataFrame([
+        {"scenario_instance_id": "ok", "payment_date": "2026-01-05", "paid_amount": 10.0, **fill},
+        {"scenario_instance_id": "ok", "payment_date": "2026-02-05", "paid_amount": 0.0, **fill},
+        {"scenario_instance_id": "late", "payment_date": "2026-01-05", "paid_amount": 5.0, **fill},
+        {"scenario_instance_id": "late", "payment_date": "2026-04-05", "paid_amount": None, **fill},
+        {"scenario_instance_id": "no-date", "payment_date": "2026-01-05", "paid_amount": 1.0, **fill},
+    ])
+    results = {
+        item["name"]: item["details"]
+        for item in ScenarioEngine.evaluate_checks(definition, {"Claim": claims, "Payment": payments})
+    }
+    temporal = results["claim_before_payment"]
+    # Each malformed date is reported on its own row; the late claim is compared with its earliest payment.
+    assert [(item["row"], item["error"].startswith("Invalid timestamp")) for item in temporal] == [
+        ("bad", True), ("bad2", True), ("late", False),
+    ]
+    assert "2026-03-01" in temporal[2]["error"] and "2026-01-05" in temporal[2]["error"]
+    assert [item["row"] for item in results["positive_payment"]] == ["ok"]
