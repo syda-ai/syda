@@ -2,7 +2,7 @@
 
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -14,11 +14,15 @@ from .agent import is_answering
 from .auth import require_authenticated
 from .. import chat_drafts, chat_names
 from ..database import get_db
-from ..models.entities import ChatConversation
+from ..models.entities import ChatConversation, utcnow
 from ..models.scenario import ScenarioConfiguration
 from ..models.user import User
 
 router = APIRouter(prefix="/conversations", tags=["Conversations"])
+
+# During a deploy the old API process can still be finishing a reply that this one doesn't
+# know about, so a chat changed this recently still counts as being answered.
+ANSWERING_ELSEWHERE_FOR = timedelta(minutes=5)
 
 
 class ConversationCreate(BaseModel):
@@ -103,9 +107,13 @@ def get_conversation(
     db: Session = Depends(get_db),
     user: User = Depends(require_authenticated),
 ):
-    conversation = _owned_conversation(db, conversation_id, user).to_dict()
-    # Whether this server is still writing a reply to the last message (counted per API process).
-    conversation["answering"] = is_answering(conversation_id)
+    record = _owned_conversation(db, conversation_id, user)
+    conversation = record.to_dict()
+    # Whether a reply to the last message may still come: this process is writing one, or the
+    # chat changed so recently that another process (an older version mid-deploy) may be.
+    updated = record.updated_at.replace(tzinfo=None) if record.updated_at else None
+    recent = updated is not None and utcnow().replace(tzinfo=None) - updated < ANSWERING_ELSEWHERE_FOR
+    conversation["answering"] = is_answering(conversation_id) or recent
     return conversation
 
 

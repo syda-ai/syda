@@ -264,8 +264,18 @@ def test_a_chat_reports_whether_its_reply_is_still_being_written(monkeypatch, co
 def test_the_conversation_api_includes_the_answering_flag(monkeypatch, conversation_db):
     from app.api import conversations
 
+    from datetime import timedelta
+    from app.models.entities import ChatConversation, utcnow
+
     factory, user, conversation_id = conversation_db
     with factory() as db:
+        # Just changed: an older API process (mid-deploy) may still be answering it.
+        assert conversations.get_conversation(conversation_id, db, user)["answering"] is True
+        db.query(ChatConversation).filter_by(id=conversation_id).update(
+            {"updated_at": utcnow() - timedelta(minutes=6)}, synchronize_session=False
+        )
+        db.commit()
+        db.expire_all()
         assert conversations.get_conversation(conversation_id, db, user)["answering"] is False
         monkeypatch.setitem(agent._answering, conversation_id, 1)
         assert conversations.get_conversation(conversation_id, db, user)["answering"] is True
