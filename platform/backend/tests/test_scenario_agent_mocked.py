@@ -517,6 +517,29 @@ def test_an_update_with_null_fields_changes_only_the_fields_given(monkeypatch):
     assert len(response.scenario.paths) == len(current.paths)
 
 
+def test_an_update_kept_after_the_model_stops_early_says_updated(monkeypatch):
+    from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    current = ScenarioConfiguration.model_validate({**DOMAIN_TEMPLATES[0], "record_count": 10})
+    calls = []
+
+    def respond(messages, info):
+        calls.append(1)
+        if len(calls) == 1:
+            return ModelResponse(parts=[ToolCallPart("update_scenario_draft", {"recordCount": 12})])
+        return ModelResponse(parts=[TextPart("Updated.")])
+
+    _fake_llm(monkeypatch, FunctionModel(respond))
+    response = asyncio.run(compile_scenario_agent(
+        prompt="Change it to 12 claims", current_scenario=current,
+        provider_selection={"agent_model": True, "id": "openai_compatible", "model": "mock", "key": "test"},
+    ))
+
+    assert response.scenario.record_count == 12
+    assert response.message.startswith('I updated "')
+
+
 def test_the_removed_tables_note_asks_for_an_update_only_when_one_is_needed():
     from app.agents.scenario_agent import _removed_tables_note
     from app.models.scenario import ScenarioConfiguration

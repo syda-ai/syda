@@ -1651,8 +1651,9 @@ async def compile_scenario_agent(
                 # A valid draft was already made; show it rather than lose it.
                 logger.warning("Scenario agent %s after staging drafts; replying with them", why)
                 titles = ", ".join(f'"{draft.title}"' for draft in staged_drafts.values())
+                verb = "updated" if all(key in drafts for key in staged_drafts) else "set up"
                 return respond(
-                    f"I set up {titles}. Have a look at the plan below and tell me what to change.",
+                    f"I {verb} {titles}. Have a look at the plan below and tell me what to change.",
                     staged_candidate["scenario"],
                 )
             request_count, tool_call_count = _run_usage_counts(result)
