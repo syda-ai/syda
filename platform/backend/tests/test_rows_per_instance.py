@@ -150,3 +150,31 @@ def test_user_named_tables_win_over_model_choice():
     assert _tables_to_keep(starter, with_rule, context) == ["Customer", "Order", "Product", "Payment"]
     # Without named tables the model's list stands.
     assert _tables_to_keep(starter, dict(model_choice), "an e-commerce dataset") == model_choice["tables"]
+
+
+def test_step_is_timed_by_the_date_its_order_checks_name():
+    """Order has a requested date before its order date; the checks are about order_date."""
+    base = _bookstore().model_dump(by_alias=True)
+    base["schemas"]["Order"] = {
+        "order_id": {"type": "integer", "constraints": {"primary_key": True}},
+        "customer_id": "foreign_key",
+        "requested_date": "date",
+        "order_date": "datetime",
+        "__foreign_keys__": {"customer_id": "Customer.customer_id"},
+    }
+    base["checks"] = [
+        {"name": "signup_before_order", "kind": "temporal_order", "before": "Customer.created_at", "after": "Order.order_date"},
+        {"name": "order_before_payment", "kind": "temporal_order", "before": "Order.order_date", "after": "Payment.paid_at"},
+    ]
+    scenario = ScenarioConfiguration.model_validate(base)
+    definition = _scenario_definition(scenario, scenario.schemas or {})
+    steps = {step.name: step for step in definition.steps}
+    assert steps["Order"].timestamp_field == "order_date"
+    result = ScenarioEngine(_LocalTableGenerator()).generate(definition, 30, start_at=date(2026, 1, 1))
+    assert all(item["violations"] == 0 for item in ScenarioEngine.evaluate_checks(definition, result.tables))
+
+    # Without such a check the first own date still times the step.
+    base["checks"] = []
+    scenario = ScenarioConfiguration.model_validate(base)
+    steps = {step.name: step for step in _scenario_definition(scenario, scenario.schemas or {}).steps}
+    assert steps["Order"].timestamp_field == "requested_date"

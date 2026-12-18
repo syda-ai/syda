@@ -122,6 +122,17 @@ def scenario_definition(
         if table not in shared and max(row_range.min, row_range.max or 0) > 1
     }
     repeating: set[str] = set()
+    # Dates named by date-order checks, by table: {"Claim": {"claim_date"}}.
+    ordered_dates: Dict[str, set[str]] = {}
+    for check in scenario.checks:
+        if check.kind != "temporal_order":
+            continue
+        for reference in [*(check.chain or []), check.before, check.after]:
+            if reference and "." in reference:
+                reference_table, reference_field = reference.split(".", 1)
+                ordered_dates.setdefault(reference_table, set()).add(reference_field)
+            elif reference and check.table:
+                ordered_dates.setdefault(check.table, set()).add(reference)
 
     steps = []
     for index, table in enumerate(ordered_tables):
@@ -150,21 +161,25 @@ def scenario_definition(
         # A date copied from a parent (e.g. an invoice's order_date) is the
         # parent's event time, not this step's, so it can't order the step.
         copied_fields = set(_foreign_keys(schemas[table]))
+        event_dates = [
+            field
+            for field, definition in schemas[table].items()
+            if not field.startswith("__")
+            and field not in copied_fields
+            and field.lower() not in non_event_dates
+            and (
+                definition.lower()
+                if isinstance(definition, str)
+                else str(definition.get("type", "")).lower()
+            )
+            in ("date", "datetime")
+        ]
+        # A table with several dates is timed by the one its date-order checks
+        # name (e.g. claim_date, not service_date), so the plan keeps those checks.
+        ordered = ordered_dates.get(table, set())
         timestamp_field = next(
-            (
-                field
-                for field, definition in schemas[table].items()
-                if not field.startswith("__")
-                and field not in copied_fields
-                and field.lower() not in non_event_dates
-                and (
-                    definition.lower()
-                    if isinstance(definition, str)
-                    else str(definition.get("type", "")).lower()
-                )
-                in ("date", "datetime")
-            ),
-            None,
+            (field for field in event_dates if field in ordered),
+            event_dates[0] if event_dates else None,
         )
         steps.append(
             ScenarioStep(
