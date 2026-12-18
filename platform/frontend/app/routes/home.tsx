@@ -225,6 +225,12 @@ function titleForPrompt(prompt: string) {
   return normalized.length > 72 ? `${normalized.slice(0, 69).trimEnd()}…` : normalized || UNTITLED;
 }
 
+/** What the person typed in a message, without the context Studio appends to it. */
+function typedText(message: SydaMessage | undefined) {
+  const text = message?.parts.filter((part) => part.type === "text").map((part) => part.text).join(" ") ?? "";
+  return text.split("\n\nDatabase schema context (")[0].split("\n\nAttached reference schema (")[0];
+}
+
 function firstUserPrompt(messages: SydaMessage[]) {
   const firstUser = messages.find((message) => message.role === "user");
   return firstUser?.parts
@@ -806,6 +812,8 @@ export default function Home() {
     },
   });
   const [isAwaitingResponse, setIsAwaitingResponse] = useState(false);
+  // The last message was saved but the server is no longer answering it (for example it restarted).
+  const [unanswered, setUnanswered] = useState(false);
   const isThinking = status === "submitted" || status === "streaming" || isAwaitingResponse;
   const newestCardMessage = newestCards(messages);
   const latestDraft = latestScenarios(messages);
@@ -876,6 +884,7 @@ export default function Home() {
     setTemplates([]);
     stop();
     setIsAwaitingResponse(false);
+    setUnanswered(false);
     setConversationError(undefined);
     if (!conversationId) {
       setConversationLoading(false);
@@ -940,7 +949,8 @@ export default function Home() {
         if (!active) return;
         let restoredMessages = [...conversation.messages] as SydaMessage[];
         const lastMsg = restoredMessages.length > 0 ? restoredMessages[restoredMessages.length - 1] : null;
-        setIsAwaitingResponse(lastMsg?.role === "user");
+        setIsAwaitingResponse(lastMsg?.role === "user" && conversation.answering !== false);
+        setUnanswered(lastMsg?.role === "user" && conversation.answering === false);
         restoredMessages = applySavedDrafts(restoredMessages, conversation);
         const restoredRuns = conversation.runs ?? [];
         setLinkedScenarioId(conversation.scenarioId ?? undefined);
@@ -1310,6 +1320,14 @@ export default function Home() {
                         </MessageScrollerItem>
                       );
                     })}
+                    {unanswered && status === "ready" && !isAwaitingResponse && messages.at(-1)?.role === "user" && (
+                      <MessageScrollerItem messageId="unanswered-note" scrollAnchor>
+                        <StatusMessage tone="warning">
+                          This message didn’t get a reply; the server may have restarted while answering.{" "}
+                          <button className="font-semibold text-link underline decoration-[1.5px] underline-offset-3" onClick={() => setPrompt(typedText(messages.at(-1)))} type="button">Put it back in the message box</button> to send it again.
+                        </StatusMessage>
+                      </MessageScrollerItem>
+                    )}
                     {(status === "submitted" || isAwaitingResponse) && (
                       <MessageScrollerItem messageId="thinking-indicator" scrollAnchor>
                           <Message align="start">

@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
+from .agent import is_answering
 from .auth import require_authenticated
 from .. import chat_drafts, chat_names
 from ..database import get_db
@@ -102,7 +103,10 @@ def get_conversation(
     db: Session = Depends(get_db),
     user: User = Depends(require_authenticated),
 ):
-    return _owned_conversation(db, conversation_id, user).to_dict()
+    conversation = _owned_conversation(db, conversation_id, user).to_dict()
+    # Whether this server is still writing a reply to the last message (counted per API process).
+    conversation["answering"] = is_answering(conversation_id)
+    return conversation
 
 
 @router.put("/{conversation_id}")

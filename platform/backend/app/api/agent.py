@@ -30,10 +30,22 @@ CHAT_HEARTBEAT_SECONDS = 15
 # Keep background work alive after its HTTP stream disconnects. Tasks are removed
 # on completion; navigating away must not cancel draft persistence.
 _compilation_tasks: set[asyncio.Task] = set()
+# Chats this process is writing a reply for, by conversation id. After a restart it is
+# empty, so a chat whose last message got no reply can say so instead of waiting forever.
+_answering: dict[str, int] = {}
+
+
+def is_answering(conversation_id: str) -> bool:
+    return _answering.get(conversation_id, 0) > 0
 
 
 def _compilation_finished(task: asyncio.Task) -> None:
     _compilation_tasks.discard(task)
+    conversation_id = getattr(task, "conversation_id", None)
+    if conversation_id and _answering.get(conversation_id, 0) > 1:
+        _answering[conversation_id] -= 1
+    elif conversation_id:
+        _answering.pop(conversation_id, None)
     if not task.cancelled() and task.exception() is not None:
         logger.error("Background scenario compilation failed", exc_info=task.exception())
 
@@ -367,6 +379,9 @@ async def chat_with_agent(
     # Launch background compilation so it completes and persists even if client navigates away
     compilation_task = asyncio.create_task(run_compilation_and_persist())
     _compilation_tasks.add(compilation_task)
+    if conv_id:
+        compilation_task.conversation_id = conv_id  # type: ignore[attr-defined]
+        _answering[conv_id] = _answering.get(conv_id, 0) + 1
     compilation_task.add_done_callback(_compilation_finished)
 
     async def stream():

@@ -191,6 +191,8 @@ export interface SavedConversation extends SavedConversationSummary {
   scenarioId?: string | null;
   /** Database tables attached in the chat box (structure and metadata; example values only when the connection allows it). */
   schemaSource?: { name: string; schemas: Record<string, SchemaTable> } | null;
+  /** Whether the server is still writing a reply to the last message; false after a restart lost it. */
+  answering?: boolean;
 }
 
 export type ReferenceData = Record<string, Record<string, unknown>[]>;

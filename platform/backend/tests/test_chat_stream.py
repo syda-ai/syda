@@ -230,3 +230,42 @@ def test_tool_status_streams_live_as_transient_parts(monkeypatch, conversation_d
     with factory() as db:
         parts = db.get(ChatConversation, conversation_id).messages[-1]["parts"]
         assert all(p["type"] != "data-status" for p in parts)
+
+
+def test_a_chat_reports_whether_its_reply_is_still_being_written(monkeypatch, conversation_db):
+    """After a restart nothing is answering, so the page can stop showing "Thinking" forever."""
+    factory, user, conversation_id = conversation_db
+
+    async def exercise():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def compile_later(**_):
+            started.set()
+            await release.wait()
+            return ChatResponse(message="Done")
+
+        monkeypatch.setattr(agent, "compile_scenario_agent", compile_later)
+        assert not agent.is_answering(conversation_id)
+        with factory() as db:
+            response = await agent.chat_with_agent(request_for(conversation_id), RequestConnection(), db, user)
+            await anext(response.body_iterator)
+            await started.wait()
+            assert agent.is_answering(conversation_id)
+            tasks = list(agent._compilation_tasks)
+            release.set()
+            await asyncio.wait_for(asyncio.gather(*tasks), 0.5)
+            await asyncio.sleep(0)
+        assert not agent.is_answering(conversation_id)
+
+    asyncio.run(exercise())
+
+
+def test_the_conversation_api_includes_the_answering_flag(monkeypatch, conversation_db):
+    from app.api import conversations
+
+    factory, user, conversation_id = conversation_db
+    with factory() as db:
+        assert conversations.get_conversation(conversation_id, db, user)["answering"] is False
+        monkeypatch.setitem(agent._answering, conversation_id, 1)
+        assert conversations.get_conversation(conversation_id, db, user)["answering"] is True
