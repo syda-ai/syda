@@ -10,6 +10,7 @@ from app.agents.scenario_agent import DOMAIN_TEMPLATES, compile_scenario_agent
 from app.api.auth import require_authenticated
 from app.main import app
 from app.models.scenario import ScenarioConfiguration
+from pydantic_ai.models.test import TestModel
 from test_generation_api import _client
 from test_scenario_agent_mocked import _ScenarioToolTestModel, _fake_llm
 
@@ -103,3 +104,14 @@ def test_upload_endpoint_checks_the_file_and_serves_it_only_as_a_download(monkey
         assert served.headers["content-disposition"].startswith("attachment")
         app.dependency_overrides[require_authenticated] = lambda: type("U", (), {"id": uuid.uuid4()})()
         assert client.get(body["url"]).status_code == 404
+
+
+def test_a_question_about_which_table_reaches_the_user(monkeypatch):
+    saved = chat_uploads.save(USER, CLAIM_FORM, "claim_form.pdf")
+    question = "Which table should get this form: one per Claim or one per Payment?"
+    _fake_llm(monkeypatch, TestModel(call_tools=[], custom_output_args={"message": question}))
+    response = asyncio.run(compile_scenario_agent(
+        prompt="Add this template as a document.", provider_selection=PROVIDER, drafts={"a1": claims()},
+        uploads=[saved], read_upload=lambda upload_id: chat_uploads.read(USER, upload_id),
+    ))
+    assert response.message == question and response.scenarios == []

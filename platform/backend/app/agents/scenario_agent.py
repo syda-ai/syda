@@ -1654,6 +1654,9 @@ async def compile_scenario_agent(
                         clean_msg,
                         current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
                     )
+                if validated_output is None and uploads and "?" in clean_msg:
+                    # Asking which table an attached template belongs to is the right answer, not a failed change.
+                    return respond(clean_msg)
                 if validated_output is None:
                     return ChatResponse(
                         message=(
