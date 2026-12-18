@@ -461,6 +461,31 @@ def test_a_draft_made_before_the_request_limit_is_kept(monkeypatch):
     assert "request_limit" not in response.message
 
 
+def test_a_draft_is_kept_when_the_model_then_answers_in_plain_text(monkeypatch):
+    """Small local models often reply in prose instead of the reply format after the tool call."""
+    from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    calls = []
+
+    def respond(messages, info):
+        calls.append(1)
+        if len(calls) == 1:
+            return ModelResponse(parts=[ToolCallPart("create_scenario_draft", {})])
+        return ModelResponse(parts=[TextPart("Your scenario is ready.")])
+
+    _fake_llm(monkeypatch, FunctionModel(respond))
+    response = asyncio.run(compile_scenario_agent(
+        prompt="Design healthcare insurance claims for a small clinic",
+        provider_selection={"agent_model": True, "id": "openai_compatible", "model": "mock", "key": "test"},
+    ))
+
+    assert response.scenario is not None
+    assert len(response.scenarios) == 1
+    assert response.message.startswith('I set up "')
+    assert "UnexpectedModelBehavior" not in response.message
+
+
 def test_the_removed_tables_note_asks_for_an_update_only_when_one_is_needed():
     from app.agents.scenario_agent import _removed_tables_note
     from app.models.scenario import ScenarioConfiguration

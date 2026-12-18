@@ -1197,7 +1197,7 @@ async def compile_scenario_agent(
         try:
             from syda.llm import LLMClient
             from pydantic_ai import ModelRetry, UsageLimits
-            from pydantic_ai.exceptions import UsageLimitExceeded
+            from pydantic_ai.exceptions import UnexpectedModelBehavior, UsageLimitExceeded
 
             agent = LLMClient(provider_model_config(provider, max_tokens=model_max_tokens())).create_agent(
                 ScenarioAgentReply, system_prompt=SYSTEM_PROMPT, retries=1
@@ -1616,15 +1616,18 @@ async def compile_scenario_agent(
                     context_str,
                     usage_limits=UsageLimits(request_limit=40, tool_calls_limit=40),
                 )
-            except UsageLimitExceeded:
+            except (UsageLimitExceeded, UnexpectedModelBehavior) as stopped:
+                # Out of steps, or a model that keeps answering in plain text instead of the reply
+                # format (common with small local models) after the tools already did the work.
+                why = "hit its request limit" if isinstance(stopped, UsageLimitExceeded) else f"stopped early ({stopped})"
                 if evaluation_changes:
                     # The tests were changed; report that rather than lose it.
-                    logger.warning("Scenario agent hit its request limit after changing tests; replying with the changes")
+                    logger.warning("Scenario agent %s after changing tests; replying with the changes", why)
                     return respond(_evaluation_changes_message(evaluation_changes, staged_drafts))
                 if not staged_drafts:
                     raise
                 # A valid draft was already made; show it rather than lose it.
-                logger.warning("Scenario agent hit its request limit after staging drafts; replying with them")
+                logger.warning("Scenario agent %s after staging drafts; replying with them", why)
                 titles = ", ".join(f'"{draft.title}"' for draft in staged_drafts.values())
                 return respond(
                     f"I set up {titles}. Have a look at the plan below and tell me what to change.",
