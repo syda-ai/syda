@@ -821,6 +821,7 @@ export default function Home() {
   const [unanswered, setUnanswered] = useState(false);
   const isThinking = status === "submitted" || status === "streaming" || isAwaitingResponse;
   const newestCardMessage = newestCards(messages);
+  const lastUserIndex = messages.map((message) => message.role).lastIndexOf("user");
   const latestDraft = latestScenarios(messages);
 
   useEffect(() => {
@@ -1265,7 +1266,9 @@ export default function Home() {
                         <MessageScrollerItem
                           key={message.id}
                           messageId={message.id}
-                          scrollAnchor={message.role === "user"}
+                          // Only the newest message you sent anchors the view: when a reply replaces "Thinking…",
+                          // the scroller otherwise jumps to the oldest user message it hasn't shown yet.
+                          scrollAnchor={message.role === "user" && index === lastUserIndex}
                         >
                           <Message align={message.role === "user" ? "end" : "start"}>
                             {message.role === "assistant" && (
