@@ -32,7 +32,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import networkx as nx
 from typing import Dict, List, Optional, Callable, Union, Type, Any, Tuple, cast
-from pydantic import create_model, TypeAdapter, Field
+from pydantic import BaseModel, create_model, TypeAdapter, Field, model_validator
 from .schemas import ModelConfig
 from .llm import create_llm_client, LLMClient
 from .output import save_dataframe, save_dataframes, append_dataframe, load_dataframe
@@ -62,6 +62,25 @@ def _stream_fmt(path: str) -> str:
     """Infer 'json' or 'csv' from a file path for append_dataframe."""
     return "json" if path.endswith(".json") else "csv"
 
+
+
+def _rows_output(row_model: Type[BaseModel]) -> Type[BaseModel]:
+    """The output a model returns for a batch of rows: {"response": [row, ...]}.
+
+    Some models (often smaller local ones, with wide tables) send the list of rows
+    itself instead of the object around it. That is the same answer, so it is
+    accepted rather than sent back for a retry the model tends to repeat.
+    """
+
+    class GeneratedRows(BaseModel):
+        response: List[row_model] = Field(description="The generated records")  # type: ignore[valid-type]
+
+        @model_validator(mode="before")
+        @classmethod
+        def _accept_bare_list(cls, value: Any) -> Any:
+            return {"response": value} if isinstance(value, list) else value
+
+    return GeneratedRows
 
 class _ColumnCode(__import__("pydantic").BaseModel):
     column: str
@@ -1017,12 +1036,13 @@ class SyntheticDataGenerator:
                 model_fields[name] = (str, Field(description=name))
 
         DynamicModel = create_model("DynamicModel", **model_fields)
+        GeneratedRows = _rows_output(DynamicModel)
 
         try:
             print(f"Generating data using {self.model_config.provider}/{self.model_config.model_name}...")
 
             agent = self.llm_client.create_agent(
-                output_type=List[DynamicModel],
+                output_type=GeneratedRows,
                 system_prompt=(
                     "You are a synthetic data generator. Generate realistic, diverse synthetic data "
                     "that matches the schema exactly. Return exactly the requested number of records."
@@ -1031,7 +1051,7 @@ class SyntheticDataGenerator:
             model_settings = self.llm_client.get_model_settings()
             self._wait_for_global_backoff()
             result = agent.run_sync(full_prompt, model_settings=model_settings)
-            ai_objs = result.output
+            ai_objs = result.output.response
 
             if not ai_objs:
                 raise ValueError(
