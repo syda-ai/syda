@@ -95,7 +95,8 @@ Response formatting requirements:
 - Do NOT use markdown bullet markers (no '*', '-', or '+').
 - Write cleanly in natural plain text with clear paragraph spacing.
 - If you summarize workflow steps, tables, or rules, use clean numbered lines (e.g. 1. Patient, 2. Policy) or simple sentences.
-- Make the summary concise, elegant, and effortless for the viewer to read at a glance."""
+- Make the summary concise, elegant, and effortless for the viewer to read at a glance.
+- Talk about the scenario, never about your tools: don't mention tool calls, retries or attempts that failed or changed nothing."""
 
 
 class DocumentRequest(BaseModel):
@@ -1532,7 +1533,7 @@ async def compile_scenario_agent(
                         "fields": fields[:60],
                         "new_tables": built.get("newTables") or [],
                         "notes": built.get("notes") or [],
-                        "next": "Reply to the user now: which table each document belongs to, what it shows, and the notes, if any.",
+                        "next": "Done. Reply to the user now: which table each document belongs to, what it shows, and the notes, if any. No other tool call is needed unless the user asked for more changes.",
                     }
 
             @agent.tool_plain(prepare=while_useful, sequential=True)
