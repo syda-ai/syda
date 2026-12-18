@@ -810,6 +810,11 @@ export default function Home() {
     onData: (part) => {
       if (part.type === "data-status") setAgentStatus(part.data.message);
     },
+    // The connection dropped mid-reply (TypeError: "network error"); the server keeps answering
+    // and saves the reply, so wait for it as for a reopened chat.
+    onError: (chatError) => {
+      if (chatError instanceof TypeError && conversationIdRef.current) setIsAwaitingResponse(true);
+    },
   });
   const [isAwaitingResponse, setIsAwaitingResponse] = useState(false);
   // The last message was saved but the server is no longer answering it (for example it restarted).
@@ -990,8 +995,13 @@ export default function Home() {
           if (!active) return;
           let restoredMessages = [...conversation.messages] as SydaMessage[];
           const lastMsg = restoredMessages.length > 0 ? restoredMessages[restoredMessages.length - 1] : null;
-          if (lastMsg?.role === "assistant") {
+          if (lastMsg?.role === "user" && conversation.answering === false) {
             setIsAwaitingResponse(false);
+            setUnanswered(true);
+            clearError();
+          } else if (lastMsg?.role === "assistant") {
+            setIsAwaitingResponse(false);
+            clearError();
             restoredMessages = applySavedDrafts(restoredMessages, conversation);
             setMessages(restoredMessages);
             setChatRuns(conversation.runs ?? []);
@@ -1010,7 +1020,7 @@ export default function Home() {
       active = false;
       clearInterval(interval);
     };
-  }, [conversationId, isAwaitingResponse, setMessages]);
+  }, [clearError, conversationId, isAwaitingResponse, setMessages]);
 
   useEffect(() => {
     if (!conversationId || loadedConversationId !== conversationId || status === "streaming") return;
@@ -1365,7 +1375,7 @@ export default function Home() {
                 <div className="flex items-end gap-2">
                   <PromptComposer compact disabled={isThinking || conversationLoading || (!!conversationId && loadedConversationId !== conversationId)} isLoading={isThinking} onChange={setPrompt} onReferenceAttachment={setReferenceAttachment} templates={templates} onTemplate={(template) => setTemplates((current) => [...current, template])} onRemoveTemplate={(id) => setTemplates((current) => current.filter((template) => template.id !== id))} onSubmit={submitPrompt} onStop={() => { stop(); setIsAwaitingResponse(false); }} referenceFileName={referenceAttachment?.fileName} schemaSourceLabel={source ? `${source.name} · ${Object.keys(source.schemas).length} ${Object.keys(source.schemas).length === 1 ? "table" : "tables"}` : undefined} onClearSchemaSource={() => attachSource(null)} onSchemaSource={attachSource} value={prompt} />
                 </div>
-                {error && <p className="mt-2 text-xs text-destructive">{error.message}</p>}
+                {error && !isAwaitingResponse && <p className="mt-2 text-xs text-destructive">{error.message}</p>}
               </div>
             </div>
           </main>
