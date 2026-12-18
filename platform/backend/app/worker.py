@@ -115,6 +115,8 @@ def main():
         level=os.getenv("LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
+    # WeasyPrint logs every rendering step and each CSS rule it skips, several lines per PDF.
+    logging.getLogger("weasyprint").setLevel(logging.ERROR)
     database.init_db()
     worker = GenerationWorker()
     worker.run()

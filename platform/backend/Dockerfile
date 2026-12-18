@@ -44,7 +44,9 @@ RUN groupadd --system --gid 10001 syda \
     && chown -R syda:syda data /run/syda-codegen
 USER syda
 
-ENV PATH="/app/platform/backend/.venv/bin:$PATH"
+# The syda user can't write to /app; give fontconfig (WeasyPrint PDFs) a writable cache.
+ENV PATH="/app/platform/backend/.venv/bin:$PATH" \
+    XDG_CACHE_HOME=/tmp/.cache
 
 EXPOSE 8000
 
