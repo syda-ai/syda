@@ -129,6 +129,8 @@ def evaluate_documents(
                 problem(table, number, "documents.complete", f"{table} document {number} could not be read ({type(error).__name__}).")
                 continue
             flat = _normalize(text)
+            # A long value can wrap at its hyphen ("ALPHA-\nORD-1"); also look in the text with those joined.
+            unwrapped = re.sub(r"(?<=\w)- (?=\w)", "-", flat)
             reasons = []
             if len(flat) < _MIN_TEXT:
                 reasons.append("it is empty")
@@ -151,7 +153,8 @@ def evaluate_documents(
                 spellings = [_normalize(option) for option in _spellings(value) if str(option).strip()]
                 # Whole words only, so 20 isn't found inside 2026.
                 if spellings and not any(
-                    re.search(rf"(?<![\w.]){re.escape(option)}(?![\w]|\.\d)", flat) for option in spellings
+                    re.search(rf"(?<![\w.]){re.escape(option)}(?![\w]|\.\d)", text_form)
+                    for option in spellings for text_form in (flat, unwrapped)
                 ):
                     missing.append(f"{field} ({value})")
             if missing:

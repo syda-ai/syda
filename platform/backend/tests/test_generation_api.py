@@ -1495,6 +1495,21 @@ def test_document_checks_spot_blanks_and_missing_values(tmp_path):
     assert evaluate_documents(tmp_path, {}, {"Plain": {"id": "integer"}}) is None
 
 
+def test_a_value_wrapped_at_its_hyphen_still_counts_as_shown(tmp_path):
+    """PDF text keeps line breaks: "paid by ALPHA-\nORD-1" still shows ALPHA-ORD-1."""
+    from app.evaluation.documents import evaluate_documents
+
+    schemas = {"Receipt": {"__template__": True, "__template_source__": "<p>Paid by {{ method }}</p>", "method": "text"}}
+    rows = pd.DataFrame([{"method": "ALPHA-ORD-1"}, {"method": "BETA-ORD-2"}])
+    folder = tmp_path / "Receipt"
+    folder.mkdir()
+    (folder / "document_1.html").write_text("<p>Total paid: 293.68 by ALPHA-\nORD-1</p>")
+    (folder / "document_2.html").write_text("<p>Total paid: 10.00 by BETA- ORD-3</p><p>ORD-2</p>")
+    result = evaluate_documents(tmp_path, {"Receipt": rows}, schemas)
+    assert result["missing_data"] == 1
+    assert [p["row"] for p in result["problems"]] == ["document_2"]
+
+
 def test_try_checks_reports_how_a_run_does_without_saving(monkeypatch, tmp_path):
     scenario = _scenario(record_count=3, paths=[{
         "name": "paid", "steps": ["Parent", "Child"], "weight": 1, "overrides": {"Parent": {"amount": 25}},
