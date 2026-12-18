@@ -1120,8 +1120,22 @@ def _heuristic_compile_scenario(
     prompt: str,
     current: Optional[ScenarioConfiguration] = None,
     conversation_context: Optional[str] = None,
+    no_model: Optional[str] = None,
 ) -> ChatResponse:
-    """Return safe conversational fallbacks without pretending an edit was applied."""
+    """Return safe conversational fallbacks without pretending an edit was applied.
+
+    no_model is "offline" when the person chose Offline in the model menu, "none" when no
+    AI model is connected; the reply then says that instead of blaming the model connection.
+    """
+    why_not = (
+        "Offline is selected in the model menu, and drafting or changing a scenario needs an AI model. "
+        "Choose a connected model in the model menu below and send your message again."
+        if no_model == "offline"
+        else "No AI model is connected, and drafting or changing a scenario needs one. "
+        "Connect one under Connections → AI models, then send your message again."
+        if no_model == "none"
+        else None
+    )
     if current:
         if _has_scenario_recall_intent(prompt):
             return ChatResponse(
@@ -1134,7 +1148,8 @@ def _heuristic_compile_scenario(
                 scenario=None,
             )
         return ChatResponse(
-            message="I couldn’t update the saved draft because the scenario agent is unavailable. The draft is unchanged; please try again when the configured model is available.",
+            message=f"I couldn’t update the saved draft. {why_not} The draft is unchanged." if why_not
+            else "I couldn’t update the saved draft because the scenario agent is unavailable. The draft is unchanged; please try again when the configured model is available.",
             scenario=current if _scenario_is_useful(current) else None,
         )
 
@@ -1146,7 +1161,8 @@ def _heuristic_compile_scenario(
         )
 
     return ChatResponse(
-        message="I couldn’t create a scenario because the configured scenario agent is unavailable. Please check the model connection and try again.",
+        message=f"I couldn’t create a scenario. {why_not}" if why_not
+        else "I couldn’t create a scenario because the configured scenario agent is unavailable. Please check the model connection and try again.",
         scenario=None,
     )
 
@@ -1743,7 +1759,10 @@ async def compile_scenario_agent(
                 scenario=current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
             )
 
-    return _heuristic_compile_scenario(prompt, current_scenario, conversation_context)
+    no_model = None
+    if provider.get("id") == "offline":
+        no_model = "offline" if provider.get("preference") == "offline" else "none"
+    return _heuristic_compile_scenario(prompt, current_scenario, conversation_context, no_model=no_model)
 
 
 class DraftedCheck(BaseModel):
