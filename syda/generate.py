@@ -33,6 +33,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import networkx as nx
 from typing import Dict, List, Optional, Callable, Union, Type, Any, Tuple, cast
 from pydantic import BaseModel, create_model, TypeAdapter, Field, model_validator
+from pydantic_ai import ToolOutput
 from .schemas import ModelConfig
 from .llm import create_llm_client, LLMClient
 from .output import save_dataframe, save_dataframes, append_dataframe, load_dataframe
@@ -81,6 +82,14 @@ def _rows_output(row_model: Type[BaseModel]) -> Type[BaseModel]:
             return {"response": value} if isinstance(value, list) else value
 
     return GeneratedRows
+
+
+def _schema_too_complex(error: BaseException) -> bool:
+    """Whether a provider refused a request because its strict output schema is too large to compile."""
+    message = f"{getattr(error, 'body', '')} {error}".lower()
+    return getattr(error, "status_code", None) == 400 and (
+        "compiled grammar is too large" in message or "schema is too complex" in message
+    )
 
 class _ColumnCode(__import__("pydantic").BaseModel):
     column: str
@@ -1041,16 +1050,9 @@ class SyntheticDataGenerator:
         try:
             print(f"Generating data using {self.model_config.provider}/{self.model_config.model_name}...")
 
-            agent = self.llm_client.create_agent(
-                output_type=GeneratedRows,
-                system_prompt=(
-                    "You are a synthetic data generator. Generate realistic, diverse synthetic data "
-                    "that matches the schema exactly. Return exactly the requested number of records."
-                ),
-            )
             model_settings = self.llm_client.get_model_settings()
             self._wait_for_global_backoff()
-            result = agent.run_sync(full_prompt, model_settings=model_settings)
+            result = self._run_rows_agent(GeneratedRows, len(model_fields), full_prompt, model_settings)
             ai_objs = result.output.response
 
             if not ai_objs:
@@ -1091,6 +1093,34 @@ class SyntheticDataGenerator:
             if "timed out" in str(e).lower() or "timeout" in str(e).lower():
                 raise
             raise ValueError(f"Error generating data: {str(e)}")
+
+    _ROWS_SYSTEM_PROMPT = (
+        "You are a synthetic data generator. Generate realistic, diverse synthetic data "
+        "that matches the schema exactly. Return exactly the requested number of records."
+    )
+
+    def _run_rows_agent(self, output_model, field_count: int, prompt: str, model_settings):
+        """Ask the model for a batch of rows, without strict output when the table is too wide for it.
+
+        Newer Claude models get a strict output format, which Anthropic compiles into a grammar;
+        for a table with many columns that grammar is over its limit and the request is refused
+        with a 400. Such a table is then asked for with the ordinary (validated) tool output, and
+        so is any table at least as wide after that.
+        """
+        too_wide = getattr(self, "_strict_rows_too_wide_at", None)
+        if too_wide is None or field_count < too_wide:
+            try:
+                agent = self.llm_client.create_agent(output_type=output_model, system_prompt=self._ROWS_SYSTEM_PROMPT)
+                return agent.run_sync(prompt, model_settings=model_settings)
+            except Exception as error:
+                if not _schema_too_complex(error):
+                    raise
+                self._strict_rows_too_wide_at = min(field_count, too_wide or field_count)
+                print(f"[syda] {field_count} columns are too many for the model's strict output; asking without it")
+        agent = self.llm_client.create_agent(
+            output_type=ToolOutput(output_model, strict=False), system_prompt=self._ROWS_SYSTEM_PROMPT
+        )
+        return agent.run_sync(prompt, model_settings=model_settings)
 
     def _set_global_backoff(self) -> float:
         """Record a rate-limit backoff deadline visible to all parallel threads.

@@ -21,7 +21,7 @@ from .models.entities import (
 
 PROVIDERS: dict[str, dict[str, str]] = {
     "openai": {"name": "OpenAI", "model": "gpt-4o-mini"},
-    "anthropic": {"name": "Anthropic", "model": "claude-haiku-4-5-20251001"},
+    "anthropic": {"name": "Anthropic", "model": "claude-sonnet-5-5"},
     "gemini": {"name": "Google Gemini", "model": "gemini-2.5-flash"},
     "grok": {"name": "xAI", "model": "grok-4"},
     "azureopenai": {"name": "Azure OpenAI", "model": ""},

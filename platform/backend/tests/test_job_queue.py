@@ -242,3 +242,36 @@ def test_concurrent_deliveries_only_claim_one_attempt(queue_db):
     with ThreadPoolExecutor(max_workers=2) as pool:
         claims=list(pool.map(job_queue.claim_job,[job_id,job_id]))
     assert sum(value is not None for value in claims)==1
+
+
+def _provider_error(status, body):
+    from pydantic_ai.exceptions import ModelHTTPError
+
+    try:
+        raise ModelHTTPError(status, 'claude-sonnet-5-5', body=body)
+    except ModelHTTPError:
+        try:
+            raise ValueError('Error generating data: status_code: 400, body: sk-ant-secret request text')
+        except ValueError as wrapped:
+            return wrapped
+
+
+def test_a_provider_refusal_says_why_without_quoting_the_request(queue_db):
+    job_id = add_job(queue_db)
+    token = job_queue.claim_job(job_id)[0]
+    job_queue.fail_attempt(job_id, token, _provider_error(400, {'type': 'error', 'error': {
+        'type': 'invalid_request_error',
+        'message': 'The compiled grammar is too large, see https://docs.example.com. Request req_011Ci9FAcB2zEBQ5wCsKXVJK',
+    }}))
+    with queue_db() as db:
+        stage = db.get(JobRecord, job_id).current_stage
+    assert stage.startswith('The AI provider refused a request (HTTP 400): The compiled grammar is too large')
+    assert 'sk-ant' not in stage and 'https://' not in stage and 'req_011Ci9FAcB2zEBQ5wCsKXVJK' not in stage
+
+
+def test_a_refused_key_points_to_connections(queue_db):
+    job_id = add_job(queue_db)
+    token = job_queue.claim_job(job_id)[0]
+    job_queue.fail_attempt(job_id, token, _provider_error(401, {'error': {'message': 'invalid x-api-key'}}))
+    with queue_db() as db:
+        assert 'Connections' in db.get(JobRecord, job_id).current_stage

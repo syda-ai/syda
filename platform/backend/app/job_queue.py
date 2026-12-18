@@ -1,6 +1,7 @@
 """Database-owned queue, execution leases, and attempt-fenced updates."""
 import logging
 import os
+import re
 import uuid
 import httpx
 from datetime import datetime, timedelta, timezone
@@ -175,6 +176,31 @@ def retryable(error):
     return False
 
 
+def provider_refusal(error):
+    """A message for people when the AI provider refused a request, else None.
+
+    Only the provider's own structured error message is used (never the exception text,
+    which can quote a request), with addresses and anything key-like taken out.
+    """
+    seen = set()
+    while error is not None and id(error) not in seen and len(seen) < 8:
+        seen.add(id(error))
+        code, body = getattr(error, "status_code", None), getattr(error, "body", None)
+        if isinstance(code, int) and 400 <= code < 500 and code != 429:
+            if code in (401, 403):
+                return f"The AI provider didn't accept the saved key (HTTP {code}). Check it under Connections → AI models."
+            detail = body.get("error", body) if isinstance(body, dict) else None
+            message = detail.get("message") if isinstance(detail, dict) else None
+            if not isinstance(message, str) or not message.strip():
+                return f"The AI provider refused a request (HTTP {code})."
+            message = re.sub(r"https?://\S+", "", message)
+            message = re.sub(r"\b[\w-]*(?:key|token|secret|sk-)[\w-]*\b|\b[A-Za-z0-9_-]{24,}\b", "…", message, flags=re.I)
+            message = " ".join(message.split())[:240].rstrip(" .")
+            return f"The AI provider refused a request (HTTP {code}): {message}."
+        error = error.__cause__ or error.__context__
+    return None
+
+
 def fail_attempt(job_id, token, error):
     with database.SessionLocal() as db:
         job = db.get(JobRecord, job_id)
@@ -183,7 +209,7 @@ def fail_attempt(job_id, token, error):
         retry = retryable(error) and job.attempt_count < MAX_ATTEMPTS
         # Only errors written for users (e.g. a document that failed to render)
         # reach the UI; anything else may quote a provider response or secret.
-        public = getattr(error, "public_message", None)
+        public = getattr(error, "public_message", None) or provider_refusal(error)
         delay = min(60, 5 * 2 ** (job.attempt_count - 1))
         db.query(JobRecord).filter(
             JobRecord.id == job_id, JobRecord.attempt_token == token,
