@@ -84,6 +84,24 @@ def _rows_output(row_model: Type[BaseModel]) -> Type[BaseModel]:
     return GeneratedRows
 
 
+_TRUE_WORDS = {"true", "t", "yes", "y", "1"}
+_FALSE_WORDS = {"false", "f", "no", "n", "0"}
+
+
+def _to_bool(value: Any) -> Optional[bool]:
+    """A boolean column value as True/False, or None when it isn't one."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        word = value.strip().lower()
+        if word in _TRUE_WORDS:
+            return True
+        if word in _FALSE_WORDS:
+            return False
+    return None
+
 def _schema_too_complex(error: BaseException) -> bool:
     """Whether a provider refused a request because its strict output schema is too large to compile."""
     message = f"{getattr(error, 'body', '')} {error}".lower()
@@ -1760,12 +1778,10 @@ Every column must appear exactly once: in "functions" (simple) or in "semantic".
                             df[col] = pd.to_numeric(df[col], errors='coerce')
                         except:
                             pass  # Keep as string if conversion fails
-                elif dtype == 'boolean':
-                    try:
-                        # Convert various boolean representations
-                        df[col] = df[col].map({'True': True, 'true': True, 'FALSE': False, 'false': False, '1': True, '0': False})
-                    except:
-                        pass
+                elif dtype in ('boolean', 'bool'):
+                    # Models return real booleans; text such as "true"/"No" is read too. The old
+                    # lookup only knew a few strings, so every True/False from a model became empty.
+                    df[col] = df[col].map(_to_bool)
         return df
     
     # Method _save_output has been moved to output.py module

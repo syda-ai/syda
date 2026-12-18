@@ -69,3 +69,12 @@ def test_other_provider_errors_are_not_retried_without_strict_output():
     generator.llm_client._model = FunctionModel(respond)
     with pytest.raises(ValueError, match="prompt is too long"):
         generator._generate_data_with_llm({"id": "integer"}, "Make 1.", 1)
+
+
+def test_booleans_from_the_model_are_kept():
+    """True/False from a model used to become empty: the conversion only knew a few strings."""
+    answer = {"response": [
+        {"id": 1, "active": True}, {"id": 2, "active": False}, {"id": 3, "active": "Yes"}, {"id": 4, "active": "false"},
+    ]}
+    frame = _generator(answer)._generate_data_with_llm({"id": "integer", "active": "boolean"}, "Make 4.", 4)[0]
+    assert frame["active"].tolist() == [True, False, True, False]
