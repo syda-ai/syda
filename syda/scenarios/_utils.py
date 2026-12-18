@@ -273,7 +273,10 @@ def _scenario_enrichment_prompt(
     base_prompt: str,
     contexts: Sequence[Mapping[str, Any]],
 ) -> str:
-    serialized_contexts = json.dumps(contexts, ensure_ascii=False, indent=2)
+    # One line per row context: indenting nested records doubled the prompt.
+    serialized_contexts = "\n".join(
+        json.dumps(context, ensure_ascii=False, separators=(", ", ": ")) for context in contexts
+    )
     return (
         f"{base_prompt}\n\n"
         "Generate exactly one output object for each row context below. "

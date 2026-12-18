@@ -80,7 +80,7 @@ export function GenerationSettingsEditor({ scenario, onChange }: { scenario: Sce
           onCommit={number("codegenThreshold")} placeholder={String(DEFAULT_THRESHOLD)} value={settings.codegenThreshold}
         />}
         {method !== "codegen" && <NumberSetting
-          help="Rows the AI writes per request. Fewer is slower but can be more careful."
+          help="Rows the AI writes per request. Fewer is slower but can be more careful. Empty: up to 50, fewer for tables with many columns."
           id="rows-per-call" label="Rows per AI request" max={100} min={1}
           onCommit={number("rowsPerCall")} placeholder={String(DEFAULT_ROWS_PER_CALL)} value={settings.rowsPerCall}
         />}

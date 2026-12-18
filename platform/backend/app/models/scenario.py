@@ -87,7 +87,7 @@ class GenerationSettings(BaseModel):
     codegen_threshold: int = Field(default=500, ge=1, le=1_000_000, alias="codegenThreshold")
     rows_per_call: Optional[int] = Field(
         default=None, ge=1, le=100, alias="rowsPerCall",
-        description="Rows the AI writes per request (default 50). Fewer is slower but can be more careful.",
+        description="Rows the AI writes per request (default up to 50, fewer for tables with many columns). Fewer is slower but can be more careful.",
     )
     temperature: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     top_p: Optional[float] = Field(default=None, ge=0.0, le=1.0, alias="topP")

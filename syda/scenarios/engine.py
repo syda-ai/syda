@@ -481,6 +481,80 @@ def _instance_record_counts(
     return counts
 
 
+# One model request asks for at most this many values (rows x fields), so the
+# answer for a wide table fits in the model's output limit: 50 rows of up to
+# 20 fields, 10 rows of 100 fields. A batch_size the caller sets is kept.
+_REQUEST_VALUES = 1000
+_REQUEST_ROWS = 50
+
+
+def _request_rows(schema: Mapping[str, Any], requested: Optional[int]) -> int:
+    """Rows per model request for ``schema``: ``requested``, or what its width allows."""
+    if requested is not None:
+        return requested
+    fields = max(1, len(_schema_fields(schema)))
+    return max(1, min(_REQUEST_ROWS, _REQUEST_VALUES // fields))
+
+
+# A record of another table in a row's context shows at most this many of its
+# fields: keys, fields the checks and paths name, dates and coded values first.
+# Wide records in full would fill the model's context window (a claim line's
+# context held seven 100-field records).
+_CONTEXT_RECORD_FIELDS = 30
+
+
+def _context_fields(definition: ScenarioDefinition, table: str) -> Optional[Set[str]]:
+    """The fields of ``table`` that other rows' contexts show, or None for all of them."""
+    schema = definition.schemas.get(table) or {}
+    fields = _schema_fields(schema)
+    if len(fields) <= _CONTEXT_RECORD_FIELDS:
+        return None
+    keys = set(_foreign_keys(schema)) | set(_primary_key_fields(schema))
+    named: Set[str] = set()
+    for check in definition.checks:
+        if table in check.tables():
+            named.update(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", check.model_dump_json()))
+    for step in definition.steps:
+        if step.table == table:
+            if step.timestamp_field:
+                named.add(step.timestamp_field)
+            for path in definition.paths:
+                named.update((path.overrides or {}).get(step.name, {}))
+
+    def rank(item: Tuple[int, Tuple[str, Any]]) -> Tuple[int, int]:
+        index, (name, spec) = item
+        constraints = spec.get("constraints", {}) if isinstance(spec, Mapping) else {}
+        if name in keys or name in named or name.endswith("_id"):
+            return (0, index)
+        if _field_type(spec) in ("date", "datetime") or (isinstance(constraints, Mapping) and constraints.get("enum")):
+            return (1, index)
+        return (2, index)
+
+    chosen = sorted(enumerate(fields.items()), key=rank)[:_CONTEXT_RECORD_FIELDS]
+    return {name for _, (name, _) in chosen}
+
+
+class _ContextRecords:
+    """Records as row contexts show them, trimmed to ``_context_fields`` (each record once)."""
+
+    def __init__(self, definition: ScenarioDefinition):
+        self.definition = definition
+        self.fields: Dict[str, Optional[Set[str]]] = {}
+        self.trimmed: Dict[int, Tuple[Dict[str, Any], Dict[str, Any]]] = {}
+
+    def __call__(self, table: str, record: Dict[str, Any]) -> Dict[str, Any]:
+        if table not in self.fields:
+            self.fields[table] = _context_fields(self.definition, table)
+        fields = self.fields[table]
+        if fields is None:
+            return record
+        cached = self.trimmed.get(id(record))
+        if cached is None or cached[0] is not record:
+            cached = (record, {name: value for name, value in record.items() if name in fields})
+            self.trimmed[id(record)] = cached
+        return cached[1]
+
+
 def _catalog_prompt(definition: ScenarioDefinition, table: str, rows: int) -> str:
     """Prompt for a shared table: made once, so every row must be a different item."""
     summary = definition.description or definition.name
@@ -635,11 +709,10 @@ class ScenarioEngine:
         kwargs.pop("output_dir", None)
         kwargs.pop("output_format", None)
         requested_batch_size = kwargs.pop("batch_size", None)
-        context_batch_size = (
-            50 if requested_batch_size is None else requested_batch_size
-        )
-        if context_batch_size < 1:
+        if requested_batch_size is not None and requested_batch_size < 1:
             raise ValueError("generation batch_size must be at least 1.")
+        # None: each request's size follows its table's width (see _request_rows).
+        context_batch_size: Optional[int] = requested_batch_size
 
         tables = {
             table: frame.copy().reset_index(drop=True).astype(object)
@@ -789,13 +862,14 @@ class ScenarioEngine:
         generated: pd.DataFrame,
         base_prompt: str,
         kwargs: Dict[str, Any],
-        batch_size: int,
+        batch_size: Optional[int],
         attempts: int,
         repairs: Dict[str, Dict[str, int]],
     ) -> None:
         """Generate again the rows of this step that break checks, telling the model what to fix."""
         assert self.generator is not None
         step = definition.steps[step_index]
+        batch_size = _request_rows(schema, batch_size)
         done = {item.table for item in definition.steps[: step_index + 1]} | set(definition.catalog_tables())
         instance_field = definition.instance_id_field
         generated_fields = set(_schema_fields(schema))
@@ -2035,6 +2109,7 @@ class ScenarioEngine:
         frame = tables[table]
         contexts: List[Dict[str, Any]] = []
         records_by_table: Dict[str, Dict[Any, List[Dict[str, Any]]]] = {}
+        shown = _ContextRecords(definition)
 
         for context_step in definition.steps[: step_index + 1]:
             context_frame = tables[context_step.table]
@@ -2093,7 +2168,10 @@ class ScenarioEngine:
                     "scenarioPath": row[path_field],
                     "currentTable": table,
                     "currentRow": _known_record(row, instance_field, path_field),
-                    "knownRecords": known_records,
+                    "knownRecords": {
+                        name: [shown(name, record) for record in records]
+                        for name, records in known_records.items()
+                    },
                 }
             )
         return contexts
@@ -2156,7 +2234,7 @@ class ScenarioEngine:
         contexts: List[Dict[str, Any]],
         base_prompt: str,
         kwargs: Mapping[str, Any],
-        batch_size: int,
+        batch_size: Optional[int],
         advance: Callable[[int, str], None],
         code_columns: Dict[str, List[str]],
         *,
@@ -2185,6 +2263,7 @@ class ScenarioEngine:
         if not _schema_fields(model_schema):
             advance(len(contexts), table)
             return cast(pd.DataFrame, code_part)
+        batch_size = _request_rows(model_schema, batch_size)
 
         label_field = _first_text_field(model_schema, set()) if shared else None
         made: List[str] = []
@@ -2247,13 +2326,14 @@ class ScenarioEngine:
             for parent_table, parent_field in links.values()
         }
         contexts = []
+        shown = _ContextRecords(definition)
         for row_key, row in zip(row_keys, tables[table].to_dict(orient="records")):
             current = _known_record(row, instance_field, path_field)
             known: Dict[str, List[Dict[str, Any]]] = {}
             for child_field, target in links.items():
                 found = parents[target].get(current.get(child_field))
                 if found is not None:
-                    known.setdefault(target[0], []).append(found)
+                    known.setdefault(target[0], []).append(shown(target[0], found))
             contexts.append({"rowKey": row_key, "currentTable": table, "currentRow": current, "knownRecords": known})
         return contexts
 

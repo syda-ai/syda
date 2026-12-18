@@ -1,3 +1,4 @@
+import json
 from datetime import date
 
 import pandas as pd
@@ -1638,3 +1639,55 @@ def test_repair_runs_only_the_checks_this_table_can_fix(monkeypatch):
     assert result.repairs == {"Claim": {"retried": 3, "fixed": 3, "stillFailing": 0}}
     # Claim: once to find the rows, once after the repair. Visit: once. Then every check on the finished data.
     assert asked == [{"positive"}, {"positive"}, {"visit_note"}, None]
+
+
+def _wide_definition(width=100):
+    padding = {f"attribute_{index:03d}": "text" for index in range(width)}
+    return ScenarioDefinition(
+        name="Wide",
+        schemas={
+            "Member": {
+                "member_id": {"type": "integer", "constraints": {"primary_key": True}},
+                **padding,
+                "risk_tier": {"type": "text", "constraints": {"enum": ["low", "high"]}},
+                "segment": "text",
+            },
+            "Claim": {
+                "claim_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "member_id": "foreign_key",
+                "note": "text",
+                "__foreign_keys__": {"member_id": "Member.member_id"},
+            },
+        },
+        steps=[ScenarioStep(name="member", table="Member"), ScenarioStep(name="claim", table="Claim")],
+        checks=[{"name": "segments", "kind": "allowed_values", "table": "Member", "field": "segment", "values": [f"generated-segment-{index}" for index in range(1, 51)]}],
+    )
+
+
+def test_wide_tables_get_fewer_rows_per_request():
+    generator = FakeTableGenerator()
+    ScenarioEngine(generator).generate(_wide_definition(), instance_count=25)
+    sizes = [(call["sample_sizes"].get("Member"), call["sample_sizes"].get("Claim")) for call in generator.calls]
+    # 102 fields: 9 rows per request; the narrow claim table keeps 50.
+    assert [member for member, _ in sizes if member] == [9, 9, 7]
+    assert [claim for _, claim in sizes if claim] == [25]
+
+    generator = FakeTableGenerator()
+    ScenarioEngine(generator).generate(_wide_definition(), instance_count=25, generation_kwargs={"batch_size": 20})
+    assert [call["sample_sizes"].get("Member") for call in generator.calls][:2] == [20, 5]
+
+
+def test_row_contexts_show_part_of_a_wide_record():
+    generator = FakeTableGenerator()
+    ScenarioEngine(generator).generate(_wide_definition(), instance_count=2)
+    contexts = generator.prompts["Claim"].split("Row contexts:\n", 1)[1].splitlines()
+    member = json.loads(contexts[0])["knownRecords"]["Member"][0]
+    # Keys, the field a check names and coded fields come first, then the table's first fields.
+    assert len(member) == 30
+    assert {"member_id", "segment", "risk_tier", "attribute_000"} <= set(member)
+    assert "attribute_099" not in member
+
+    generator = FakeTableGenerator()
+    ScenarioEngine(generator).generate(_wide_definition(width=10), instance_count=2)
+    contexts = generator.prompts["Claim"].split("Row contexts:\n", 1)[1].splitlines()
+    assert len(json.loads(contexts[0])["knownRecords"]["Member"][0]) == 13

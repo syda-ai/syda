@@ -34,7 +34,7 @@ export interface GenerationSettings {
   /** auto: AI-written code for tables over codegenThreshold rows; direct: the AI writes every row; codegen: code for every table. */
   method?: GenerationMethod;
   codegenThreshold?: number;
-  /** Rows the AI writes per request (default 50). */
+  /** Rows the AI writes per request (default up to 50, fewer for wide tables). */
   rowsPerCall?: number | null;
   temperature?: number | null;
   topP?: number | null;

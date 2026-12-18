@@ -143,7 +143,7 @@ A catalog can link only to catalogs listed before it, such as products to catego
 
 The provider receives a temporary row key with every row context and must return that key with the generated fields. The engine validates that every expected key appears exactly once and joins enrichment by key rather than response position. The temporary key is removed from final output.
 
-Generation proceeds in workflow order. A later step can therefore use both deterministic ledger values and generated values from earlier steps as context. Context is split using the configured generation `batch_size` (50 rows by default) to keep requests bounded.
+Generation proceeds in workflow order. A later step can therefore use both deterministic ledger values and generated values from earlier steps as context. Context is split using the configured generation `batch_size` to keep requests bounded. Without one, a request asks for up to 50 rows and at most about 1,000 values, so a table of 100 fields gets 10 rows per request. Records from other tables in a row's context show at most 30 of their fields: keys, fields that checks and paths name, dates and coded values first.
 
 After enrichment, the engine verifies row counts, ledger-owned values, primary-key uniqueness, same-instance foreign keys, bindings, path membership, and timestamp order before returning or saving output.
 
