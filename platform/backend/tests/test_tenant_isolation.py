@@ -11,7 +11,7 @@ import uuid
 import pytest
 from fastapi.testclient import TestClient
 
-from app import database
+from app import chat_uploads, database
 from app.api import generation
 from app.models.entities import ChatConversation, ConnectionProfile, JobRecord, ScenarioRecord
 from app.provider_settings import provider_key, save_provider_key
@@ -50,6 +50,7 @@ ROUTES = {
     ("POST", "/api/jobs/{job_id}/retest"), ("POST", "/api/jobs/{job_id}/try-checks"),
     ("POST", "/api/agent/evaluations/draft-check"),
     ("POST", "/api/agent/chat"), ("POST", "/api/agent/chat/complete"),
+    ("POST", "/api/agent/uploads"), ("GET", "/api/agent/uploads/{upload_id}"),
     ("POST", "/api/generate"), ("POST", "/api/estimate"), ("POST", "/api/validate"),
     ("GET", "/api/status/{job_id}"), ("GET", "/api/jobs"), ("GET", "/api/jobs/{job_id}"),
     ("POST", "/api/jobs/{job_id}/cancel"), ("GET", "/api/preview/{job_id}"),
@@ -90,6 +91,7 @@ def _login(client: TestClient, email: str) -> uuid.UUID:
 def tenants(real_auth_app, tmp_path, monkeypatch):
     # Jobs stay where the test puts them; no worker runs.
     monkeypatch.setattr(generation, "publish_job", lambda job_id, **kw: None)
+    monkeypatch.setattr(chat_uploads, "UPLOAD_DIR", tmp_path / "chat-uploads")
     with TestClient(real_auth_app) as alice, TestClient(real_auth_app) as bob, TestClient(real_auth_app) as anonymous:
         alice_id = _login(alice, "alice@example.com")
         _login(bob, "bob@example.com")
@@ -121,7 +123,12 @@ def tenants(real_auth_app, tmp_path, monkeypatch):
             "database": "warehouse", "username": "alice",
         }).status_code == 200
 
+        upload = alice.post("/api/agent/uploads", files={"file": ("receipt.html", f"<p>{SECRET}</p>".encode())})
+        assert upload.status_code == 200, upload.text
+        upload_id = upload.json()["id"]
+
         # Alice can reach all of it; that's the baseline for "Bob can't".
+        assert alice.get(f"/api/agent/uploads/{upload_id}").status_code == 200
         assert alice.get(f"/api/preview/{complete_id}").status_code == 200
         assert alice.get(f"/api/documents/{complete_id}/Parent/document_1.html").status_code == 200
         assert alice.get(f"/api/download/{complete_id}").status_code == 200
@@ -129,7 +136,7 @@ def tenants(real_auth_app, tmp_path, monkeypatch):
         yield {
             "alice": alice, "bob": bob, "anonymous": anonymous, "alice_id": alice_id,
             "scenario": scenario_id, "conversation": conversation_id, "complete": complete_id,
-            "queued": queued_id, "profile": profile_id,
+            "queued": queued_id, "profile": profile_id, "upload": upload_id,
         }
 
 
@@ -157,6 +164,7 @@ def test_other_users_records_are_not_found(tenants):
         bob.put(f"/api/conversations/{t['conversation']}/drafts/main", json=SCENARIO),
         bob.delete(f"/api/conversations/{t['conversation']}"),
         bob.post("/api/agent/chat", json={"conversationId": t["conversation"], "messages": [{"role": "user", "content": "hi"}]}),
+        bob.get(f"/api/agent/uploads/{t['upload']}"),
         bob.post("/api/generate", json={"scenario": SCENARIO, "scenarioId": t["scenario"]}),
         bob.get(f"/api/status/{t['complete']}"),
         bob.get(f"/api/jobs/{t['complete']}"),
@@ -246,6 +254,7 @@ def test_anonymous_requests_are_refused(tenants):
     ids = {
         "scenario_id": t["scenario"], "conversation_id": t["conversation"], "job_id": t["complete"],
         "profile_id": t["profile"], "provider": "openai", "table": "Parent", "name": "document_1.html", "draft_id": "main",
+        "upload_id": t["upload"],
     }
     for method, path in sorted(ROUTES):
         url = path.format(**ids)

@@ -267,10 +267,31 @@ function writeNewChatSchema(source: SchemaSource | null) {
   }
 }
 
+/** A document template attached to the next message; the chat's AI can turn it into a document table. */
+type TemplateAttachment = { id: string; filename: string; url: string; mediaType: string };
+const TEMPLATE_FILE = /\.(pdf|docx|png|jpe?g|html?)$/i;
+const TEMPLATE_MAX_BYTES = 8 * 1024 * 1024;
+
+async function uploadTemplate(file: File): Promise<TemplateAttachment> {
+  const body = new FormData();
+  body.append("file", file);
+  const response = await fetch("/api/agent/uploads", { method: "POST", body });
+  const payload = await response.json().catch(() => undefined) as { id?: string; filename?: string; url?: string; detail?: unknown } | undefined;
+  if (!response.ok || !payload?.id || !payload.url) {
+    throw new Error(typeof payload?.detail === "string" ? payload.detail
+      : response.status === 429 ? "Too many requests. Wait a minute and try again."
+      : `Could not attach ${file.name} (${response.status}).`);
+  }
+  return { id: payload.id, filename: payload.filename ?? file.name, url: payload.url, mediaType: file.type || "application/octet-stream" };
+}
+
 function PromptComposer({
   value,
   onChange,
   onReferenceAttachment,
+  templates = [],
+  onTemplate,
+  onRemoveTemplate,
   onSubmit,
   onStop,
   referenceFileName,
@@ -284,6 +305,9 @@ function PromptComposer({
   value: string;
   onChange: (value: string) => void;
   onReferenceAttachment: (attachment: ReferenceAttachment) => void;
+  templates?: TemplateAttachment[];
+  onTemplate?: (template: TemplateAttachment) => void;
+  onRemoveTemplate?: (id: string) => void;
   onSubmit: () => void;
   onStop: () => void;
   referenceFileName?: string;
@@ -297,6 +321,7 @@ function PromptComposer({
   isLoading?: boolean;
 }) {
   const [attachmentError, setAttachmentError] = useState("");
+  const [uploading, setUploading] = useState("");
   const [modelError, setModelError] = useState("");
   const [databaseError, setDatabaseError] = useState("");
   // The server renders this box before the page's scripts load. Keep anything
@@ -309,8 +334,25 @@ function PromptComposer({
   }, []);
   const handleAttachment = async (file: File) => {
     setAttachmentError("");
+    if (onTemplate && TEMPLATE_FILE.test(file.name)) {
+      if (file.size > TEMPLATE_MAX_BYTES) {
+        setAttachmentError("A document template can be up to 8 MB.");
+        return;
+      }
+      setUploading(file.name);
+      try {
+        onTemplate(await uploadTemplate(file));
+      } catch (error) {
+        setAttachmentError(error instanceof Error ? error.message : "Could not attach this file. Please retry.");
+      } finally {
+        setUploading("");
+      }
+      return;
+    }
     if (file.size > 100000 || !/\.(csv|json|txt)$/i.test(file.name)) {
-      setAttachmentError("Choose a CSV, JSON, or TXT file under 100 KB.");
+      setAttachmentError(onTemplate
+        ? "Attach a CSV, JSON or TXT file under 100 KB, or a document template: PDF, Word, JPEG, PNG or HTML up to 8 MB."
+        : "Choose a CSV, JSON, or TXT file under 100 KB.");
       return;
     }
     try {
@@ -332,7 +374,7 @@ function PromptComposer({
     }
   };
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !event.shiftKey && !disabled && !isLoading) {
+    if (event.key === "Enter" && !event.shiftKey && !disabled && !isLoading && !uploading) {
       event.preventDefault();
       onSubmit();
     }
@@ -343,7 +385,7 @@ function PromptComposer({
       className="w-full"
       onSubmit={(event: FormEvent) => {
         event.preventDefault();
-        if (!disabled && !isLoading) {
+        if (!disabled && !isLoading && !uploading) {
           onSubmit();
         }
       }}
@@ -362,8 +404,14 @@ function PromptComposer({
         />
         <div className="flex flex-wrap items-center gap-2 border-t px-3 py-3">
           <label className="inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border-[1.5px] border-foreground bg-card px-3 text-sm font-semibold hover:bg-secondary focus-within:ring-3 focus-within:ring-ring/40">
-            Attach<input className="sr-only" aria-label="Attach schema or sample" disabled={disabled || isLoading} type="file" accept=".csv,.json,.txt" onChange={e => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void handleAttachment(file); }} />
+            {uploading ? "Attaching…" : "Attach"}<input className="sr-only" aria-label={onTemplate ? "Attach a schema, sample or document template" : "Attach schema or sample"} disabled={disabled || isLoading || Boolean(uploading)} type="file" accept={onTemplate ? ".csv,.json,.txt,.pdf,.docx,.png,.jpg,.jpeg,.html,.htm" : ".csv,.json,.txt"} onChange={e => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void handleAttachment(file); }} />
           </label>
+          {templates.map((template) => (
+            <span key={template.id} className="inline-flex min-h-9 min-w-0 max-w-full items-center gap-1 rounded-lg bg-secondary pl-3 pr-1 text-xs font-medium" title="Document template: ask the chat to add it as a document, e.g. one per claim">
+              <span className="truncate">Template: {template.filename}</span>
+              {onRemoveTemplate && <Button aria-label={`Remove ${template.filename}`} className="size-7 shrink-0" disabled={isLoading} onClick={() => onRemoveTemplate(template.id)} size="icon" type="button" variant="ghost">×</Button>}
+            </span>
+          ))}
           {onSchemaSource && !schemaSourceLabel && <DatabaseMenu disabled={disabled || isLoading} onError={setDatabaseError} onSchema={onSchemaSource} />}
           {schemaSourceLabel && (
             <span className="inline-flex min-h-9 min-w-0 max-w-full items-center gap-1 rounded-lg bg-secondary pl-3 pr-1 text-xs font-medium" title="Sent with your messages: table structure, comments and approximate sizes">
@@ -372,7 +420,7 @@ function PromptComposer({
             </span>
           )}
           <ModelMenu disabled={isLoading} onError={(message) => setModelError(message)} />
-          <Button aria-label={isLoading ? "Stop response" : "Send prompt"} title={isLoading ? "Stop response" : "Send prompt"} className="ml-auto shrink-0" disabled={!isLoading && (!value.trim() || disabled)} size="icon" type={isLoading ? "button" : "submit"} onClick={isLoading ? onStop : undefined}>
+          <Button aria-label={isLoading ? "Stop response" : "Send prompt"} title={isLoading ? "Stop response" : "Send prompt"} className="ml-auto shrink-0" disabled={!isLoading && ((!value.trim() && !templates.length) || disabled || Boolean(uploading))} size="icon" type={isLoading ? "button" : "submit"} onClick={isLoading ? onStop : undefined}>
           {isLoading ? (
             <span aria-hidden="true" className="size-3 rounded-[2px] bg-current" />
           ) : (
@@ -712,6 +760,9 @@ export default function Home() {
     if (!conversationIdRef.current) writeNewChatSchema(next);
   }, []);
   const [referenceAttachment, setReferenceAttachment] = useState<ReferenceAttachment>();
+  const [templates, setTemplates] = useState<TemplateAttachment[]>([]);
+  // Attachments belong to the chat they were added in.
+  useEffect(() => setTemplates([]), [conversationId]);
   const [chatRuns, setChatRuns] = useState<ChatRun[]>([]);
   const [conversationTitle, setConversationTitle] = useState("");
   const [loadedConversationId, setLoadedConversationId] = useState<string>();
@@ -822,6 +873,7 @@ export default function Home() {
     }
 
     setReferenceAttachment(undefined);
+    setTemplates([]);
     stop();
     setIsAwaitingResponse(false);
     setConversationError(undefined);
@@ -979,7 +1031,9 @@ export default function Home() {
   }, [stop]);
 
   const submitPrompt = async (promptOverride?: string) => {
-    const text = (typeof promptOverride === "string" ? promptOverride : prompt).trim();
+    const typed = (typeof promptOverride === "string" ? promptOverride : prompt).trim();
+    const attached = typeof promptOverride === "string" ? [] : templates;
+    const text = typed || (attached.length ? "Add this template as a document." : "");
     if (!text || isThinking || conversationLoading || (conversationId && loadedConversationId !== conversationId)) return;
 
     setConversationError(undefined);
@@ -1020,10 +1074,12 @@ export default function Home() {
       ? `\n\nAttached reference schema (${referenceAttachment.fileName}): ${referenceAttachment.schemaSummary}. Reference rows will be supplied separately during generation.`
       : "";
     setPrompt("");
+    setTemplates((current) => current.filter((template) => !attached.includes(template)));
     setJustAttached(false);
     clearError();
     const promptWithReference = `${text}${referenceContext}`;
-    await sendMessage({ text: source ? `${promptWithReference}\n\nDatabase schema context (${source.name}; read from the database: structure, comments, approximate row counts and, when the connection allows it, example values; output CSV):\n${JSON.stringify(source.schemas)}` : promptWithReference }, { body: { conversationId: chatId } });
+    const files = attached.map((template) => ({ type: "file" as const, mediaType: template.mediaType, filename: template.filename, url: template.url }));
+    await sendMessage({ text: source ? `${promptWithReference}\n\nDatabase schema context (${source.name}; read from the database: structure, comments, approximate row counts and, when the connection allows it, example values; output CSV):\n${JSON.stringify(source.schemas)}` : promptWithReference, ...(files.length ? { files } : {}) }, { body: { conversationId: chatId } });
   };
 
   const startNewScenario = () => {
@@ -1148,7 +1204,7 @@ export default function Home() {
               <p className="mb-8 mt-3 max-w-md text-center text-sm leading-6 text-muted-foreground">
                 Describe the entities, relationships, constraints, and edge cases. Syda will turn them into a testable scenario.
               </p>
-              <PromptComposer disabled={isThinking || conversationLoading || (!!conversationId && loadedConversationId !== conversationId)} isLoading={isThinking} onChange={setPrompt} onReferenceAttachment={setReferenceAttachment} onSubmit={submitPrompt} onStop={() => { stop(); setIsAwaitingResponse(false); }} referenceFileName={referenceAttachment?.fileName} schemaSourceLabel={source ? `${source.name} · ${Object.keys(source.schemas).length} ${Object.keys(source.schemas).length === 1 ? "table" : "tables"}` : undefined} onClearSchemaSource={() => attachSource(null)} onSchemaSource={attachSource} value={prompt} />
+              <PromptComposer disabled={isThinking || conversationLoading || (!!conversationId && loadedConversationId !== conversationId)} isLoading={isThinking} onChange={setPrompt} onReferenceAttachment={setReferenceAttachment} templates={templates} onTemplate={(template) => setTemplates((current) => [...current, template])} onRemoveTemplate={(id) => setTemplates((current) => current.filter((template) => template.id !== id))} onSubmit={submitPrompt} onStop={() => { stop(); setIsAwaitingResponse(false); }} referenceFileName={referenceAttachment?.fileName} schemaSourceLabel={source ? `${source.name} · ${Object.keys(source.schemas).length} ${Object.keys(source.schemas).length === 1 ? "table" : "tables"}` : undefined} onClearSchemaSource={() => attachSource(null)} onSchemaSource={attachSource} value={prompt} />
               <div aria-label="Suggested prompts" className="mt-5 flex flex-wrap justify-center gap-2" role="group">
                 {(source ? databasePrompts(Object.keys(source.schemas)) : promptSuggestions).map((suggestion) => (
                   <Button key={suggestion.label} onClick={() => setPrompt(suggestion.prompt)} size="sm" type="button" variant="outline">
@@ -1201,6 +1257,13 @@ export default function Home() {
                             <MessageContent>
                               <Bubble align={message.role === "user" ? "end" : "start"} className={scenario || shortlist ? "w-full" : undefined} variant={message.role === "user" ? "secondary" : "ghost"}>
                                 <BubbleContent className={scenario || shortlist ? "w-full" : undefined}>
+                                  {message.role === "user" && message.parts.some((part) => part.type === "file") && (
+                                    <ul aria-label="Attached templates" className="mb-2 flex flex-wrap justify-end gap-1.5">
+                                      {message.parts.flatMap((part, partIndex) => part.type === "file" ? [
+                                        <li key={partIndex} className="max-w-full truncate rounded-md border bg-card px-2 py-1 text-xs font-medium">Template: {part.filename ?? "document"}</li>,
+                                      ] : [])}
+                                    </ul>
+                                  )}
                                   <CleanMessageText
                                     text={text}
                                     isStreaming={isStreamingThis}
@@ -1282,7 +1345,7 @@ export default function Home() {
                   </div>
                 )}
                 <div className="flex items-end gap-2">
-                  <PromptComposer compact disabled={isThinking || conversationLoading || (!!conversationId && loadedConversationId !== conversationId)} isLoading={isThinking} onChange={setPrompt} onReferenceAttachment={setReferenceAttachment} onSubmit={submitPrompt} onStop={() => { stop(); setIsAwaitingResponse(false); }} referenceFileName={referenceAttachment?.fileName} schemaSourceLabel={source ? `${source.name} · ${Object.keys(source.schemas).length} ${Object.keys(source.schemas).length === 1 ? "table" : "tables"}` : undefined} onClearSchemaSource={() => attachSource(null)} onSchemaSource={attachSource} value={prompt} />
+                  <PromptComposer compact disabled={isThinking || conversationLoading || (!!conversationId && loadedConversationId !== conversationId)} isLoading={isThinking} onChange={setPrompt} onReferenceAttachment={setReferenceAttachment} templates={templates} onTemplate={(template) => setTemplates((current) => [...current, template])} onRemoveTemplate={(id) => setTemplates((current) => current.filter((template) => template.id !== id))} onSubmit={submitPrompt} onStop={() => { stop(); setIsAwaitingResponse(false); }} referenceFileName={referenceAttachment?.fileName} schemaSourceLabel={source ? `${source.name} · ${Object.keys(source.schemas).length} ${Object.keys(source.schemas).length === 1 ? "table" : "tables"}` : undefined} onClearSchemaSource={() => attachSource(null)} onSchemaSource={attachSource} value={prompt} />
                 </div>
                 {error && <p className="mt-2 text-xs text-destructive">{error.message}</p>}
               </div>

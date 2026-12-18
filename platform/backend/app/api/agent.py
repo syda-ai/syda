@@ -5,13 +5,14 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, TypeGuard
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from .auth import require_authenticated
-from .. import chat_drafts
+from .. import chat_drafts, chat_uploads
 from ..limits import check_chat_rate
 from ..database import SessionLocal, get_db
 from ..job_queue import DATA_DIR, output_directory
@@ -20,6 +21,7 @@ from ..models.scenario import ChatRequest, ChatResponse, ScenarioConfiguration
 from ..models.user import User
 from ..agents.scenario_agent import compile_scenario_agent, draft_check
 from ..provider_settings import resolve_provider
+from ..template_import import MAX_UPLOAD_BYTES, TemplateImportError, save_form
 from .settings import vetted_provider_endpoint
 
 router = APIRouter(prefix="/agent", tags=["Agent"])
@@ -196,6 +198,31 @@ def _sse(chunk: dict[str, Any]) -> str:
     return f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
 
 
+@router.post("/uploads", dependencies=[Depends(chat_rate_limit)])
+async def upload_template(
+    file: UploadFile = File(..., description="A sample document: PDF (flat or fillable form), JPEG/PNG photo, Word .docx or HTML"),
+    user: User = Depends(require_authenticated),
+):
+    """Keep a document template attached to a chat message, for the chat's AI to use."""
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    try:
+        return await run_in_threadpool(chat_uploads.save, user.id, data, file.filename or "template")
+    except TemplateImportError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+
+
+@router.get("/uploads/{upload_id}")
+def download_template(upload_id: str, user: User = Depends(require_authenticated)):
+    found = chat_uploads.load(user.id, upload_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="This attachment is no longer kept.")
+    # Served as a download only: an uploaded HTML file must not run on Studio's origin.
+    return Response(found[1], media_type="application/octet-stream", headers={
+        "Content-Disposition": f'attachment; filename="{upload_id}"',
+        "X-Content-Type-Options": "nosniff",
+    })
+
+
 @router.post("/chat", dependencies=[Depends(chat_rate_limit)])
 async def chat_with_agent(
     req: ChatStreamRequest,
@@ -271,6 +298,9 @@ async def chat_with_agent(
     # Saved scenario of each draft this turn shows, so the page knows it is already in Scenarios.
     saved_scenarios: dict[str, str] = {}
 
+    # Templates attached in this chat that this account still has.
+    uploads = [item for item in chat_uploads.in_messages(messages) if chat_uploads.load(user_id, item["id"])]
+
     async def run_compilation_and_persist():
         response = await compile_scenario_agent(
             prompt=prompt,
@@ -280,6 +310,9 @@ async def chat_with_agent(
             dataset_dir=dataset_dir,
             on_status=report_status,
             drafts=drafts,
+            uploads=uploads,
+            read_upload=lambda upload_id: chat_uploads.read(user_id, upload_id),
+            store_form=lambda pdf: save_form(user_id, pdf),
         )
         if conv_id:
             try:

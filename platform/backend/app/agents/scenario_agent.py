@@ -14,6 +14,7 @@ from ..chat_drafts import new_draft_id
 from ..document_templates import DOCUMENT_TYPES, ancestry, build_document_table, default_table_name, foreign_keys, primary_key
 from ..provider_settings import model_max_tokens, provider_model_config, resolve_provider
 from ..scenario_definition import scenario_definition, scenario_validation_message
+from ..template_import import Sample, TemplateImportError, import_sample
 
 load_dotenv(override=True)
 load_dotenv("backend/.env", override=True)
@@ -71,6 +72,7 @@ Natural business language translation:
      - To change a scenario, call update_scenario_draft with its scenario_id. When the chat has several and the user doesn't say which one they mean, ask instead of guessing.
      - Brainstorming: when the user asks which scenarios to test, asks for ideas or a list of scenarios, or describes a domain without asking for one specific scenario, call propose_scenarios with 3 to 6 ideas (title, one-line description, main outcomes with rough shares, tables) and create nothing. Then ask which ones to create.
      - When the user picks ideas (for example "Create these scenarios: …"), call create_scenario_draft once for each picked idea, with that idea's title and description, and summarise each in your reply.
+  10. Attached Templates: the context lists document templates the user attached in this chat (a sample invoice, claim form, letter). When the user wants one used, call add_document_from_template with that upload_id and attach_to, the table that gets one document per row (one claim form per Claim). Take the table from the user's words; when it isn't clear which table they mean, ask, naming the likely tables, instead of guessing. When the chat has no scenario yet, first create one with create_scenario_draft that includes that table, then call add_document_from_template with its scenario_id. In your reply, say which table the document belongs to, what it shows and any notes the tool returned. Never write the template's HTML yourself.
 
 A scenario consists of:
 1. title: A concise, professional title.
@@ -1156,6 +1158,9 @@ async def compile_scenario_agent(
     dataset_dir: Optional[str] = None,
     on_status: Optional[Callable[[str], None]] = None,
     drafts: Optional[Dict[str, ScenarioConfiguration]] = None,
+    uploads: Optional[List[Dict[str, str]]] = None,
+    read_upload: Optional[Callable[[str], Optional[Sample]]] = None,
+    store_form: Optional[Callable[[bytes], str]] = None,
 ) -> ChatResponse:
     """
     Uses the configured conversational agent and validated draft tools. Safe fallback replies
@@ -1445,6 +1450,90 @@ async def compile_scenario_agent(
                     "table_count": len(validated.schemas or {}),
                     "record_count": validated.record_count,
                 }
+
+            if uploads and read_upload:
+                context_str += "\nTemplates the user attached in this chat (newest last); add_document_from_template turns one into a document:\n" + "\n".join(
+                    f"upload_id: {item['id']} · {item['filename']}" for item in uploads
+                ) + "\n"
+
+                @agent.tool_plain(prepare=while_useful, sequential=True)
+                async def add_document_from_template(
+                    upload_id: str,
+                    attach_to: str,
+                    scenario_id: Optional[str] = None,
+                    name: Optional[str] = None,
+                    format: Literal["pdf", "html"] = "pdf",
+                ) -> dict[str, Any]:
+                    """Add a document table in the layout of a template the user attached: one document per row of attach_to. A fillable PDF form stays a form and is filled per row. scenario_id is required when the chat has several scenarios."""
+                    def failed(*errors: str) -> dict[str, Any]:
+                        if staged_drafts:
+                            idle_calls["count"] += 1
+                        return {"valid": False, "errors": list(errors)}
+
+                    if evaluation_changes:
+                        return failed(TESTS_CHANGED)
+                    known = {**drafts, **staged_drafts}
+                    if not known:
+                        return failed("There is no scenario yet. Create one with create_scenario_draft that includes the table the document belongs to, then call this with its scenario_id.")
+                    key = scenario_id
+                    if key is None:
+                        if len(known) > 1:
+                            listed = "; ".join(f"{k} ({v.title})" for k, v in known.items())
+                            return failed(f"This chat has several scenarios. Pass scenario_id, one of: {listed}.")
+                        key = next(iter(known))
+                    base = known.get(key)
+                    if base is None:
+                        return failed(f"Unknown scenario_id {key!r}. Use one of: {', '.join(known)}.")
+                    if upload_id not in {item["id"] for item in uploads}:
+                        return failed(f"Unknown upload_id. Use one of: {', '.join(item['id'] for item in uploads)}.")
+                    status("Reading the template…")
+                    try:
+                        sample = await asyncio.to_thread(read_upload, upload_id)
+                    except ValueError as error:
+                        return failed(str(error))
+                    if sample is None:
+                        return failed("That attachment is no longer kept; ask the user to attach it again.")
+                    data = base.model_dump(by_alias=True)
+                    schemas = data.get("schemas") or {}
+                    wanted = attach_to.strip().lower()
+                    parent = next(
+                        (table for table in schemas if table.lower() in (wanted, wanted.rstrip("s"))
+                         and not schemas[table].get("__template__")),
+                        None,
+                    )
+                    if parent is None:
+                        tables = [table for table in schemas if not schemas[table].get("__template__")]
+                        return failed(f"attach_to '{attach_to}' is not a table in this scenario. Use one of: {', '.join(tables)}, or ask the user.")
+                    status("Building the document from your template…")
+                    try:
+                        built = await import_sample(
+                            sample, data, parent=parent, provider=provider, name=name, output=format, store_form=store_form,
+                        )
+                    except ValueError as error:  # includes TemplateImportError
+                        return failed(str(error))
+                    data.update(schemas=built["schemas"], workflow=built["workflow"], paths=built["paths"],
+                                rowsPerInstance=built["rowsPerInstance"])
+                    try:
+                        candidate = ScenarioConfiguration.model_validate(data)
+                    except Exception as error:
+                        return failed(str(error))
+                    validated, errors = _validate_scenario_candidate(candidate)
+                    if validated is None:
+                        return failed(*errors)
+                    stage(key, validated)
+                    idle_calls["count"] = 0
+                    fields = [field for field in built["schema"] if not field.startswith("__")]
+                    return {
+                        "valid": True,
+                        "scenario_id": key,
+                        "document_table": built["table"],
+                        "one_per_row_of": parent,
+                        "kind": "fillable PDF form" if built.get("kind") == "form" else f"{built['schema'].get('__output_file_type__', 'pdf')} from the template's layout",
+                        "fields": fields[:60],
+                        "new_tables": built.get("newTables") or [],
+                        "notes": built.get("notes") or [],
+                        "next": "Reply to the user now: which table each document belongs to, what it shows, and the notes, if any.",
+                    }
 
             @agent.tool_plain(prepare=while_useful, sequential=True)
             @counted
