@@ -486,6 +486,37 @@ def test_a_draft_is_kept_when_the_model_then_answers_in_plain_text(monkeypatch):
     assert "UnexpectedModelBehavior" not in response.message
 
 
+def test_an_update_with_null_fields_changes_only_the_fields_given(monkeypatch):
+    """Smaller models send every patch field, null when unchanged (seen with gpt-oss)."""
+    from pydantic_ai.messages import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    current = ScenarioConfiguration.model_validate({**DOMAIN_TEMPLATES[0], "record_count": 10})
+    claim = {**current.schemas["Claim"], "submission_channel": {"type": "text", "constraints": {"enum": ["portal", "fax", "EDI"]}}}
+    nulls = {field: None for field in ("title", "description", "secondaryMetric", "workflow", "paths", "rules", "checks", "rowsPerInstance", "sharedTables", "documents")}
+    calls = []
+
+    def respond(messages, info):
+        calls.append(1)
+        if len(calls) == 1:
+            return ModelResponse(parts=[ToolCallPart("update_scenario_draft", {**nulls, "recordCount": 12, "schemas": json.dumps({"Claim": claim})})])
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"message": "Done."})])
+
+    _fake_llm(monkeypatch, FunctionModel(respond))
+    response = asyncio.run(compile_scenario_agent(
+        prompt="Change it to 12 claims and add a column to Claim for the submission channel",
+        current_scenario=current,
+        provider_selection={"agent_model": True, "id": "openai_compatible", "model": "mock", "key": "test"},
+    ))
+
+    assert "TypeError" not in response.message
+    assert response.scenario is not None
+    assert response.scenario.record_count == 12
+    assert "submission_channel" in response.scenario.schemas["Claim"]
+    assert response.scenario.workflow == current.workflow
+    assert len(response.scenario.paths) == len(current.paths)
+
+
 def test_the_removed_tables_note_asks_for_an_update_only_when_one_is_needed():
     from app.agents.scenario_agent import _removed_tables_note
     from app.models.scenario import ScenarioConfiguration

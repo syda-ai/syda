@@ -1340,7 +1340,8 @@ async def compile_scenario_agent(
                 # The new scenario's own title and description pick the starter first.
                 patch_context = f"{patch.title or ''} {patch.description or ''}\n{conversation_context}"
                 candidate_data = _starter_scenario_for_context(patch_context).model_dump(by_alias=True)
-                changes = patch.model_dump(by_alias=True, exclude_unset=True)
+                # A field sent as null means "not given" (smaller models send every field).
+                changes = {key: value for key, value in patch.model_dump(by_alias=True, exclude_unset=True).items() if value is not None}
                 if changes.get("recordCount") is None:
                     # The model left the size out: use the one the user gave, else the starter's small default.
                     named = _requested_size(prompt)
@@ -1425,7 +1426,12 @@ async def compile_scenario_agent(
                 base = known.get(scenario_id)
                 if base is None:
                     return {"valid": False, "errors": [f"Unknown scenario_id {scenario_id!r}. Use one of: {', '.join(known)}."]}
-                changes = patch.model_dump(by_alias=True, exclude_unset=True, exclude={"scenario_id"})
+                # A field sent as null means "not given" (smaller models send every field).
+                changes = {
+                    key: value
+                    for key, value in patch.model_dump(by_alias=True, exclude_unset=True, exclude={"scenario_id"}).items()
+                    if value is not None
+                }
                 if not changes:
                     return {"valid": False, "errors": ["The update patch is empty."]}
                 merged = base.model_dump(by_alias=True)
@@ -1753,7 +1759,7 @@ async def compile_scenario_agent(
             clean_err = re.sub(r"https?://\S+", "", str(e)).strip()
             return ChatResponse(
                 message=(
-                    f"I couldn’t create a scenario because the scenario agent encountered an error ({type(e).__name__}): {clean_err}. "
+                    f"I couldn’t {'change the scenario' if current_scenario else 'create a scenario'} because the scenario agent encountered an error ({type(e).__name__}): {clean_err}. "
                     "Please check your input or model settings and try again."
                 ),
                 scenario=current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
