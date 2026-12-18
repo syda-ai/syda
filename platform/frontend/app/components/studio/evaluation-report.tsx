@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   AlertCircleIcon,
@@ -56,8 +57,12 @@ function displayStatus(metric: EvaluationMetric): DisplayStatus {
   return metric.status;
 }
 
+// A run can flag thousands of rows; drawing them all at once froze the page.
+const VIOLATIONS_PAGE = 200;
+
 export function EvaluationReport({ stats, jobId }: { stats?: JobStats; jobId?: string }) {
   const { resolvedTheme } = useTheme();
+  const [shownViolations, setShownViolations] = useState(VIOLATIONS_PAGE);
 
   if (!stats || !jobId) {
     return (
@@ -209,7 +214,7 @@ export function EvaluationReport({ stats, jobId }: { stats?: JobStats; jobId?: s
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {stats.violations.map((v, i) => (
+                  {stats.violations.slice(0, shownViolations).map((v, i) => (
                     <TableRow key={i}>
                       <TableCell className="font-mono text-xs">{v.table}</TableCell>
                       <TableCell className="font-mono text-xs">{String(v.row)}</TableCell>
@@ -220,6 +225,14 @@ export function EvaluationReport({ stats, jobId }: { stats?: JobStats; jobId?: s
                 </TableBody>
               </Table>
             </div>
+            {stats.violations.length > shownViolations && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-muted-foreground">Showing {shownViolations.toLocaleString()} of {stats.violations.length.toLocaleString()}. Download JSON for all of them.</span>
+                <Button onClick={() => setShownViolations((count) => count + 1000)} size="sm" type="button" variant="outline">
+                  Show {Math.min(1000, stats.violations.length - shownViolations).toLocaleString()} more
+                </Button>
+              </div>
+            )}
           </div>
         )}
       </CardContent>
