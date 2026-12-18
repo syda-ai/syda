@@ -1691,3 +1691,45 @@ def test_row_contexts_show_part_of_a_wide_record():
     ScenarioEngine(generator).generate(_wide_definition(width=10), instance_count=2)
     contexts = generator.prompts["Claim"].split("Row contexts:\n", 1)[1].splitlines()
     assert len(json.loads(contexts[0])["knownRecords"]["Member"][0]) == 13
+
+
+def test_structural_validation_checks_step_order_and_instance_links():
+    definition = ScenarioDefinition(
+        name="Order check",
+        schemas={
+            "Customer": {
+                "customer_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "joined_at": "datetime",
+            },
+            "Order": {
+                "order_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "customer_id": "foreign_key",
+                "ordered_at": "datetime",
+                "__foreign_keys__": {"customer_id": "Customer.customer_id"},
+            },
+        },
+        steps=[
+            ScenarioStep(name="customer", table="Customer", timestampField="joined_at"),
+            ScenarioStep(name="order", table="Order", timestampField="ordered_at", timeOffsetDays=1, recordsPerInstance=2),
+        ],
+    )
+    engine = ScenarioEngine(UnexpectedTableGenerator())
+    plan = engine.plan(definition, instance_count=3, start_at=date(2026, 1, 1))
+    fresh = lambda: {name: frame.copy() for name, frame in plan.tables.items()}  # noqa: E731
+    engine._validate_result(definition, plan, fresh())
+
+    tables = fresh()
+    first = tables["Order"][definition.instance_id_field] == plan.instance_ids[1]
+    tables["Order"].loc[first[first].index[0], "ordered_at"] = "2025-01-01T00:00:00"
+    with pytest.raises(ValueError, match=f"scenario '{plan.instance_ids[1]}' step 'order' does not occur after 'customer'"):
+        engine._validate_result(definition, plan, tables)
+
+    tables = fresh()
+    tables["Order"].loc[5, "ordered_at"] = "not a time"
+    with pytest.raises(ValueError, match="has invalid timestamps in step 'order'"):
+        engine._validate_result(definition, plan, tables)
+
+    tables = fresh()
+    tables["Order"].loc[0, "customer_id"] = tables["Customer"].loc[2, "customer_id"]
+    with pytest.raises(ValueError, match="does not resolve within its scenario instance"):
+        engine._validate_result(definition, plan, tables)

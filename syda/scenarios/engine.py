@@ -542,10 +542,13 @@ class _ContextRecords:
         self.fields: Dict[str, Optional[Set[str]]] = {}
         self.trimmed: Dict[int, Tuple[Dict[str, Any], Dict[str, Any]]] = {}
 
-    def __call__(self, table: str, record: Dict[str, Any]) -> Dict[str, Any]:
+    def fields_of(self, table: str) -> Optional[Set[str]]:
         if table not in self.fields:
             self.fields[table] = _context_fields(self.definition, table)
-        fields = self.fields[table]
+        return self.fields[table]
+
+    def __call__(self, table: str, record: Dict[str, Any]) -> Dict[str, Any]:
+        fields = self.fields_of(table)
         if fields is None:
             return record
         cached = self.trimmed.get(id(record))
@@ -2115,7 +2118,14 @@ class ScenarioEngine:
             context_frame = tables[context_step.table]
             by_instance: Dict[Any, List[Dict[str, Any]]] = {}
             # One to_dict for the whole table: per-instance groups cost a pandas
-            # call per column each, which is slow for wide tables.
+            # call per column each, which is slow for wide tables. Only the
+            # fields contexts show are converted.
+            fields = shown.fields_of(context_step.table)
+            if fields is not None:
+                context_frame = context_frame[[
+                    column for column in context_frame.columns
+                    if column in fields or column in (instance_field, path_field)
+                ]]
             for record in context_frame.to_dict(orient="records"):
                 instance_id = record[instance_field]
                 if _is_missing(instance_id):
@@ -2710,16 +2720,17 @@ class ScenarioEngine:
                         f"referenced parent field {parent_table}.{parent_field} "
                         "contains duplicate values"
                     )
+                # Only the key and instance columns are read: whole rows are slow for wide tables.
                 parent_instances: Dict[Any, Set[str]] = {}
-                for _, parent_row in parent.iterrows():
-                    parent_instances.setdefault(parent_row[parent_field], set()).add(
-                        parent_row[instance_field]
-                    )
-                for _, child_row in child.iterrows():
-                    matching_instances = parent_instances.get(
-                        child_row[child_field], set()
-                    )
-                    if child_row[instance_field] not in matching_instances:
+                for parent_key, parent_instance in zip(
+                    parent[parent_field].tolist(), parent[instance_field].tolist()
+                ):
+                    parent_instances.setdefault(parent_key, set()).add(parent_instance)
+                for child_key, child_instance in zip(
+                    child[child_field].tolist(), child[instance_field].tolist()
+                ):
+                    matching_instances = parent_instances.get(child_key, set())
+                    if child_instance not in matching_instances:
                         errors.append(
                             f"foreign key {step.table}.{child_field} does not resolve "
                             "within its scenario instance"
@@ -2733,15 +2744,47 @@ class ScenarioEngine:
             )
             for target in binding.targets:
                 target_table, target_field = _split_reference(target)
-                for _, target_row in tables[target_table].iterrows():
-                    expected_value = source_values.get(
-                        target_row[instance_field], pd.NA
-                    )
-                    if not _values_equal(target_row[target_field], expected_value):
+                target_frame = tables[target_table]
+                for target_instance, target_value in zip(
+                    target_frame[instance_field].tolist(), target_frame[target_field].tolist()
+                ):
+                    expected_value = source_values.get(target_instance, pd.NA)
+                    if not _values_equal(target_value, expected_value):
                         errors.append(
                             f"binding '{binding.name}' does not match target '{target}'"
                         )
                         break
+
+        # Each step's earliest and latest time per instance, read in one pass:
+        # filtering every table once per instance took quadratic time.
+        parsed: Dict[Any, Any] = {}
+
+        def timestamp(value: Any) -> Any:
+            try:
+                if value not in parsed:
+                    parsed[value] = pd.to_datetime(value, errors="coerce")
+                return parsed[value]
+            except TypeError:  # unhashable
+                return pd.to_datetime(value, errors="coerce")
+
+        step_times: Dict[str, Dict[Any, Optional[Tuple[Any, Any]]]] = {}
+        for step in definition.steps:
+            if not step.timestamp_field:
+                continue
+            rows = tables[step.table]
+            by_instance: Dict[Any, Optional[Tuple[Any, Any]]] = {}
+            for instance_id, value in zip(
+                rows[instance_field].tolist(), rows[step.timestamp_field].tolist()
+            ):
+                moment = timestamp(value)
+                if moment is None or pd.isna(moment):
+                    by_instance[instance_id] = None  # invalid timestamps
+                elif instance_id not in by_instance:
+                    by_instance[instance_id] = (moment, moment)
+                elif by_instance[instance_id] is not None:
+                    earliest, latest = by_instance[instance_id]  # type: ignore[misc]
+                    by_instance[instance_id] = (min(earliest, moment), max(latest, moment))
+            step_times[step.name] = by_instance
 
         for instance_id in plan.instance_ids:
             previous_max: Optional[pd.Timestamp] = None
@@ -2755,19 +2798,17 @@ class ScenarioEngine:
                 is_date = _field_type(
                     definition.schemas[step.table].get(step.timestamp_field)
                 ) == "date"
-                rows = tables[step.table]
-                rows = rows[rows[instance_field] == instance_id]
-                if rows.empty:
+                times = step_times[step.name]
+                if instance_id not in times:
                     continue
-                ts_series = pd.Series(pd.to_datetime(rows[step.timestamp_field], errors="coerce"))
-                if ts_series.isna().any():
+                span = times[instance_id]
+                if span is None:
                     errors.append(
                         f"scenario '{instance_id}' has invalid timestamps in "
                         f"step '{step.name}'"
                     )
                     continue
-                current_min = ts_series.min()
-                current_max = ts_series.max()
+                current_min, current_max = span
                 same_day_allowed = is_date or previous_is_date
                 if previous_max is not None and (
                     current_min < previous_max
