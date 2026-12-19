@@ -48,6 +48,8 @@ class _Handler(BaseHTTPRequestHandler):
     token = ""
     max_bytes = 16 * 1024 * 1024
     slots: threading.Semaphore = threading.Semaphore(2)
+    # A client that stops sending mid-request can't hold a thread forever.
+    timeout = 60
 
     def log_message(self, format, *args):  # noqa: A002 - signature from the base class
         sys.stderr.write("[codegen-runner] " + (format % args) + "\n")
@@ -75,16 +77,20 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         if self.path != "/v1/run":
             return self._reply(404, {"error": "not found"})
-        if not self._authorized():
-            return self._reply(401, {"error": "unauthorized"})
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             return self._reply(400, {"error": "bad Content-Length"})
+        if length < 0:
+            return self._reply(400, {"error": "bad Content-Length"})
         if length > self.max_bytes:
             return self._reply(413, {"error": "request too large"})
+        body = self.rfile.read(length)
+        # Read the body before refusing, so the client sees the 401 rather than a broken pipe.
+        if not self._authorized():
+            return self._reply(401, {"error": "unauthorized"})
         try:
-            request = json.loads(self.rfile.read(length))
+            request = json.loads(body)
         except ValueError:
             return self._reply(400, {"error": "invalid JSON"})
         if not isinstance(request, dict) or request.get("protocol") != PROTOCOL:

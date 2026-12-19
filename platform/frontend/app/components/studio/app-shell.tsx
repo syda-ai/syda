@@ -1,11 +1,13 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { Link, useLocation, useNavigate } from "react-router";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Link, useLocation, useNavigate, useRouteLoaderData } from "react-router";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Add01Icon, AiMagicIcon, Analytics01Icon, Logout01Icon, Settings02Icon } from "@hugeicons/core-free-icons";
-import { Database, MessageSquareText, Moon, Sun, Trash2 } from "lucide-react";
+import { Add01Icon, AiMagicIcon, Logout01Icon } from "@hugeicons/core-free-icons";
+import { Database, Ellipsis, MessageSquareText, Moon, Pencil, Puzzle, Sun, Trash2 } from "lucide-react";
 
 import { Alert, AlertDescription } from "~/components/ui/alert";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "~/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "~/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "~/components/ui/dropdown-menu";
+import { Input } from "~/components/ui/input";
 import { Spinner } from "~/components/ui/spinner";
 import { Button, buttonVariants } from "~/components/ui/button";
 import { Separator } from "~/components/ui/separator";
@@ -27,58 +29,106 @@ import {
   SidebarRail,
   SidebarTrigger,
 } from "~/components/ui/sidebar";
+import { SydaMark } from "~/components/studio/status";
+import { extensionNav } from "~/lib/extensions";
+import { CHAT_NAME_MAX, chatStarted, renameChat } from "~/lib/chats";
 import type { SavedConversationSummary } from "~/lib/studio-types";
+import type { StudioAccount } from "~/routes/studio-layout";
 
 function RecentChat({ conversation, active, onDeleted }: {
   conversation: SavedConversationSummary;
   active: boolean;
   onDeleted: (id: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+  const [dialog, setDialog] = useState<"rename" | "delete">();
+  // What the dialog shows; kept while it fades out.
+  const [mode, setMode] = useState<"rename" | "delete">("rename");
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const nameRef = useRef<HTMLInputElement>(null);
+  const started = conversation.startedAt ? chatStarted(conversation.startedAt) : undefined;
+  const label = started ? `${conversation.title} (${started})` : conversation.title;
 
-  const deleteChat = async () => {
-    setDeleting(true);
+  const open = (next: "rename" | "delete") => {
+    setError(undefined);
+    setName(conversation.title);
+    setMode(next);
+    setDialog(next);
+  };
+  const run = async (action: () => Promise<void>, fallback: string) => {
+    setBusy(true);
     setError(undefined);
     try {
-      const response = await fetch(`/api/conversations/${conversation.id}`, { method: "DELETE" });
-      if (!response.ok && response.status !== 404) {
-        const body = await response.json().catch(() => undefined) as { detail?: string } | undefined;
-        throw new Error(typeof body?.detail === "string" ? body.detail : `Could not delete chat (${response.status}).`);
-      }
-      setOpen(false);
-      onDeleted(conversation.id);
-    } catch (deleteError) {
-      setError(deleteError instanceof Error ? deleteError.message : "Could not delete chat. Please try again.");
+      await action();
+      setDialog(undefined);
+    } catch (actionError) {
+      setError(actionError instanceof Error ? actionError.message : fallback);
     } finally {
-      setDeleting(false);
+      setBusy(false);
     }
   };
+  const deleteChat = () => run(async () => {
+    const response = await fetch(`/api/conversations/${conversation.id}`, { method: "DELETE" });
+    if (!response.ok && response.status !== 404) {
+      const body = await response.json().catch(() => undefined) as { detail?: string } | undefined;
+      throw new Error(typeof body?.detail === "string" ? body.detail : `Could not delete chat (${response.status}).`);
+    }
+    onDeleted(conversation.id);
+  }, "Could not delete chat. Please try again.");
+  const rename = () => run(async () => {
+    const title = name.trim();
+    if (title !== conversation.title) await renameChat(conversation.id, title);
+  }, "Could not rename chat. Please try again.");
 
-  return <Dialog open={open} onOpenChange={(next) => { if (!deleting) { setOpen(next); setError(undefined); } }}>
+  return <>
     <SidebarMenuItem>
-      <SidebarMenuButton isActive={active} render={<Link to={`/app/${conversation.id}`} />} tooltip={conversation.title}>
-        <MessageSquareText /><span>{conversation.title}</span>
+      <SidebarMenuButton className={started && "h-auto min-h-9"} isActive={active} render={<Link to={`/app/${conversation.id}`} />} title={label} tooltip={label}>
+        <MessageSquareText />
+        <span className="min-w-0">
+          <span className="block truncate">{conversation.title}</span>
+          {started && <span className="block truncate text-xs font-normal text-sidebar-muted">{started}</span>}
+        </span>
       </SidebarMenuButton>
-      <DialogTrigger render={<SidebarMenuAction showOnHover aria-label={`Delete chat: ${conversation.title}`} title="Delete chat" />}>
-        <Trash2 />
-      </DialogTrigger>
+      <DropdownMenu>
+        <DropdownMenuTrigger render={<SidebarMenuAction showOnHover aria-label={`Options for chat: ${label}`} title="Rename or delete" />}>
+          <Ellipsis />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-36">
+          <DropdownMenuItem onClick={() => open("rename")}><Pencil />Rename</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => open("delete")} variant="destructive"><Trash2 />Delete</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </SidebarMenuItem>
-    <DialogContent showCloseButton={!deleting}>
-      <DialogHeader>
-        <DialogTitle>Delete chat?</DialogTitle>
-        <DialogDescription>Delete “{conversation.title}”? Saved scenarios and datasets are kept.</DialogDescription>
-      </DialogHeader>
-      {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
-      <DialogFooter>
-        <Button variant="outline" disabled={deleting} onClick={() => setOpen(false)}>Cancel</Button>
-        <Button variant="destructive" disabled={deleting} onClick={deleteChat}>
-          {deleting && <Spinner data-icon="inline-start" />}{deleting ? "Deleting…" : "Delete chat"}
-        </Button>
-      </DialogFooter>
-    </DialogContent>
-  </Dialog>;
+    <Dialog open={Boolean(dialog)} onOpenChange={(next) => { if (!next && !busy) setDialog(undefined); }}>
+      <DialogContent initialFocus={mode === "rename" ? nameRef : undefined} showCloseButton={!busy}>
+        {mode === "rename" ? <form className="contents" onSubmit={(event) => { event.preventDefault(); if (name.trim() && !busy) void rename(); }}>
+          <DialogHeader>
+            <DialogTitle>Rename chat</DialogTitle>
+            <DialogDescription>The new name also shows on its scenarios and runs.</DialogDescription>
+          </DialogHeader>
+          <Input aria-label="Chat name" maxLength={CHAT_NAME_MAX} onChange={(event) => setName(event.target.value)} onFocus={(event) => event.target.select()} ref={nameRef} value={name} />
+          {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+          <DialogFooter>
+            <Button disabled={busy} onClick={() => setDialog(undefined)} type="button" variant="outline">Cancel</Button>
+            <Button disabled={busy || !name.trim()} type="submit">{busy && <Spinner data-icon="inline-start" />}{busy ? "Renaming…" : "Rename"}</Button>
+          </DialogFooter>
+        </form> : <>
+          <DialogHeader>
+            <DialogTitle>Delete chat?</DialogTitle>
+            <DialogDescription>Delete “{label}”? Saved scenarios and datasets are kept.</DialogDescription>
+          </DialogHeader>
+          {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+          <DialogFooter>
+            <Button variant="outline" disabled={busy} onClick={() => setDialog(undefined)}>Cancel</Button>
+            <Button variant="destructive" disabled={busy} onClick={() => void deleteChat()}>
+              {busy && <Spinner data-icon="inline-start" />}{busy ? "Deleting…" : "Delete chat"}
+            </Button>
+          </DialogFooter>
+        </>}
+      </DialogContent>
+    </Dialog>
+  </>;
 }
 
 export function AppShell({
@@ -95,25 +145,9 @@ export function AppShell({
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const [recentConversations, setRecentConversations] = useState<SavedConversationSummary[]>([]);
-  const [authenticated, setAuthenticated] = useState(false);
-  const [displayName, setDisplayName] = useState("Account");
+  // The studio layout's loader has already checked the session on the server.
+  const displayName = useRouteLoaderData<StudioAccount>("routes/studio-layout")?.displayName ?? "Account";
   const { resolvedTheme, toggleTheme } = useTheme();
-
-  useEffect(() => {
-    let active = true;
-    fetch("/api/auth/me").then(async (response) => {
-      if (response.ok) {
-        const account = await response.json();
-        if (active) {
-          setAuthenticated(true);
-          setDisplayName(account.display_name || account.email || "Account");
-        }
-      } else {
-        navigate(`/login?next=${encodeURIComponent(pathname)}`, { replace: true });
-      }
-    }).catch(() => { if (active) navigate(`/login?next=${encodeURIComponent(pathname)}`, { replace: true }); });
-    return () => { active = false; };
-  }, [navigate, pathname]);
 
   useEffect(() => {
     let active = true;
@@ -131,21 +165,27 @@ export function AppShell({
       <Sidebar collapsible="icon">
         <SidebarHeader className="gap-3 p-3">
           <Link className="flex h-8 items-center gap-2 px-1" to="/app" aria-label="Syda workspace">
-            <span className="flex size-6 items-center justify-center bg-primary text-primary-foreground"><HugeiconsIcon icon={AiMagicIcon} strokeWidth={2} /></span>
-            <span className="text-sm font-semibold tracking-[-0.02em] group-data-[collapsible=icon]:hidden">Syda</span>
+            <SydaMark className="text-sidebar-primary" />
+            <span className="font-heading text-lg font-bold tracking-[-0.03em] group-data-[collapsible=icon]:hidden">Syda</span>
           </Link>
           {onNewScenario ? (
-            <Button className="w-full group-data-[collapsible=icon]:px-0" onClick={onNewScenario} variant="outline">
+            <Button className="w-full border-sidebar-primary bg-sidebar-primary text-sidebar-primary-foreground hover:bg-sidebar-primary/85 group-data-[collapsible=icon]:px-0" onClick={onNewScenario}>
               <HugeiconsIcon data-icon="inline-start" icon={Add01Icon} strokeWidth={2} /><span className="group-data-[collapsible=icon]:hidden">New scenario</span>
             </Button>
           ) : (
-            <Link className={buttonVariants({ variant: "outline", className: "w-full group-data-[collapsible=icon]:px-0" })} to="/app">
+            <Link className={buttonVariants({ className: "w-full border-sidebar-primary! bg-sidebar-primary! text-sidebar-primary-foreground! hover:bg-sidebar-primary/85! group-data-[collapsible=icon]:px-0" })} to="/app">
               <HugeiconsIcon data-icon="inline-start" icon={Add01Icon} strokeWidth={2} /><span className="group-data-[collapsible=icon]:hidden">New scenario</span>
             </Link>
           )}
         </SidebarHeader>
 
         <SidebarContent>
+          {/* What you work on sits at the top; Connections, theme and log out stay in the footer. */}
+          <SidebarGroup>
+            <SidebarGroupContent><SidebarMenu>
+              <SidebarMenuItem><SidebarMenuButton isActive={["/scenarios", "/history", "/runs"].some((path) => pathname === path || pathname.startsWith(`${path}/`))} render={<Link to="/scenarios" />} tooltip="Scenarios"><HugeiconsIcon icon={AiMagicIcon} strokeWidth={2} /><span>Scenarios</span></SidebarMenuButton></SidebarMenuItem>
+            </SidebarMenu></SidebarGroupContent>
+          </SidebarGroup>
           <SidebarGroup>
             <SidebarGroupLabel>Recent chats</SidebarGroupLabel>
             <SidebarGroupContent>
@@ -166,7 +206,7 @@ export function AppShell({
                   />)}
                 </SidebarMenu>
               ) : (
-                <p className="px-2 py-1 text-xs text-muted-foreground group-data-[collapsible=icon]:hidden">Your chats will appear here.</p>
+                <p className="px-2 py-1 text-xs text-sidebar-muted group-data-[collapsible=icon]:hidden">Your chats will appear here.</p>
               )}
             </SidebarGroupContent>
           </SidebarGroup>
@@ -174,12 +214,9 @@ export function AppShell({
 
         <SidebarFooter className="border-t border-sidebar-border p-1">
           <SidebarGroup className="p-1">
-            <SidebarGroupLabel>Workspace</SidebarGroupLabel>
             <SidebarGroupContent><SidebarMenu>
-              <SidebarMenuItem><SidebarMenuButton isActive={pathname === "/scenarios"} render={<Link to="/scenarios" />} tooltip="Scenarios"><HugeiconsIcon icon={AiMagicIcon} strokeWidth={2} /><span>Scenarios</span></SidebarMenuButton></SidebarMenuItem>
-              <SidebarMenuItem><SidebarMenuButton isActive={pathname.startsWith("/history") || pathname.startsWith("/runs/")} render={<Link to="/history" />} tooltip="Generation history"><HugeiconsIcon icon={Analytics01Icon} strokeWidth={2} /><span>Generation history</span></SidebarMenuButton></SidebarMenuItem>
-              <SidebarMenuItem><SidebarMenuButton isActive={pathname === "/connections"} render={<Link to="/connections" />} tooltip="Connections"><Database /><span>Connections</span></SidebarMenuButton></SidebarMenuItem>
-              <SidebarMenuItem><SidebarMenuButton isActive={pathname === "/settings"} render={<Link to="/settings" />} tooltip="Settings"><HugeiconsIcon icon={Settings02Icon} strokeWidth={2} /><span>Settings</span></SidebarMenuButton></SidebarMenuItem>
+              <SidebarMenuItem><SidebarMenuButton isActive={pathname === "/connections" || pathname === "/settings"} render={<Link to="/connections" />} tooltip="Connections and settings"><Database /><span>Connections &amp; settings</span></SidebarMenuButton></SidebarMenuItem>
+              {extensionNav.map(({ to, label, icon: Icon }) => <SidebarMenuItem key={to}><SidebarMenuButton isActive={pathname === to || pathname.startsWith(`${to}/`)} render={<Link to={to} />} tooltip={label}>{Icon ? <Icon /> : <Puzzle />}<span>{label}</span></SidebarMenuButton></SidebarMenuItem>)}
               <SidebarMenuItem><SidebarMenuButton onClick={toggleTheme} tooltip={resolvedTheme === "dark" ? "Switch to light mode" : "Switch to dark mode"}>{resolvedTheme === "dark" ? <Sun /> : <Moon />}<span>{resolvedTheme === "dark" ? "Light mode" : "Dark mode"}</span></SidebarMenuButton></SidebarMenuItem>
               <SidebarMenuItem><SidebarMenuButton onClick={async () => { await fetch("/api/auth/cookie/logout", { method: "POST" }); navigate("/", { replace: true }); }} tooltip={`Log out ${displayName}`}><HugeiconsIcon icon={Logout01Icon} strokeWidth={2} /><span>Log out</span></SidebarMenuButton></SidebarMenuItem>
             </SidebarMenu></SidebarGroupContent>
@@ -189,15 +226,16 @@ export function AppShell({
       </Sidebar>
 
       <SidebarInset className="h-svh overflow-hidden">
-        <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b px-4">
-          <div className="flex min-w-0 items-center gap-2">
+        {/* On narrow screens the actions wrap under the title instead of pushing it (and themselves) off screen. */}
+        <header className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b px-4 py-2">
+          <div className="flex min-w-0 flex-1 basis-48 items-center gap-2">
             <SidebarTrigger />
             <Separator className="h-4" orientation="vertical" />
-            <h1 className="min-w-0 truncate text-sm font-medium">{title}</h1>
+            <h1 className="min-w-0 truncate text-base font-semibold">{title}</h1>
           </div>
-          {headerActions && <div className="flex items-center gap-2">{headerActions}</div>}
+          {headerActions && <div className="flex max-w-full flex-wrap items-center justify-end gap-2">{headerActions}</div>}
         </header>
-        {authenticated ? children : <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">Checking your session…</div>}
+        {children}
       </SidebarInset>
     </SidebarProvider>
   );

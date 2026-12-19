@@ -70,7 +70,7 @@ pass "pyproject.toml found"
 EXPECTED_VERSION=$(grep '^version' "$PROJECT_ROOT/pyproject.toml" | head -1 | sed 's/.*"\(.*\)".*/\1/')
 info "Package version from pyproject.toml: $EXPECTED_VERSION"
 
-INIT_VERSION=$(grep '__version__' "$PROJECT_ROOT/syda/__init__.py" | sed "s/.*'\(.*\)'.*/\1/")
+INIT_VERSION=$(grep '__version__' "$PROJECT_ROOT/syda/__init__.py" | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/")
 if [[ "$EXPECTED_VERSION" == "$INIT_VERSION" ]]; then
   pass "Version consistent: pyproject.toml ($EXPECTED_VERSION) == __init__.py ($INIT_VERSION)"
 else
@@ -252,7 +252,10 @@ header "Step 7: Public API surface (__all__)"
 if "$PY" -c "
 import syda
 expected = {'SyntheticDataGenerator', 'ModelConfig', 'DatabaseSchemaLoader',
-            'CodegenCache', 'compute_schema_hash', 'RunReport', 'TableReport', 'ColumnReport'}
+            'CodegenCache', 'compute_schema_hash', 'RunReport', 'TableReport', 'ColumnReport',
+            'ScenarioBinding', 'ScenarioCatalog', 'ScenarioDefinition', 'ScenarioEngine',
+            'ScenarioGenerationResult', 'ScenarioPath', 'ScenarioPlan', 'ScenarioPlanSummary',
+            'ScenarioStep', 'ScenarioValidationError', 'ViolationReport'}
 actual = set(syda.__all__)
 missing = expected - actual
 if missing:
@@ -317,8 +320,9 @@ EXAMPLES_DIR="$PROJECT_ROOT/examples"
 HAS_ANTHROPIC_KEY=0
 HAS_OPENAI_KEY=0
 HAS_GROK_KEY=0
+# Off before the checks too: a key can also come from the environment (CI) with no .env.
+set +x
 if [[ -f "$PROJECT_ROOT/.env" ]]; then
-  set +x
   set -a
   # shellcheck disable=SC1091
   source "$PROJECT_ROOT/.env"

@@ -1,22 +1,27 @@
 """Generation and evaluation, independent of HTTP routes and task transport."""
 import tempfile
+import math
 import time
 import random
 import logging
 from pathlib import Path
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, localcontext, ROUND_CEILING, ROUND_FLOOR
 from math import inf, isfinite, nextafter
-from typing import Dict, Any, Optional, Literal
+from typing import Callable, Dict, Any, List, Optional, Literal
 import pandas as pd
-from syda.schemas import validate_schema, ModelConfig
+from syda.schemas import validate_schema
 from syda.generate import SyntheticDataGenerator
 from syda.output import save_dataframes
 from syda.templates import TemplateProcessor
 from syda.scenarios import ScenarioEngine, ScenarioValidationError
-from ..provider_settings import model_max_tokens
-from ..scenario_definition import scenario_definition as _scenario_definition
+from ..provider_settings import model_max_tokens, provider_model_config
+from ..document_templates import schema_fields
+from ..scenario_definition import document_links, scenario_definition as _scenario_definition
 from ..evaluation.statistical_similarity import evaluate_statistical_similarity
+from ..evaluation.documents import evaluate_documents
+from ..evaluation.document_review import review_documents
+from ..evaluation_changes import EVALUATION_KEYS, MUST_PASS_BY_DEFAULT
 from ..models.scenario import (
     ScenarioConfiguration,
     EvaluationMetric,
@@ -25,14 +30,18 @@ from ..models.scenario import (
     StatisticalFieldResult,
     ViolationRecord,
 )
+from .saved_tables import read_saved_table
 from .schema_evaluation import evaluate_schema_constraints, normalize_schema_constraints
 logger = logging.getLogger(__name__)
 
-_K_ANONYMITY_THRESHOLD = 3
-_SUBJECT_ID_NAMES = ("patient_id", "member_id", "person_id", "customer_id")
-_QUASI_IDENTIFIER_NAMES = frozenset(
-    {"age", "birth_date", "date_of_birth", "dob", "gender", "postal_code", "sex", "zip", "zip_code"}
-)
+# Every evaluation reports; only a failed must-pass evaluation withholds the files.
+_FAILED_CHECKS = " Must pass and failed: "
+# Rows that break a check are generated again at most this many times.
+AUTO_FIX_ATTEMPTS = 2
+# A copy needs this many shared descriptive columns, and the sample's rows must be this distinct on them.
+_PRIVACY_MIN_COLUMNS = 3
+_PRIVACY_DISTINCT_SHARE = 0.9
+_PRIVACY_BOOKKEEPING_COLUMNS = frozenset({"scenario_instance_id", "scenario_path"})
 
 class _PendingUniqueValues:
     """Stage one call's allocations without copying the accumulated value pool."""
@@ -400,62 +409,126 @@ def _temporal_consistency(
     return f"{consistency:.1f}%", violations, checked
 
 
-def _privacy_leakage_metric(dfs: Dict[str, pd.DataFrame]) -> EvaluationMetric:
-    """Measure k-anonymity using recognized quasi-identifier columns."""
-    evaluated_records = 0
-    vulnerable_records = 0
-    minimum_k: Optional[int] = None
-    detected_columns: list[str] = []
+def _privacy_cell(value: Any) -> str:
+    """Compare CSV text and generated values alike: 50, 50.0 and "50" are the same cell."""
+    if value is None or (isinstance(value, float) and math.isnan(value)) or value is pd.NaT:
+        return ""
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, (int, float)):
+        return f"{float(value):.10g}"
+    text = str(value).strip()
+    try:
+        return f"{float(text):.10g}"
+    except ValueError:
+        return text.lower()
 
-    for table_name, df in dfs.items():
-        if df is None or df.empty:
+
+def _identity_free_columns(schema: Dict[str, Any], columns) -> list[str]:
+    """Columns that describe a person or thing, not keys Syda assigns itself."""
+    foreign_keys = set((schema or {}).get("__foreign_keys__", {}) or {})
+    kept = []
+    for column in columns:
+        name = str(column)
+        lowered = name.lower()
+        field = (schema or {}).get(name)
+        constraints = field.get("constraints", {}) if isinstance(field, dict) else {}
+        if (
+            name.startswith("__") or lowered in _PRIVACY_BOOKKEEPING_COLUMNS or name in foreign_keys
+            or constraints.get("primary_key") or lowered == "id" or lowered.endswith("_id")
+        ):
             continue
-        quasi_identifiers = [
-            column for column in df.columns
-            if str(column).lower() in _QUASI_IDENTIFIER_NAMES
-        ]
-        if not quasi_identifiers:
-            continue
+        kept.append(name)
+    return kept
 
-        columns_by_name = {str(column).lower(): column for column in df}
-        subject_id = next(
-            (columns_by_name[name] for name in _SUBJECT_ID_NAMES if name in columns_by_name), None,
-        )
-        groups = df.groupby(quasi_identifiers, dropna=False, sort=False, observed=True)
-        if subject_id is None:
-            group_sizes = groups[quasi_identifiers[0]].transform("size")
-            subject_detail = ""
-        else:
-            group_sizes = groups[subject_id].transform("nunique")
-            subject_detail = f"; distinct subjects by {subject_id}"
-        table_minimum_k = int(group_sizes.min())
-        minimum_k = table_minimum_k if minimum_k is None else min(minimum_k, table_minimum_k)
-        evaluated_records += len(df)
-        vulnerable_records += int((group_sizes < _K_ANONYMITY_THRESHOLD).sum())
-        detected_columns.append(f"{table_name} ({', '.join(map(str, quasi_identifiers))}{subject_detail})")
 
-    if minimum_k is None or evaluated_records == 0:
+def _privacy_leakage_metric(
+    dfs: Dict[str, pd.DataFrame],
+    schemas: Optional[Dict[str, Any]] = None,
+    reference_data: Optional[Dict[str, list[Dict[str, Any]]]] = None,
+) -> EvaluationMetric:
+    """Count generated rows that copy a real row from the reference sample.
+
+    Generation never sees the reference sample, and without one no real record is involved,
+    so there is nothing a generated row could reveal about a real person.
+    """
+    label = "Privacy: copies of real rows"
+    if not reference_data:
         return EvaluationMetric(
-            key="privacy_leakage",
-            label="Privacy leakage risk",
-            status="not_evaluated",
-            value="No quasi-identifiers detected",
-            detail="No populated table contains a recognized quasi-identifier column.",
+            key="privacy_leakage", label=label, status="not_evaluated",
+            value="No real data used",
+            detail=(
+                "No reference sample was attached, so every row was made up and no real person can appear "
+                "in this dataset. Attach a sample of real rows to check that none of them is copied."
+            ),
         )
 
-    risk_percentage = 100 * vulnerable_records / evaluated_records
+    schemas = schemas or {}
+    tables_by_name = {str(name).lower(): name for name in dfs}
+    compared: list[str] = []
+    skipped: list[str] = []
+    copied = 0
+    evaluated = 0
+    for reference_table, rows in reference_data.items():
+        table = tables_by_name.get(str(reference_table).lower())
+        generated = dfs.get(table) if table is not None else None
+        if generated is None or generated.empty or not rows:
+            continue
+        reference = pd.DataFrame(rows)
+        shared = [column for column in generated.columns if column in reference.columns]
+        columns = _identity_free_columns(schemas.get(table, {}), shared)
+        if len(columns) < _PRIVACY_MIN_COLUMNS:
+            skipped.append(f"{table} (only {len(columns)} shared non-key column{'s' if len(columns) != 1 else ''})")
+            continue
+        real_rows = list(zip(*(reference[column].map(_privacy_cell) for column in columns)))
+        if len(set(real_rows)) < _PRIVACY_DISTINCT_SHARE * len(real_rows):
+            # Many real rows share the same values, so a match does not single anyone out.
+            skipped.append(f"{table} (the sample's rows are not distinct on {', '.join(columns)})")
+            continue
+        real = set(real_rows)
+        candidates = zip(*(generated[column].map(_privacy_cell) for column in columns))
+        copied += sum(row in real for row in candidates)
+        evaluated += len(generated)
+        compared.append(f"{table} ({', '.join(columns)})")
+
+    if not compared:
+        return EvaluationMetric(
+            key="privacy_leakage", label=label, status="not_evaluated",
+            value="Nothing to compare",
+            detail=(
+                "The reference sample has no table with enough descriptive columns in common with the "
+                f"generated data to tell whether a real row was copied (at least {_PRIVACY_MIN_COLUMNS} "
+                "shared columns, ignoring IDs and keys)."
+                + (f" Skipped: {'; '.join(skipped)}." if skipped else "")
+            ),
+        )
     return EvaluationMetric(
-        key="privacy_leakage",
-        label="Privacy leakage risk",
-        status="pass" if minimum_k >= _K_ANONYMITY_THRESHOLD else "fail",
-        value=f"k={minimum_k}; risk={risk_percentage:.1f}%",
+        key="privacy_leakage", label=label,
+        status="pass" if copied == 0 else "fail",
+        value=f"{copied:,} of {evaluated:,} rows copy a real row",
         detail=(
-            f"Evaluated {evaluated_records} records using {'; '.join(detected_columns)}. "
-            f"{vulnerable_records} records are in equivalence classes smaller than "
-            f"{_K_ANONYMITY_THRESHOLD}."
+            f"Compared generated rows with the reference sample on {'; '.join(compared)}. "
+            "A row counts as a copy when every one of these columns matches the same real row."
+            + (f" Skipped: {'; '.join(skipped)}." if skipped else "")
         ),
-        violations=vulnerable_records,
+        violations=copied,
     )
+
+
+def settings_enabled(scenario: ScenarioConfiguration, key: str) -> bool:
+    chosen = scenario.evaluations.get(key)
+    return chosen.enabled if chosen else True
+
+
+def _evaluation_settings(scenario: ScenarioConfiguration) -> Dict[str, tuple[bool, bool]]:
+    """(enabled, must_pass) for each evaluation key, with the scenario's choices over the defaults."""
+    settings = {}
+    for key in EVALUATION_KEYS:
+        chosen = scenario.evaluations.get(key)
+        enabled = chosen.enabled if chosen else True
+        must_pass = chosen.must_pass if chosen and chosen.must_pass is not None else key in MUST_PASS_BY_DEFAULT
+        settings[key] = (enabled, enabled and must_pass)
+    return settings
 
 
 def _evaluation_metrics(
@@ -465,11 +538,18 @@ def _evaluation_metrics(
     reference_data: Optional[Dict[str, list[Dict[str, Any]]]] = None,
     return_details: bool = False,
     return_path_coverage: bool = False,
+    documents_dir: Optional[Path] = None,
+    document_reviews: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> tuple:
     referential_value, referential_violations = _referential_integrity(dfs, schemas)
     semantic_value, semantic_violations, semantic_checked, semantic_details = evaluate_schema_constraints(dfs, schemas)
-    privacy_metric = _privacy_leakage_metric(dfs)
-    statistical_result = evaluate_statistical_similarity(dfs, schemas, reference_data)
+    privacy_metric = _privacy_leakage_metric(dfs, schemas, reference_data)
+    settings = _evaluation_settings(scenario)
+    similarity = scenario.evaluations.get("statistical_similarity")
+    statistical_result = evaluate_statistical_similarity(
+        dfs, schemas, reference_data,
+        **({"threshold": similarity.threshold} if similarity and similarity.threshold is not None else {}),
+    )
     definition = _scenario_definition(scenario, schemas)
     executable_checks = ScenarioEngine.evaluate_checks(definition, dfs)
     # Use the same temporal/FSM rules as core validation. Choosing arbitrary date
@@ -487,19 +567,22 @@ def _evaluation_metrics(
     )
     check_violations = sum(item["violations"] for item in executable_checks)
     checked_rules = len(executable_checks)
-    planned_counts = ScenarioEngine.summarize(definition, scenario.record_count).path_counts
+    plan_summary = ScenarioEngine.summarize(definition, scenario.record_count)
+    planned_counts = plan_summary.path_counts
+    # Shared tables (catalogs) belong to no instance or path; coverage is about the workflow tables.
+    catalogs = set(definition.catalog_tables())
+    workflow_dfs = {table: frame for table, frame in dfs.items() if table not in catalogs}
     path_coverage: list[PathCoverage] = []
     tracked = all(
         frame.empty or {definition.instance_id_field, definition.path_field}.issubset(frame.columns)
-        for frame in dfs.values()
+        for frame in workflow_dfs.values()
     )
     if tracked:
-        steps = {step.name: step for step in definition.steps}
         for path in definition.resolved_paths():
             expected = planned_counts[path.name]
             path_rows = {
                 table: frame.loc[frame[definition.path_field] == path.name]
-                for table, frame in dfs.items()
+                for table, frame in workflow_dfs.items()
                 if not frame.empty
             }
             instance_ids = set().union(*(
@@ -511,10 +594,7 @@ def _evaluation_metrics(
                 issues.append("No instances were allocated to this path. Increase the instance count or adjust path weights.")
             if len(instance_ids) != expected:
                 issues.append(f"expected {expected} instances, found {len(instance_ids)}")
-            expected_rows = {
-                steps[name].table: expected * steps[name].records_per_instance
-                for name in path.steps
-            }
+            expected_rows = plan_summary.path_table_row_counts.get(path.name, {})
             for table in set(expected_rows) | set(path_rows):
                 rows = path_rows.get(table)
                 actual_rows = len(rows) if rows is not None else 0
@@ -533,12 +613,12 @@ def _evaluation_metrics(
             ))
         unexpected_paths = set().union(*(
             set(frame[definition.path_field].dropna().astype(str))
-            for frame in dfs.values() if not frame.empty
+            for frame in workflow_dfs.values() if not frame.empty
         )) - set(planned_counts)
         for name in sorted(unexpected_paths):
             actual = len(set().union(*(
                 set(frame.loc[frame[definition.path_field] == name, definition.instance_id_field].dropna().astype(str))
-                for frame in dfs.values() if not frame.empty
+                for frame in workflow_dfs.values() if not frame.empty
             )))
             path_coverage.append(PathCoverage(
                 path=name, expectedInstances=0, actualInstances=actual,
@@ -551,7 +631,11 @@ def _evaluation_metrics(
     )
 
     violation_records: list[ViolationRecord] = []
+    rules_on = settings["declared_rules"][0]
+    causal_on = settings["causal_consistency"][0]
     for check_item in executable_checks:
+        if not (rules_on or (causal_on and check_item["name"] in causal_names)):
+            continue
         for detail in check_item.get("details", []):
             violation_records.append(
                 ViolationRecord(
@@ -561,12 +645,22 @@ def _evaluation_metrics(
                     error=detail["error"],
                 )
             )
-    for path in path_coverage:
+    for path in path_coverage if settings["scenario_coverage"][0] else []:
         if path.status == "fail":
             violation_records.append(ViolationRecord(
                 table="Scenario", row=path.path, rule="scenario_coverage", error=path.detail,
             ))
-    violation_records.extend(semantic_details)
+    if settings["semantic_correctness"][0]:
+        violation_records.extend(semantic_details)
+    has_documents = any(isinstance(schema, dict) and schema.get("__template__") for schema in schemas.values())
+    documents = evaluate_documents(documents_dir, dfs, schemas) if has_documents and documents_dir else None
+    for problem in (documents or {}).get("problems", []):
+        key = "document_completeness" if problem["rule"] == "documents.complete" else "document_data"
+        if settings[key][0]:
+            violation_records.append(ViolationRecord(**problem))
+    if settings["document_review"][0]:
+        for review in (document_reviews or {}).values():
+            violation_records.extend(ViolationRecord(**problem) for problem in review.get("problems", []))
 
     def measured_status(violations: int, checked: int) -> Literal["not_evaluated", "pass", "fail"]:
         if checked == 0:
@@ -652,9 +746,79 @@ def _evaluation_metrics(
             violations=check_violations,
         ),
     ]
-    evaluated = [metric for metric in metrics if metric.status != "not_evaluated"]
+    if has_documents:
+        checked = (documents or {}).get("checked", 0)
+        compared = (documents or {}).get("data_checked", 0)
+        incomplete = (documents or {}).get("incomplete", 0)
+        missing = (documents or {}).get("missing_data", 0)
+        metrics += [
+            EvaluationMetric(
+                key="document_completeness",
+                label="Documents complete",
+                status=measured_status(incomplete, checked),
+                value=f"{checked - incomplete}/{checked} complete" if checked else "No documents",
+                detail="Reads every rendered document: none may be empty, show unfilled placeholders or print a missing value as None or nan.",
+                violations=incomplete,
+            ),
+            EvaluationMetric(
+                key="document_data",
+                label="Documents show their data",
+                status=measured_status(missing, compared),
+                value=f"{compared - missing}/{compared} show their data" if compared else "Nothing to compare",
+                detail="Checks that each document shows the values of the fields its template prints, from its own row.",
+                violations=missing,
+            ),
+        ]
+    if scenario.document_reviews:
+        read = sum(review.get("read", 0) for review in (document_reviews or {}).values())
+        failed = sum(review.get("failed", 0) for review in (document_reviews or {}).values())
+        errors = [review["error"] for review in (document_reviews or {}).values() if review.get("error")]
+        metrics.append(EvaluationMetric(
+            key="document_review",
+            label="Documents read by AI",
+            status=measured_status(failed, read) if document_reviews is not None else "not_evaluated",
+            value=(
+                f"{read - failed}/{read} documents read pass" if read
+                else "Not read" if document_reviews is None or not errors else "Could not read"
+            ),
+            detail=(
+                "The AI model reads a sample of documents and checks each against your rules in words. "
+                + (" ".join(errors) if errors else "" if document_reviews is not None
+                   else "Documents are read only while generating with a model, not offline or on Re-test.")
+            ).strip(),
+            violations=failed,
+        ))
+    switched_on = []
+    for metric in metrics:
+        enabled, must_pass = settings.get(metric.key, (True, False))
+        if not enabled:
+            metric.status, metric.value, metric.violations, metric.omitted_violations = "not_evaluated", "Switched off", 0, 0
+            metric.detail = "Switched off in this scenario's evaluations."
+            metric.field_results = None
+            continue
+        metric.must_pass = must_pass
+        if metric.key == "declared_rules":
+            # One failed must-pass check withholds the files, like a must-pass evaluation.
+            required = [
+                item["name"] for item in executable_checks
+                if item["violations"] and (setting := scenario.evaluations.get(f"check:{item['name']}"))
+                and setting.must_pass
+            ]
+            if required:
+                metric.must_pass = True
+                metric.detail += f"{_FAILED_CHECKS}{', '.join(required)}."
+        if metric.key == "document_review":
+            required = [
+                name for name, review in (document_reviews or {}).items()
+                if review.get("failed") and (setting := scenario.evaluations.get(f"check:{name}")) and setting.must_pass
+            ]
+            if required:
+                metric.must_pass = True
+                metric.detail += f"{_FAILED_CHECKS}{', '.join(required)}."
+        switched_on.append(metric)
+    evaluated = [metric for metric in switched_on if metric.status != "not_evaluated"]
     result = "fail" if any(metric.status == "fail" for metric in evaluated) else (
-        "pass" if len(evaluated) == len(metrics) else "partial"
+        "pass" if len(evaluated) == len(switched_on) else "partial"
     )
     total_violations = sum(metric.violations for metric in metrics)
     if return_details:
@@ -665,6 +829,16 @@ def _evaluation_metrics(
 
 # ponytail: rendering is sequential, one PDF per row; cap keeps big runs bounded. Parallelize if needed.
 MAX_DOCUMENTS_PER_TEMPLATE = 1000
+_PUBLIC_MESSAGE_LIMIT = 250
+
+
+class DocumentRenderError(ValueError):
+    """A linked document could not be rendered. The message is shown to the user."""
+
+    @property
+    def public_message(self) -> str:
+        message = str(self)
+        return message if len(message) <= _PUBLIC_MESSAGE_LIMIT else message[: _PUBLIC_MESSAGE_LIMIT - 1] + "…"
 
 
 def _no_external_resources(url, *args, **kwargs):
@@ -673,27 +847,242 @@ def _no_external_resources(url, *args, **kwargs):
     raise ValueError("Linked documents cannot load external resources")
 
 
-def _render_documents(dfs: Dict[str, pd.DataFrame], schemas: Dict[str, Any], job_dir: Path) -> None:
-    """Render template tables to <job_dir>/<table>/document_N.<pdf|html> with Syda's template pipeline."""
+def generation_options(scenario) -> tuple[dict, dict]:
+    """ModelConfig settings and scenario-engine arguments from a scenario's generation settings.
+
+    Unset settings keep Studio's defaults (and the connection's temperature and top-p).
+    Max output tokens never go above the server's limit (GENERATION_MAX_TOKENS).
+    """
+    chosen = scenario.generation
+    cap = model_max_tokens()
+    settings: dict = {"max_tokens": cap}
+    engine: dict = {}
+    if chosen is None:
+        return settings, engine
+    settings["generation_mode"] = chosen.method
+    settings["codegen_threshold"] = chosen.codegen_threshold
+    if chosen.max_tokens is not None:
+        settings["max_tokens"] = min(chosen.max_tokens, cap)
+    for field in ("temperature", "top_p", "top_k", "seed"):
+        value = getattr(chosen, field)
+        if value is not None:
+            settings[field] = value
+    if chosen.rows_per_call is not None:
+        engine["batch_size"] = chosen.rows_per_call
+    return settings, engine
+
+
+def _fill_document_copies(dfs: Dict[str, pd.DataFrame], schemas: Dict[str, Any]) -> None:
+    """Fill the values documents copy from their row's tables, e.g. an invoice's customer name.
+
+    Each copy follows foreign keys from the document's own row, so the
+    invoice for order 7 shows order 7's customer, not any customer.
+    """
+    def lookup(table: str, key: str, column: str) -> Dict[Any, Any]:
+        frame = dfs.get(table)
+        if frame is None or key not in frame or column not in frame:
+            return {}
+        return dict(zip(frame[key], frame[column]))
+
+    for table, link in document_links(schemas).items():
+        frame = dfs.get(table)
+        if frame is None or not link["copies"]:
+            continue
+        frame = frame.copy()
+        anchor_table, anchor_field = link["anchor_target"]
+        for field, (hops, parent, parent_field) in link["copies"].items():
+            values = frame[link["anchor"]] if link["anchor"] in frame else pd.Series(None, index=frame.index, dtype=object)
+            current, key = anchor_table, anchor_field
+            for fk_field, next_table, next_field in hops:
+                values = values.map(lookup(current, key, fk_field))
+                current, key = next_table, next_field
+            frame[field] = values.map(lookup(current, key, parent_field)).astype(object)
+        declared = list(schema_fields(schemas[table]))
+        dfs[table] = frame[[*(c for c in declared if c in frame), *(c for c in frame if c not in declared)]]
+
+
+def _line_items(
+    dfs: Dict[str, pd.DataFrame], schema: Dict[str, Any], anchor: Optional[str],
+) -> Dict[str, Callable[[Dict[str, Any]], List[Dict[str, Any]]]]:
+    """For each repeating section, a lookup from a document row to its rows, e.g. a receipt's items.
+
+    A section lists the rows of a child table whose foreign key points at the
+    row the document is attached to.
+    """
+    lookups: Dict[str, Callable[[Dict[str, Any]], List[Dict[str, Any]]]] = {}
+    for variable, spec in (schema.get("__line_items__") or {}).items():
+        child = dfs.get(spec.get("table")) if isinstance(spec, dict) else None
+        key = spec.get("key") if isinstance(spec, dict) else None
+        if child is None or anchor is None or key not in child:
+            lookups[variable] = lambda row: []
+            continue
+        groups: Dict[Any, List[Dict[str, Any]]] = {}
+        for record in child.to_dict(orient="records"):
+            clean = {name: None if _is_missing(value) else value for name, value in record.items()}
+            groups.setdefault(clean.get(key), []).append(clean)
+        lookups[variable] = lambda row, groups=groups: groups.get(row.get(anchor), [])
+    return lookups
+
+
+def _render_documents(
+    dfs: Dict[str, pd.DataFrame],
+    schemas: Dict[str, Any],
+    job_dir: Path,
+    form_loader: Optional[Callable[[str], bytes]] = None,
+) -> None:
+    """Render template tables to <job_dir>/<table>/document_N.<pdf|html> in Syda's sandboxed Jinja.
+
+    Tables made from an uploaded PDF form fill a copy of that form per row
+    instead. A row that cannot be rendered stops the run with a
+    DocumentRenderError that says which document failed and why.
+    """
+    from ..template_import import TemplateImportError, fill_form
+
     templates = {
         name: schema for name, schema in schemas.items()
         if schema.get("__template__") and name in dfs and not dfs[name].empty
     }
     if not templates:
         return
+    links = document_links(schemas)
+    processor = TemplateProcessor(url_fetcher=_no_external_resources)
     with tempfile.TemporaryDirectory() as source_dir:
-        jobs = {}
         for index, (name, schema) in enumerate(templates.items()):
             # The platform stores the template inline; the SDK reads it from a file.
             source = Path(source_dir) / f"template_{index}.html"
             source.write_text(schema["__template_source__"], encoding="utf-8")
-            jobs[name] = (dfs[name].head(MAX_DOCUMENTS_PER_TEMPLATE), {
-                **schema,
-                "__template_source__": str(source),
-                "__input_file_type__": "html",
-                "__output_file_type__": schema.get("__output_file_type__", "pdf"),
-            })
-        TemplateProcessor(url_fetcher=_no_external_resources).process_template_dataframes(jobs, str(job_dir))
+            output_type = schema.get("__output_file_type__", "pdf")
+            output_dir = job_dir / name
+            output_dir.mkdir(parents=True, exist_ok=True)
+            rows = dfs[name].head(MAX_DOCUMENTS_PER_TEMPLATE)
+            sections = _line_items(dfs, schema, (links.get(name) or {}).get("anchor"))
+            form = schema.get("__form__") if output_type == "pdf" else None
+            blank_form = None
+            if isinstance(form, dict):
+                try:
+                    if form_loader is None:
+                        raise TemplateImportError("Uploaded PDF forms can't be filled here.")
+                    blank_form = form_loader(str(form.get("file", "")))
+                except TemplateImportError as error:
+                    raise DocumentRenderError(f"{name}: {error}") from None
+            for number, row in enumerate(rows.to_dict(orient="records"), start=1):
+                data = {key: None if _is_missing(value) else value for key, value in row.items()}
+                if blank_form is not None:
+                    try:
+                        filled = fill_form(blank_form, form, data)
+                    except Exception as error:
+                        raise DocumentRenderError(
+                            f"The {name} form could not be filled for document {number}: {type(error).__name__}"
+                        ) from None
+                    (output_dir / f"document_{number}.pdf").write_bytes(filled)
+                    continue
+                data.update({variable: lookup(data) for variable, lookup in sections.items()})
+                try:
+                    content = processor.render_jinja2_template(str(source), data)
+                except ValueError as error:
+                    cause = error.__context__ or error
+                    raise DocumentRenderError(f"The {name} template could not fill document {number}: {cause}") from None
+                try:
+                    processor._process_html_template(content, str(output_dir / f"document_{number}.{output_type}"), output_type)
+                except Exception as error:
+                    raise DocumentRenderError(
+                        f"{name} document {number} could not be saved as {output_type.upper()}: {error}"
+                    ) from None
+
+
+def _is_missing(value: Any) -> bool:
+    try:
+        return value is None or bool(pd.isna(value))
+    except (TypeError, ValueError):
+        return False
+
+
+GENERATION_START_PROGRESS = 10
+GENERATION_END_PROGRESS = 90
+
+
+def evaluation_stage(metrics: List[EvaluationMetric], evaluation_result: str, done: str = "Generation and evaluation complete") -> str:
+    """The run's status line after evaluation: which must-pass evaluations failed, if any."""
+    must_pass_failures = [
+        f"check {metric.detail.split(_FAILED_CHECKS, 1)[1].rstrip('.')}"
+        if metric.key in ("declared_rules", "document_review") and _FAILED_CHECKS in metric.detail else metric.label
+        for metric in metrics if metric.must_pass and metric.status == "fail"
+    ]
+    if must_pass_failures:
+        return f"Failed: {', '.join(must_pass_failures)} must pass; files kept, review the evaluation report"
+    if evaluation_result == "fail":
+        return "Generated; some evaluations failed, review the evaluation report"
+    return done
+
+
+def _saved_frames(job_dir: Path, schemas: Dict[str, Any]) -> Dict[str, pd.DataFrame]:
+    """A finished run's saved tables, as the evaluations read them."""
+    # Files are saved under the table's name, lower-cased.
+    saved = {path.stem.lower(): path for path in job_dir.glob("*.csv")}
+    dfs: Dict[str, pd.DataFrame] = {}
+    for table, schema in schemas.items():
+        if table.lower() in saved:
+            frame = read_saved_table(saved[table.lower()], schemas).astype(object)
+            dfs[table] = frame.where(pd.notna(frame), None)
+        else:
+            dfs[table] = pd.DataFrame(columns=list(schema_fields(schema)) if isinstance(schema, dict) else [])
+    return dfs
+
+
+def try_checks_on_saved_dataset(job_dir: Path, scenario: ScenarioConfiguration) -> Dict[str, Any]:
+    """For each of the scenario's checks: rows tested, rows that break it, and a few examples."""
+    schemas = _scenario_schemas(scenario)
+    dfs = _saved_frames(job_dir, schemas)
+    definition = _scenario_definition(scenario, schemas)
+    names = {check.name: check for check in scenario.checks}
+    results = []
+    for item in ScenarioEngine.evaluate_checks(definition, dfs):
+        check = names.get(item["name"])
+        if check is None:
+            continue
+        tested = len(dfs.get(check.table or "", pd.DataFrame())) if check.table else max(
+            (len(dfs.get(table, pd.DataFrame())) for table in check.tables()), default=0,
+        )
+        failing = len({str(detail.get("row")) for detail in item.get("details", [])})
+        results.append({
+            "name": check.name, "tested": tested, "failing": failing,
+            "examples": [detail.get("error") for detail in item.get("details", [])[:3]],
+        })
+    return {"checks": results}
+
+
+def retest_saved_dataset(
+    job_dir: Path,
+    scenario: ScenarioConfiguration,
+    previous_stats: Dict[str, Any],
+    reference_data: Optional[Dict[str, list[Dict[str, Any]]]] = None,
+) -> tuple[JobStats, str]:
+    """Run a scenario's current evaluations on a finished run's saved files, without generating anything."""
+    schemas = _scenario_schemas(scenario)
+    dfs = _saved_frames(job_dir, schemas)
+    metrics, evaluation_result, total_violations, violation_records, path_coverage = _evaluation_metrics(
+        dfs, schemas, scenario, reference_data=reference_data, return_details=True, return_path_coverage=True,
+        documents_dir=job_dir,
+    )
+    previous_review = next((m for m in previous_stats.get("evaluationMetrics") or [] if m.get("key") == "document_review"), None)
+    if previous_review:
+        # Re-test doesn't call the model: keep the last reading of the documents.
+        metrics = [EvaluationMetric.model_validate(previous_review) if m.key == "document_review" else m for m in metrics]
+    by_key = {metric.key: metric for metric in metrics}
+    stats = JobStats.model_validate({
+        **previous_stats,
+        "causalIntegrity": by_key["causal_consistency"].value,
+        "referentialIntegrity": by_key["referential_integrity"].value,
+        "compliance": by_key["semantic_correctness"].value,
+        "flaggedRecords": total_violations,
+        "pathCoverage": [item.model_dump(by_alias=True) if hasattr(item, "model_dump") else item for item in path_coverage],
+        "evaluationMetrics": [metric.model_dump(by_alias=True) for metric in metrics],
+        "evaluationResult": evaluation_result,
+        "violations": [record.model_dump(by_alias=True) if hasattr(record, "model_dump") else record for record in violation_records],
+        "filesKept": True,
+        "retestedAt": datetime.now(timezone.utc).isoformat(),
+    })
+    return stats, evaluation_stage(metrics, evaluation_result, done="Re-tested: nothing failed")
 
 
 def run_generation(
@@ -704,6 +1093,7 @@ def run_generation(
     output_dir: Path,
     update_job,
     reference_data: Optional[Dict[str, list[Dict[str, Any]]]] = None,
+    form_loader: Optional[Callable[[str], bytes]] = None,
 ):
     """
     Generation pipeline using syda.generate.SyntheticDataGenerator
@@ -716,7 +1106,7 @@ def run_generation(
     # Stage 1: Inspect & validate schema dependencies
     update_job(job_id, {
         "status": "generating",
-        "progress": 20,
+        "progress": 5,
         "current_stage": "Analyzing relational schemas and foreign-key dependencies with Syda",
     })
 
@@ -725,14 +1115,14 @@ def run_generation(
     # Stage 2: Execute generation
     update_job(job_id, {
         "status": "generating",
-        "progress": 55,
+        "progress": GENERATION_START_PROGRESS,
         "current_stage": "Generating synthetic records across schema tables",
     })
 
     dfs: Dict[str, pd.DataFrame] = {}
     path_counts: Dict[str, int] = {}
     definition = _scenario_definition(scenario, schemas)
-    last_reported_progress = [55]
+    last_reported_progress = [GENERATION_START_PROGRESS]
 
     def report_generation_progress(
         completed_rows: int,
@@ -741,7 +1131,10 @@ def run_generation(
     ) -> None:
         if total_rows < 1:
             return
-        progress = 55 + min(29, int(29 * completed_rows / total_rows))
+        # Row generation is nearly all of a run's time, so it fills most of the
+        # bar and the percentage tracks the "n/total rows" label.
+        span = GENERATION_END_PROGRESS - GENERATION_START_PROGRESS
+        progress = GENERATION_START_PROGRESS + min(span, int(span * completed_rows / total_rows))
         if progress > last_reported_progress[0]:
             last_reported_progress[0] = progress
             update_job(job_id, {
@@ -753,9 +1146,10 @@ def run_generation(
             })
 
     # The provider is fixed when the run is submitted, even if settings change.
+    settings, engine_kwargs = generation_options(scenario)
     if provider["id"] != "offline":
         # Prompts and model endpoints come from users, so model-written code runs isolated.
-        model_cfg = ModelConfig(provider=provider["id"], model_name=provider["model"], batch_size=10, max_tokens=model_max_tokens(), codegen_sandbox=True, extra_kwargs={"api_key": provider["key"], **({"base_url": provider["base_url"]} if provider.get("base_url") else {})})
+        model_cfg = provider_model_config(provider, batch_size=10, codegen_sandbox=True, **settings)
         generator = SyntheticDataGenerator(model_config=model_cfg)
     else:
         generator = _LocalTableGenerator()
@@ -763,25 +1157,41 @@ def run_generation(
         result = ScenarioEngine(generator).generate(
             definition,
             scenario.record_count,
+            generation_kwargs=engine_kwargs,
             progress_callback=report_generation_progress,
+            repair_attempts=AUTO_FIX_ATTEMPTS if scenario.auto_fix and provider["id"] != "offline" else 0,
         )
     except ScenarioValidationError as error:
         result = error.result
     dfs = result.tables
+    _fill_document_copies(dfs, schemas)
     path_counts = result.path_counts
+
+    # Files are always saved: a failed must-pass evaluation marks the run Failed, it never withholds the data.
+    save_dataframes(
+        {name: df for name, df in dfs.items() if not df.empty},
+        str(job_dir), format="csv",
+    )
+    if any(schema.get("__template__") for schema in schemas.values()):
+        update_job(job_id, {"progress": GENERATION_END_PROGRESS, "current_stage": "Rendering linked documents"})
+        _render_documents(dfs, schemas, job_dir, form_loader)
 
     # Stage 3: Evaluate before publishing any dataset files
     update_job(job_id, {
         "status": "evaluating",
-        "progress": 85,
+        "progress": GENERATION_END_PROGRESS + 1,
         "current_stage": "Evaluating causal rules and relational constraints",
     })
 
     elapsed = round(time.time() - t0, 1)
     total_records = sum(len(df) for df in dfs.values())
+    reviews = None
+    if scenario.document_reviews and provider["id"] != "offline" and settings_enabled(scenario, "document_review"):
+        update_job(job_id, {"current_stage": "Reading a sample of documents with the AI model"})
+        reviews = review_documents(job_dir, scenario.document_reviews, provider)
     metrics, evaluation_result, total_violations, violation_records, path_coverage = _evaluation_metrics(
         dfs, schemas, scenario, reference_data=reference_data,
-        return_details=True, return_path_coverage=True
+        return_details=True, return_path_coverage=True, documents_dir=job_dir, document_reviews=reviews,
     )
     metric_by_key = {metric.key: metric for metric in metrics}
     table_row_counts = {name: len(df) for name, df in dfs.items()}
@@ -799,30 +1209,19 @@ def run_generation(
         evaluationMetrics=metrics,
         evaluationResult=evaluation_result,
         violations=violation_records,
+        autoFix={
+            key: sum(table.get(key, 0) for table in result.repairs.values())
+            for key in ("retried", "fixed", "stillFailing")
+        } if result.repairs else None,
+        codeColumns=result.code_columns,
     )
 
-    if evaluation_result == "fail":
-        update_job(job_id, {
-            "status": "failed",
-            "progress": 100,
-            "current_stage": "Dataset rejected by validation; review the evaluation report",
-            "stats": stats.model_dump(by_alias=True),
-            "download_url": None,
-        })
-        return
-
-    save_dataframes(
-        {name: df for name, df in dfs.items() if not df.empty},
-        str(job_dir), format="csv",
-    )
-    if any(schema.get("__template__") for schema in schemas.values()):
-        update_job(job_id, {"progress": 95, "current_stage": "Rendering linked documents"})
-        _render_documents(dfs, schemas, job_dir)
+    stats.files_kept = True
 
     update_job(job_id, {
         "status": "complete",
         "progress": 100,
-        "current_stage": "Generation and referential evaluation complete",
+        "current_stage": evaluation_stage(metrics, evaluation_result),
         "stats": stats.model_dump(by_alias=True),
         "download_url": f"/api/download/{job_id}",
     })

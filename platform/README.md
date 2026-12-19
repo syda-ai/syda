@@ -42,6 +42,7 @@ syda/
 4. Generate while following backend-reported progress.
 5. Preview each table and download CSV or JSON output.
 6. Review measured quality gates and export the evaluation report as JSON or HTML.
+7. Optionally render a styled PDF or HTML document per row, such as an invoice per order (see [Linked documents](#linked-documents)).
 
 ---
 
@@ -113,8 +114,49 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-Open `http://localhost:3000`, create an account, and add an LLM provider key
-under **Settings**. Keys are stored encrypted per user.
+Open `http://localhost:3000`, create an account, and connect an AI provider
+under **Connections → AI models**. Keys are stored encrypted per user. The model
+menu in the chat box picks which connected provider and model chats and runs
+use; the choice is saved to the account.
+
+#### AI gateways, custom models and Azure
+
+**Connections → AI models → Connect → Advanced options** covers models that
+aren't reached directly with a provider key:
+
+- **Custom base URL** — a company AI gateway or proxy (LiteLLM, Portkey, Kong,
+  your own) that accepts the same requests as OpenAI, Anthropic or Gemini.
+  Connect that provider and enter the gateway's URL: for OpenAI it includes
+  `/v1` (`https://gateway.example.com/v1`); for Anthropic and Gemini it is the
+  root the API paths are added to (`https://gateway.example.com`).
+- **Custom headers** — up to 10, for gateway sign-in or routing (for example
+  `x-portkey-api-key` or a team header). Values are encrypted like keys and
+  only their names are shown again. With headers, the API key is optional.
+- **Azure OpenAI** — the resource endpoint, API version and deployment name.
+- **Timeout, retries, temperature, top P** — sent with every request.
+- **Model name** — choose from the list, or **Other model name…** for a
+  fine-tuned model, a gateway alias or an Azure deployment. A name that isn't
+  in the provider's list (or a service without a list) is checked with one
+  short test request before it is saved.
+
+**Edit** on a connected provider opens the same form, with the key, these
+options and the model; leaving the key or headers empty keeps the saved ones,
+and one save checks and stores them together. Gateway URLs go through the same address
+checks as database connections (see `SYDA_ALLOW_PRIVATE_NETWORKS`), and model
+clients don't follow redirects.
+
+#### Models and databases on the same machine
+
+Inside the containers, `localhost` is the Syda server itself, not your
+computer. To reach a model server or database running on the machine that
+hosts Studio, use `host.docker.internal` instead (the Compose file maps it on
+Linux too). For example, a local Ollama: **Connections → AI models → Other
+compatible API → Connect**, any API key (Ollama ignores it), and base URL
+`http://host.docker.internal:11434/v1`; then pick the model. This needs
+`SYDA_ALLOW_PRIVATE_NETWORKS=true` (the default). On Linux the service must also
+listen on more than `127.0.0.1` (for Ollama, `OLLAMA_HOST=0.0.0.0`, with the port
+firewalled from other machines). Small local models
+are much slower than hosted ones: a chat reply can take several minutes.
 
 ### Configuration
 
@@ -131,6 +173,67 @@ under **Settings**. Keys are stored encrypted per user.
 
 Server-wide provider keys and generation tuning (`GENERATION_*`) can be placed
 in `platform/backend/.env`; see `platform/backend/.env.example`.
+
+### Accounts, network access and limits
+
+Each account is its own workspace: scenarios, chats, runs, downloads,
+connection profiles and provider keys are only visible to the account that
+created them. These settings go in `platform/.env`:
+
+| Variable | Default | Notes |
+| :--- | :--- | :--- |
+| `SYDA_REGISTRATION_MODE` | `open` | `open`: anyone who can reach Studio can sign up. `invite`: sign-up needs an invite code (see below). `closed`: no new accounts. Any other value is treated as `closed`. |
+| `SYDA_SIGN_IN_METHODS` | `password` | How people sign in, comma-separated. `password`: email and password. `email_code`: a one-time code sent by email (see below). With `email_code` listed, new accounts are only created through a code; `password` alongside it only lets existing accounts keep using their password. |
+| `SYDA_SIGN_IN_CODES_PER_HOUR` | `200` | Sign-in code emails the whole server may send in an hour. |
+| `SYDA_ALLOW_PRIVATE_NETWORKS` | `true` | Whether database connections and model endpoints (gateway URLs, Azure and OpenAI-compatible endpoints) that users enter may reach loopback and private addresses (RFC 1918, IPv6 ULA, `100.64.0.0/10`). Keep `true` to reach databases and models on your own network; set `false` when people you don't fully trust share the server. Link-local, cloud metadata, multicast and reserved addresses are always refused, whatever this is set to. |
+| `SYDA_MAX_ACTIVE_JOBS_PER_USER` | `2` | Queued or running generation jobs per account. |
+| `SYDA_MAX_JOBS_PER_DAY` | `100` | Generation jobs per account in any 24 hours. |
+| `SYDA_MAX_ROWS_PER_JOB` | `1000000` | Rows one run may plan across all its tables. |
+| `SYDA_CHAT_REQUESTS_PER_MINUTE` | `30` | Scenario chat requests per account per minute (counted per API process). |
+
+Set a limit to `0` to turn it off. A request over a limit gets HTTP 429 and
+Studio shows the reason. A host refused by the address check gets HTTP 400:
+"This address isn't allowed on this server." Hosts are checked when saved and
+again on every use; database connections go to the exact address that was
+checked.
+
+**Sign in with an email code.** With `SYDA_SIGN_IN_METHODS=email_code`, the
+sign-in page asks only for an email address and sends a 6-digit code to it.
+The code works once, for 10 minutes, with 5 tries; only the newest code for an
+address works, an address gets at most one code every 30 seconds and 5 an hour,
+and the page answers the same way whether or not the address has an account.
+There is no separate sign-up: the first code for a new address asks for a name
+(and an invite code in invite mode) and creates the account. Existing password
+accounts sign in with a code sent to the same address. If `SYDA_PUBLIC_URL` is
+set, the email also carries a sign-in link that fills the code in for the
+person (it still asks for one click). Codes go out over SMTP:
+
+| Variable | Default | Notes |
+| :--- | :--- | :--- |
+| `SYDA_EMAIL_FROM` | — | Sender, e.g. `Syda Studio <no-reply@example.com>`. Use an address your mail provider lets you send from, with SPF/DKIM set up for its domain. |
+| `SYDA_SMTP_HOST` | — | Your provider's SMTP server. |
+| `SYDA_SMTP_PORT` | `587` (`465` for `tls`) | |
+| `SYDA_SMTP_SECURITY` | `starttls` | `starttls`, `tls` (implicit TLS) or `none`. |
+| `SYDA_SMTP_USERNAME`, `SYDA_SMTP_PASSWORD` | — | SMTP credentials, if your server needs them. |
+| `SYDA_PUBLIC_URL` | — | Named in the email, so people can tell where the code is for. |
+
+Until `SYDA_SMTP_HOST` and `SYDA_EMAIL_FROM` are set, the page says email
+isn't set up and no codes are sent. For local development only,
+`SYDA_EMAIL_BACKEND=console` writes the emails to the backend log instead.
+
+**Invite codes.** With `SYDA_REGISTRATION_MODE=invite`, the sign-up page asks
+for a code. Manage codes from the backend container:
+
+```bash
+docker compose exec backend python -m app.admin invites create --uses 5 --expires-days 14 --note "pilot team"
+docker compose exec backend python -m app.admin invites list
+docker compose exec backend python -m app.admin invites revoke 3
+```
+
+`create` prints the code once; only its SHA-256 hash is stored, so `list` never
+shows it. `--uses` defaults to 1 and codes never expire unless you pass
+`--expires-days`. Share a code directly or as a link:
+`https://your-host/register?invite=CODE`.
 
 ### Isolating model-written code
 
@@ -160,11 +263,12 @@ making it reachable from other machines:
 
 - Put it behind a reverse proxy that terminates TLS (Caddy, nginx, Traefik), set
   `COOKIE_SECURE=true` and `SYDA_PUBLIC_URL=https://your-host`.
-- Restrict who can reach it (VPN, firewall, or proxy authentication). Any
-  visitor can register an account.
-- The **Connections** feature opens database connections from the server to
-  hosts that users enter. Only expose Studio to people you trust with that
-  network access.
+- Restrict who can reach it (VPN, firewall, or proxy authentication), or set
+  `SYDA_REGISTRATION_MODE=invite` so only people you invite can register.
+- The **Connections** feature and custom model endpoints open connections
+  from the server to hosts that users enter. Set
+  `SYDA_ALLOW_PRIVATE_NETWORKS=false` unless you trust every account with
+  access to the server's network.
 
 ### Data and backups
 
@@ -181,6 +285,25 @@ git pull
 docker compose up -d --build   # upgrade
 docker compose down            # stop (data volumes are kept)
 ```
+
+The backend applies database migrations (Alembic, in
+`platform/backend/app/migrations`) when it starts. A database from a version
+without migrations is brought up to date and stamped automatically on the
+first start; back up `postgres_data` before upgrading.
+
+To change the schema during development, edit the models, then draft a
+revision from `platform/backend` and review it before committing:
+
+```bash
+uv run alembic revision --autogenerate -m "describe the change"
+```
+
+## Extensions
+
+Extensions add API routes, tables, pages, sidebar links and event handlers
+without changing Studio's code; Studio runs the same without them. See
+[EXTENSIONS.md](EXTENSIONS.md) and the example in
+[`examples/extensions/hello`](examples/extensions/hello).
 
 ## Queued dataset generation
 
@@ -202,8 +325,8 @@ uv run python -m app.worker
 All processes must share `DATABASE_URL`, `JOB_DATA_DIR`, and `PROVIDER_ENCRYPTION_KEY`
 (or the existing `data/settings` directory).
 
-The provider, model, and compatible endpoint are captured at submission. API keys are
-loaded by the worker from the owner's encrypted settings at execution time. Key rotation
+The provider, model, endpoint and connection options are captured at submission. API keys
+and custom headers are loaded by the worker from the owner's encrypted settings at execution time. Key rotation
 before execution takes effect; deleting a required credential fails the job rather than
 switching providers. Provider failures surface as retrying or failed jobs.
 
@@ -253,6 +376,36 @@ uv run --project platform/backend pytest platform/backend/tests/test_chat_stream
 cd platform/frontend
 npm run test:chat
 ```
+
+## Linked documents
+
+A document table turns each row of another table into a PDF or HTML document:
+an invoice per order, a letter per application, a clinical note per visit. In
+the scenario editor's Schema tab, **Add document** walks through it:
+
+1. Pick a type — invoice, receipt, account statement, letter, clinical note,
+   contract summary — or **Custom HTML**.
+2. Pick the table it attaches to; one document is generated per row.
+3. Tick the fields to show from that table and the tables it links to. Fields
+   that fit the type (a customer's name, the order total, dates) start ticked.
+4. Name it and choose PDF or HTML, then check the live preview.
+
+The editor saves an ordinary document table: `"__template__": true`, the
+template in `"__template_source__"`, a foreign key to the attached table, each
+shown field bound in `"__foreign_keys__"` to its `Table.field` source, and the
+type's own generated fields (invoice number, issue and due dates, notes...).
+Copied values are looked up through those links after generation, so each
+document shows its own row's values. **Advanced: edit HTML** edits the template
+directly. In chat, asking for "a PDF invoice for each order" builds the same
+table. Catalog templates are A4, print-ready and self-contained.
+
+Templates run in syda's sandboxed Jinja and cannot load external files or
+URLs. A placeholder without a matching field is refused when the run starts,
+and a document that fails to render fails the run with the reason. Results
+show the documents one at a time; the dataset zip includes all of them. HTML
+documents are served with a `Content-Security-Policy: sandbox` header and shown
+in a sandboxed frame. PDFs are shown in an unsandboxed frame, because browsers'
+PDF viewers do not run in sandboxed frames.
 
 ## Direct database export integrity
 

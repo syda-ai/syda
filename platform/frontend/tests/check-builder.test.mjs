@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  addCheck, checkFormula, checkProblem, conditionExpression, conditionsExpression, conditionWords, describeCheck, knownValues, partsFor, rangeCheck, rangeWords,
+  rowsFromTransitions, suggestChecks, transitionsFromRows,
+} from "../app/lib/evaluations.ts";
+
+const scenario = (extra = {}) => ({
+  title: "Enrollment", description: "", recordCount: 10, secondaryMetric: { label: "", value: "" },
+  workflow: ["Member", "Enrollment"], rules: [],
+  schemas: {
+    Member: { member_id: "integer", dob: "date" },
+    Enrollment: { enrollment_id: "integer", member_id: "integer", coverage_start: "date", coverage_end: "date",
+      status: { type: "text", constraints: { enum: ["active", "terminated"] } }, premium: "float" },
+  },
+  paths: [{ name: "lapsed", steps: ["Member", "Enrollment"], weight: 1, overrides: { Enrollment: { status: "lapsed" } } }],
+  ...extra,
+});
+
+test("conditions become expressions the engine reads, and plain words", () => {
+  assert.equal(conditionExpression({ column: "status", operator: "is", value: "paid" }), "status == 'paid'");
+  assert.equal(conditionExpression({ column: "amount", operator: "over", value: "500" }), "amount > 500");
+  assert.equal(conditionExpression({ column: "note", operator: "is", value: "it's" }), "note == 'it\\'s'");
+  assert.equal(conditionExpression({ column: "end", operator: "empty", value: "x" }), "end is None");
+  assert.equal(conditionsExpression([{ column: "a", operator: "is", value: "1" }, { column: "b", operator: "filled", value: "" }]), "(a == 1) and (b is not None)");
+  assert.equal(conditionWords({ column: "plan_type", operator: "is", value: "Gold" }), "plan type is Gold");
+});
+
+test("a range is a formula on one table, with words", () => {
+  const check = rangeCheck("Enrollment", "premium", "50", "2000", []);
+  assert.deepEqual([check.kind, check.table, check.expression], ["custom_rule", "Enrollment", "premium >= 50 and premium <= 2000"]);
+  assert.equal(rangeWords("Enrollment", "premium", "", "2000"), "Enrollment premium is at most 2000");
+});
+
+test("status change rows round-trip", () => {
+  const transitions = transitionsFromRows([["pending", "active"], ["active", "terminated"], ["terminated", ""]]);
+  assert.deepEqual(transitions, { pending: ["active"], active: ["terminated"], terminated: [] });
+  assert.deepEqual(rowsFromTransitions(transitions), [["pending", "active"], ["active", "terminated"], ["terminated", ""]]);
+});
+
+test("ideas come from the scenario's own dates and values, and skip what's covered", () => {
+  assert.deepEqual(knownValues(scenario(), "Enrollment", "status"), ["active", "terminated", "lapsed"]);
+  const ideas = suggestChecks(scenario());
+  assert.deepEqual(ideas.map((idea) => idea.meaning), [
+    "Enrollment coverage start comes before coverage end",
+    "Enrollment status is active, terminated or lapsed",
+  ]);
+  const covered = scenario({ checks: [{ name: "x", kind: "temporal_order", before: "Enrollment.coverage_start", after: "Enrollment.coverage_end" }] });
+  assert.equal(suggestChecks(covered).length, 1);
+});
+
+test("a total and its rows: what can add up, and the idea for it", () => {
+  const claims = scenario({ paths: [], schemas: {
+    Claim: { claim_id: "integer", total_billed: "float", total_allowed: "float", total_lines_count: "integer" },
+    ClaimLine: { line_id: "integer", claim_id: "foreign_key", billed_amount: "float", allowed_amount: "float", note: "text", __foreign_keys__: { claim_id: "Claim.claim_id" } },
+    Payment: { payment_id: "integer", claim_id: "foreign_key", billed_amount: "float", __foreign_keys__: { claim_id: ["Claim", "claim_id"] } },
+  } });
+  assert.deepEqual(partsFor(claims, "Claim.total_billed"), ["ClaimLine.billed_amount", "ClaimLine.allowed_amount", "Payment.billed_amount"]);
+  const ideas = suggestChecks(claims);
+  assert.deepEqual(ideas.map((idea) => idea.meaning), [
+    "Claim total billed is the sum of its ClaimLine billed amount",
+    "Claim total allowed is the sum of its ClaimLine allowed amount",
+  ]);
+  assert.equal(checkProblem(ideas[0].check), undefined);
+  assert.equal(describeCheck(ideas[0].check), "Claim.total_billed is the sum of ClaimLine.billed_amount over its ClaimLine rows");
+  assert.equal(checkFormula(ideas[0].check), "Claim.total_billed == sum(ClaimLine.billed_amount)");
+  assert.equal(suggestChecks({ ...claims, checks: [ideas[0].check] }).length, 1);
+  const orders = scenario({ paths: [], schemas: {
+    orders: { order_id: "integer", total: "float" },
+    order_items: { item_id: "integer", order_id: "integer", unit_price: "float", line_total: "float", __foreign_keys__: { order_id: "orders.order_id" } },
+  } });
+  assert.deepEqual(suggestChecks(orders).map((idea) => [idea.check.total, idea.check.parts]), [["orders.total", "order_items.line_total"]]);
+});
+
+test("adding keeps the meaning and must pass, and replaces a check with the same name", () => {
+  const check = { name: "adult", kind: "custom_rule", table: "Member", expression: "age >= 18" };
+  let next = addCheck(scenario(), check, "Members are adults", true);
+  assert.deepEqual(next.evaluations["check:adult"], { description: "Members are adults", mustPass: true });
+  next = addCheck(next, { ...check, expression: "age >= 21" }, "", false);
+  assert.equal(next.checks.length, 1);
+  assert.equal(next.evaluations["check:adult"], undefined);
+});
+
+test("yes/no columns aren't suggested, and formulas show what the engine reads", () => {
+  const withFlag = scenario({ schemas: { Claim: { claim_id: "integer", covered: "boolean" } },
+    paths: [{ name: "a", steps: ["Claim"], weight: 1, overrides: { Claim: { covered: true } } }, { name: "b", steps: ["Claim"], weight: 1, overrides: { Claim: { covered: false } } }] });
+  assert.deepEqual(suggestChecks(withFlag), []);
+  assert.equal(checkFormula({ name: "s", kind: "allowed_values", table: "Claim", field: "status", values: ["a", "b"] }), 'Claim.status in ["a", "b"]');
+  assert.equal(checkFormula({ name: "d", kind: "temporal_order", before: "A.x", after: "B.y" }), "A.x <= B.y");
+});

@@ -111,13 +111,39 @@ Use `ScenarioBinding` to copy a scenario-level value into other tables. For exam
 
 Set `recordsPerInstance` on a step when one lifecycle needs multiple rows of that table, such as two payments or several claim lines. Foreign keys are repaired after field generation so every child points to a parent in the same scenario instance.
 
+Add `maxRecordsPerInstance` to vary the count between instances: a step with `recordsPerInstance=1, maxRecordsPerInstance=4` gives each customer one to four orders. Counts are seeded by the scenario and step names, so the same definition always plans the same rows.
+
+Set `repeatWith` to an earlier step's name when a step needs one row per row of that step, such as one payment per order. The engine pairs each row with the parent row at the same position in the instance, and every row of a step is dated before every row of the next step.
+
 Invalid definitions fail before generation when a path references an unknown step, violates workflow order, or includes a child without its required parent.
+
+## Shared catalog tables
+
+Some tables aren't owned by one lifecycle but picked from by all of them: products, menu items, insurance plans, doctors. List them in `catalogs` with a total row count instead of making them workflow steps:
+
+```python
+from syda.scenarios import ScenarioCatalog
+
+definition = ScenarioDefinition(
+    name="Shop",
+    schemas=schemas,  # customers, order_items, products
+    steps=[
+        ScenarioStep(name="customers", table="customers"),
+        ScenarioStep(name="order_items", table="order_items", recordsPerInstance=1, maxRecordsPerInstance=3),
+    ],
+    catalogs=[ScenarioCatalog(table="products", rows=200)],
+)
+```
+
+A catalog is made once, before the workflow, however many instances you generate: 1,000 customers still share the same 200 products. Its rows have no scenario instance or path columns. A workflow row's foreign key to a catalog picks one of its rows at random (seeded, so plans are reproducible), and one instance's rows pick different rows when they can, so a customer's three order items are three different products. Each workflow row is generated knowing the catalog row it points at, so an order item can copy its product's price.
+
+A catalog can link only to catalogs listed before it, such as products to categories. Rules can read the catalog row a row points at: `unit_price == products.price` on `order_items` joins each item to its product. When a catalog is made in several batches, each batch is told the rows already made so it doesn't repeat them.
 
 ## Enrichment safety
 
 The provider receives a temporary row key with every row context and must return that key with the generated fields. The engine validates that every expected key appears exactly once and joins enrichment by key rather than response position. The temporary key is removed from final output.
 
-Generation proceeds in workflow order. A later step can therefore use both deterministic ledger values and generated values from earlier steps as context. Context is split using the configured generation `batch_size` (50 rows by default) to keep requests bounded.
+Generation proceeds in workflow order. A later step can therefore use both deterministic ledger values and generated values from earlier steps as context. Context is split using the configured generation `batch_size` to keep requests bounded. Without one, a request asks for up to 50 rows and at most about 1,000 values, so a table of 100 fields gets 10 rows per request. Records from other tables in a row's context show at most 15 of their fields: keys, fields that checks and paths name, dates and coded values first.
 
 After enrichment, the engine verifies row counts, ledger-owned values, primary-key uniqueness, same-instance foreign keys, bindings, path membership, and timestamp order before returning or saving output.
 
@@ -128,6 +154,22 @@ timestamps are owned by the structural ledger. Fixed step values, path overrides
 and binding targets cannot write to those fields. Referenced parent identities must
 also remain non-null and globally unique so every child foreign key identifies
 exactly one parent row in the same scenario instance.
+
+## Code-gen for large scenario tables
+
+The generator's `generation_mode` applies to scenarios too. In `auto` mode a scenario table with more rows than `codegen_threshold` (default 500) uses model-written code; `codegen` uses code for every table; `direct` never does.
+
+For such a table the model writes a Python function per column it can fill with code (codes, numbers, dates, enums), up to 50 columns per request. Each function receives the row, which already holds what the engine knows about it: the row's own ledger values (keys, state, timestamps, path overrides), `scenario_path`, and fields of the records it links to as `<table>.<field>` (for example `row["Patient.age"]`). So a denied claim can get an amount of 0 and a paid one a real amount. The functions then run over every row, in the code-gen sandbox when `codegen_sandbox` is on.
+
+Free-text columns (notes, descriptions), `force_llm` columns and columns whose code fails, returns nothing, or returns a value outside its enum go to the model in batches, with the code's values added to each row's context so the text matches. For a table of more than 200 rows the model writes them for 200 rows, spread over every path and status, and each other row gets the text of a row with the same path and status. So the number of model calls doesn't grow with the row count: 500 and 500,000 rows cost about the same. If no code works at all, a table of up to 200 rows is generated row by row and a larger one stops with `CodeGenerationFailed`. With `repair_attempts`, a code-made table with more than 200 rows breaking checks gets its code written again with those checks in the request. Use `generation_mode="direct"` when every row needs its own text. `ScenarioGenerationResult.code_columns` lists, per table, the columns code made.
+
+```python
+generator = SyntheticDataGenerator(model_config=ModelConfig(
+    generation_mode="auto", codegen_threshold=500, codegen_sandbox=True,
+))
+result = ScenarioEngine(generator).generate(definition, instance_count=5_000)
+result.code_columns  # {"Claim": ["amount", "procedure_code"], "Patient": ["age"]}
+```
 
 ## Causal validation and rejected datasets
 
@@ -150,6 +192,19 @@ paths and overrides when you need specific branch outcomes and rates.
 - `semantic_invariant` checks an expression or a condition/assertion pair;
   `custom_rule` checks an expression. Expressions use a restricted interpreter,
   not Python `eval`. Evaluation errors are violations, not successful checks.
+
+- `sum_matches` checks that a number equals the sum of a field over the rows linked
+  to it: `ScenarioCheck(name="billed_adds_up", kind="sum_matches",
+  total="Claim.total_billed", parts="ClaimLine.billed_amount")`. The `parts` table
+  must have a foreign key to the `total` table. Generation makes it true: each total
+  is set to the sum of its rows as soon as those rows exist, and numbers that a rule
+  calculates from it follow (`balance == total_billed - paid`). Where the total is
+  fixed (a path value) or the new one breaks another check or its `min`/`max`, the
+  rows are scaled to add up to the total instead. Totals of totals work too. A row
+  with nothing linked to it passes and keeps its total.
+
+Expressions compare decimal numbers with a tolerance of one millionth, so
+`total == subtotal + tax` isn't broken by float rounding.
 
 Malformed non-null timestamps are violations. Temporal comparisons skip null timestamps. When a timestamp must be present,
 declare an additional custom rule such as `not is_none(submitted_at)`. Missing
@@ -175,25 +230,36 @@ dataset. To inspect existing data without generating or exporting anything, use
 `ScenarioEngine.validate_causal_workflow(definition, tables)` to obtain check
 results and structured violations.
 
-The platform persists failed evaluations as failed jobs, retains their JSON/HTML
-reports at `/api/evaluation/{job_id}/report`, and blocks dataset previews and
-downloads. Rejected data is not exported as CSV. The run's Evaluation tab remains
-available so users can inspect the rule, table, instance, and reason before retrying.
+The platform reports every evaluation and always keeps the generated files. A
+failed **must-pass** evaluation marks the run **Failed**; any other failure marks
+it "Needs review". By default referential integrity and scenario coverage must
+pass; the others only report. A scenario's `evaluations` setting changes this per
+evaluation key, e.g. `{"declared_rules": {"mustPass": true}, "privacy_leakage":
+{"enabled": false}}`. Each metric in job stats carries `mustPass`, and
+`filesKept` is true for runs that saved their files (runs from before this change
+withheld them when a must-pass evaluation failed). The JSON/HTML report is at
+`/api/evaluation/{job_id}/report`, and the run's Evaluation tab shows the rule,
+table, instance, and reason.
 
 The platform also verifies scenario path coverage against the deterministic plan.
 `pathCounts` remains the planned allocation; `pathCoverage` in job stats and the
 evaluation report lists each path's expected and observed instance counts, status,
 and any missing or extra step rows. The observed counts come from generated
-`scenario_instance_id` and `scenario_path` values. A mismatch fails the quality
-gate and appears in the violation report. Every declared path needs at least one
+`scenario_instance_id` and `scenario_path` values. A mismatch fails this
+must-pass evaluation and appears in the violation report. Every declared path needs at least one
 instance. If a path was allocated zero instances, increase the batch size or
 adjust the path weights. Runs without tracking fields report path coverage as
 `not_evaluated`.
 
-The privacy check counts distinct subjects within each quasi-identifier group
-when a recognized subject ID is present, such as `patient_id`. Repeated claims
-for the same patient contribute one subject. The reported risk percentage is
-the share of evaluated rows in undersized groups.
+The privacy check looks for generated rows that copy a real row. Generation never
+sees the reference sample, and without one every row is made up, so the check
+reports "No real data used" and is not evaluated. With a reference sample, each
+reference table is compared with the generated table of the same name on the
+columns they share, ignoring IDs, keys and Syda's tracking columns. A generated
+row counts as a copy when all of those columns match the same real row (values
+are compared as text, numbers by value). The comparison needs at least three
+shared columns, and the sample's rows must be at least 90% distinct on them;
+otherwise a match would not single out anyone and the table is skipped.
 
 ### Schema semantic checks in the platform
 

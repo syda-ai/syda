@@ -920,7 +920,7 @@ results = generator.generate_for_schemas(schemas=schemas, sample_sizes={"product
 
 ### Code-gen mode — LLM writes Python, runs locally
 
-For > 500 rows (auto-selected) or via `generation_mode="codegen"`, the LLM makes **one analysis call** that writes Python generator functions for simple columns (IDs, dates, enums, emails). Only semantic columns (descriptions, narratives) call the LLM at runtime — regardless of row count.
+For > 500 rows (auto-selected; change it with `codegen_threshold`) or via `generation_mode="codegen"`, the LLM makes **one analysis call** that writes Python generator functions for simple columns (IDs, dates, enums, emails). Only semantic columns (descriptions, narratives) call the LLM at runtime — regardless of row count.
 
 ```python
 # 10,000 rows, ~3 LLM calls total (1 analysis + 2 semantic columns)

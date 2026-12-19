@@ -21,7 +21,7 @@ jobs:
           cache: npm
           cache-dependency-path: platform/frontend/package-lock.json
       - run: npm ci
-      - run: npm run test:chat
+      - run: npm run test:chat && npm run test:scenario-save && npm run test:auth && npm run test:fields && npm run test:frames && npm run test:words && npm run test:drafts && npm run test:groups && npm run test:evals && npm run test:builder && npm run test:prompts && npm run test:markdown && npm run test:generation
       - run: npm run typecheck
 
   test-core:

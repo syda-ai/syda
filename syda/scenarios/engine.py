@@ -20,9 +20,14 @@ from typing import (
     Set,
     Tuple,
     Union,
+    cast,
 )
 
 import ast
+from collections import Counter
+import math
+from numbers import Real
+import random
 import re
 import pandas as pd
 
@@ -34,6 +39,7 @@ from ._utils import (
     _field_type,
     _foreign_keys,
     _identity_fields,
+    _json_safe,
     _known_record,
     _planned_identity,
     _primary_key_fields,
@@ -45,6 +51,7 @@ from ._utils import (
     _split_reference,
     _values_equal,
 )
+from ._sums import SumKeeper, broken_sums, sum_rule
 from .models import (
     ScenarioCheck,
     ScenarioDefinition,
@@ -86,6 +93,31 @@ class ScenarioValidationError(ValueError):
         )
 
 
+def _reads_any(check: ScenarioCheck, table: str, fields: Set[str]) -> bool:
+    """Whether a check reads one of ``table``'s ``fields``."""
+    if check.kind in ("allowed_values", "state_machine", "state_transition"):
+        return (check.table or "").lower() == table.lower() and check.field in fields
+    if check.kind == "temporal_order":
+        references = check.chain or [check.before, check.after]
+        return any(
+            reference and "." in reference and reference.split(".", 1)[0].lower() == table.lower()
+            and reference.split(".", 1)[1] in fields
+            for reference in references
+        )
+    if check.kind == "sum_matches":
+        return any(f"{table}.{field}" in (check.total, check.parts) for field in fields)
+    text = " ".join(part for part in (check.expression, check.condition, check.assertion) if part)
+    return any(re.search(rf"\b{re.escape(field)}\b", text) for field in fields)
+
+
+def _same_value(left: Any, right: Any) -> bool:
+    """Equality that ignores float error: 0.1 + 0.2 is 0.3 in a rule about amounts."""
+    if isinstance(left, float) or isinstance(right, float):
+        if isinstance(left, Real) and isinstance(right, Real):
+            return math.isclose(left, right, rel_tol=1e-12, abs_tol=1e-6)
+    return left == right
+
+
 class _RestrictedExpressionEvaluator(ast.NodeVisitor):
     """Safely evaluates expressions for semantic invariants and custom rules without using eval().
     Prevents arbitrary code execution and restricts syntax to safe comparisons, logic, and arithmetic.
@@ -120,11 +152,7 @@ class _RestrictedExpressionEvaluator(ast.NodeVisitor):
         self.table_name = table_name
 
     def eval(self, expr: str) -> Any:
-        try:
-            tree = ast.parse(expr.strip(), mode="eval")
-        except SyntaxError as e:
-            raise ValueError(f"Syntax error in expression '{expr}': {e}")
-        return self.visit(tree.body)
+        return self.visit(_parse_rule_expression(expr).body)
 
     def visit_Constant(self, node: ast.Constant) -> Any:
         return node.value
@@ -135,8 +163,8 @@ class _RestrictedExpressionEvaluator(ast.NodeVisitor):
             return self.scope[name]
         if name in self.ALLOWED_BUILTINS:
             return self.ALLOWED_BUILTINS[name]
-        if name in ("None", "True", "False"):
-            return {"None": None, "True": True, "False": False}[name]
+        if name.lower() in _RULE_CONSTANTS:
+            return _RULE_CONSTANTS[name.lower()]
         raise NameError(f"Field or identifier '{name}' is not defined")
 
     def visit_Attribute(self, node: ast.Attribute) -> Any:
@@ -254,9 +282,9 @@ class _RestrictedExpressionEvaluator(ast.NodeVisitor):
                         norm_left, norm_right = ts_l, ts_r
 
             if isinstance(op, ast.Eq):
-                res = (norm_left == norm_right)
+                res = _same_value(norm_left, norm_right)
             elif isinstance(op, ast.NotEq):
-                res = (norm_left != norm_right)
+                res = not _same_value(norm_left, norm_right)
             elif isinstance(op, ast.Lt):
                 if norm_left is None or norm_right is None or pd.isna(norm_left) or pd.isna(norm_right):
                     res = False
@@ -370,6 +398,291 @@ class _RestrictedExpressionEvaluator(ast.NodeVisitor):
         raise ValueError(f"Disallowed expression syntax in rule: {type(node).__name__}")
 
 
+_RULE_CONSTANTS: Dict[str, Any] = {
+    "none": None, "null": None, "true": True, "false": False,
+}
+
+# Rule text outside string literals; SQL habits such as ``amount IS NOT NULL``,
+# ``AND`` or ``<>`` are rewritten to the Python forms the evaluator reads.
+_STRING_LITERAL = re.compile(r"""('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")""")
+_SQL_REWRITES = (
+    (re.compile(r"\bIS\s+NOT\s+NULL\b", re.IGNORECASE), "is not None"),
+    (re.compile(r"\bIS\s+NULL\b", re.IGNORECASE), "is None"),
+    (re.compile(r"\b(AND|OR|NOT|IS|IN)\b"), lambda match: match.group(1).lower()),
+    (re.compile(r"<>"), "!="),
+    # A spaced single "=" is SQL equality; "n=2" stays a keyword argument.
+    (re.compile(r"(?<=\s)=(?!=)"), "=="),
+)
+
+
+def normalize_rule_expression(expression: str) -> str:
+    """Rewrite common SQL spellings in a rule expression to Python syntax."""
+    parts = _STRING_LITERAL.split(expression.strip())
+    for index in range(0, len(parts), 2):
+        for pattern, replacement in _SQL_REWRITES:
+            parts[index] = pattern.sub(replacement, parts[index])
+    return "".join(parts)
+
+
+def _parse_rule_expression(expression: str) -> ast.Expression:
+    try:
+        return ast.parse(normalize_rule_expression(expression), mode="eval")
+    except SyntaxError as error:
+        raise ValueError(f"Syntax error in expression '{expression}': {error.msg}") from None
+
+
+def check_rule_expression(expression: str, schemas: Dict[str, Dict[str, Any]]) -> None:
+    """Raise ``ValueError`` if a rule expression can't be evaluated.
+
+    Catches syntax errors, unsupported syntax, functions that aren't allowed
+    and names that are neither a field, a table nor a constant, so a scenario
+    fails validation instead of every generated row failing the rule.
+    """
+    tree = _parse_rule_expression(expression)
+    known = set(_RULE_CONSTANTS) | set(_RestrictedExpressionEvaluator.ALLOWED_BUILTINS)
+    for table, schema in schemas.items():
+        known.update({table, table.lower()})
+        for field in _schema_fields(schema):
+            known.update({field, f"{field}_{table}", f"{field}_{table.lower()}"})
+    for node in ast.walk(tree):
+        handler = getattr(_RestrictedExpressionEvaluator, f"visit_{type(node).__name__}", None)
+        allowed_part = isinstance(
+            node, (ast.expr_context, ast.operator, ast.unaryop, ast.boolop, ast.cmpop, ast.keyword, ast.Expression)
+        )
+        if handler is None and not allowed_part:
+            raise ValueError(f"'{expression}' uses syntax rules can't contain ({type(node).__name__})")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id not in _RestrictedExpressionEvaluator.ALLOWED_BUILTINS:
+                raise ValueError(f"'{expression}' calls '{node.func.id}', which rules can't use")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr not in _RestrictedExpressionEvaluator.SAFE_METHODS:
+                raise ValueError(f"'{expression}' calls '.{node.func.attr}()', which rules can't use")
+        if isinstance(node, ast.Name) and node.id not in known and node.id.lower() not in _RULE_CONSTANTS:
+            raise ValueError(f"'{expression}' names '{node.id}', which isn't a field or table")
+
+
+def _instance_record_counts(
+    definition: ScenarioDefinition,
+    assignments: List[ScenarioPath],
+) -> Dict[str, List[int]]:
+    """Rows each instance gets for each step, keyed by step name.
+
+    A path's ``records_per_instance`` replaces the step's own count for
+    instances on that path. Ranged counts draw from a generator seeded by the
+    scenario and step names, so ``plan`` and ``summarize`` agree and a plan is
+    reproducible.
+    """
+    counts: Dict[str, List[int]] = {}
+    for step in definition.steps:
+        if step.repeat_with is not None:
+            counts[step.name] = list(counts[step.repeat_with])
+            continue
+        default = (
+            step.records_per_instance,
+            step.max_records_per_instance or step.records_per_instance,
+        )
+        ranges = []
+        for path in assignments:
+            custom = path.records_per_instance.get(step.name)
+            ranges.append((custom.min, custom.max or custom.min) if custom else default)
+        if all(low == high for low, high in ranges):
+            counts[step.name] = [low for low, _ in ranges]
+            continue
+        rng = random.Random(f"{definition.name}|{step.name}|records")
+        counts[step.name] = [
+            rng.randint(low, high) if high != low else low for low, high in ranges
+        ]
+    return counts
+
+
+# One model request asks for at most this many values (rows x fields), so the
+# answer for a wide table fits in the model's output limit: 50 rows of up to
+# 20 fields, 10 rows of 100 fields. A batch_size the caller sets is kept.
+_REQUEST_VALUES = 1000
+_REQUEST_ROWS = 50
+
+
+# A table made with code gets at most this many rows from the model itself: free text is written
+# for this many rows and reused for the others like them, and repairs stop there. Row by row, one
+# text column of a 50,000-row table took 1,000 requests.
+_MODEL_ROWS_PER_CODE_TABLE = 200
+# Rows with the same path and coded values share text; at most this many kinds of row.
+_REUSE_GROUPS = 40
+_REUSE_NOTE = (
+    "\n\nEach row's text is reused for other rows with the same path and status, so keep it true "
+    "for all of them: don't mention exact names, ids, amounts or dates."
+)
+
+
+class CodeGenerationFailed(ValueError):
+    """No usable code for a table too large for the model to write row by row."""
+
+    @property
+    def public_message(self) -> str:
+        return str(self)
+
+
+def _request_rows(schema: Mapping[str, Any], requested: Optional[int]) -> int:
+    """Rows per model request for ``schema``: ``requested``, or what its width allows."""
+    if requested is not None:
+        return requested
+    fields = max(1, len(_schema_fields(schema)))
+    return max(1, min(_REQUEST_ROWS, _REQUEST_VALUES // fields))
+
+
+# A record of another table in a row's context shows at most this many of its
+# fields: keys, fields the checks and paths name, dates and coded values first.
+# Wide records in full would fill the model's context window (a claim line's
+# context held seven 100-field records); with 30 fields each, a local model
+# answered a claim line request only after retries (25 min), with 15 at once.
+_CONTEXT_RECORD_FIELDS = 15
+
+
+def _context_fields(definition: ScenarioDefinition, table: str) -> Optional[Set[str]]:
+    """The fields of ``table`` that other rows' contexts show, or None for all of them."""
+    schema = definition.schemas.get(table) or {}
+    fields = _schema_fields(schema)
+    if len(fields) <= _CONTEXT_RECORD_FIELDS:
+        return None
+    keys = set(_foreign_keys(schema)) | set(_primary_key_fields(schema))
+    named: Set[str] = set()
+    for check in definition.checks:
+        if table in check.tables():
+            named.update(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", check.model_dump_json()))
+    for step in definition.steps:
+        if step.table == table:
+            if step.timestamp_field:
+                named.add(step.timestamp_field)
+            for path in definition.paths:
+                named.update((path.overrides or {}).get(step.name, {}))
+
+    def rank(item: Tuple[int, Tuple[str, Any]]) -> Tuple[int, int]:
+        index, (name, spec) = item
+        constraints = spec.get("constraints", {}) if isinstance(spec, Mapping) else {}
+        if name in keys or name in named or name.endswith("_id"):
+            return (0, index)
+        if _field_type(spec) in ("date", "datetime") or (isinstance(constraints, Mapping) and constraints.get("enum")):
+            return (1, index)
+        return (2, index)
+
+    chosen = sorted(enumerate(fields.items()), key=rank)[:_CONTEXT_RECORD_FIELDS]
+    return {name for _, (name, _) in chosen}
+
+
+class _ContextRecords:
+    """Records as row contexts show them, trimmed to ``_context_fields`` (each record once)."""
+
+    def __init__(self, definition: ScenarioDefinition):
+        self.definition = definition
+        self.fields: Dict[str, Optional[Set[str]]] = {}
+        self.trimmed: Dict[int, Tuple[Dict[str, Any], Dict[str, Any]]] = {}
+
+    def fields_of(self, table: str) -> Optional[Set[str]]:
+        if table not in self.fields:
+            self.fields[table] = _context_fields(self.definition, table)
+        return self.fields[table]
+
+    def __call__(self, table: str, record: Dict[str, Any]) -> Dict[str, Any]:
+        fields = self.fields_of(table)
+        if fields is None:
+            return record
+        cached = self.trimmed.get(id(record))
+        if cached is None or cached[0] is not record:
+            cached = (record, {name: value for name, value in record.items() if name in fields})
+            self.trimmed[id(record)] = cached
+        return cached[1]
+
+
+def _catalog_prompt(definition: ScenarioDefinition, table: str, rows: int) -> str:
+    """Prompt for a shared table: made once, so every row must be a different item."""
+    summary = definition.description or definition.name
+    rules = "; ".join(definition.rules)
+    checks = "; ".join(check.describe() for check in definition.checks if table in check.tables())
+    rule_context = f" Business rules: {rules}." if rules else ""
+    check_context = f" Every row must pass these checks: {checks}." if checks else ""
+    return (
+        f"Generate realistic synthetic data for the shared '{table}' table of the "
+        f"'{definition.name}' business scenario. Scenario: {summary}.{rule_context}{check_context} "
+        f"This table is made once ({rows} rows in total) and every scenario instance picks "
+        "from it, so each row must be a distinct, realistic item: no two rows alike. "
+        "Structural identifiers and foreign keys are preserved by the ledger."
+    )
+
+
+def _first_text_field(schema: Mapping[str, Any], skip: Set[str]) -> Optional[str]:
+    """A descriptive text field (such as a name) used to tell the model what it already made."""
+    for field, field_definition in _schema_fields(schema).items():
+        if field not in skip and _field_type(field_definition) in {"text", "string"}:
+            return field
+    return None
+
+
+def _pick_catalog_rows(values: List[Any], instances: List[Any], rng: random.Random) -> List[Any]:
+    """A shared row for each workflow row, at random; one instance's rows pick different ones when they can.
+
+    So one customer's three order items are three different products.
+    """
+    used: Dict[Any, Set[Any]] = {}
+    picks = []
+    for instance in instances:
+        taken = used.setdefault(instance, set())
+        if len(taken) >= len(values):
+            taken.clear()
+        choice = rng.choice(values)
+        for _ in range(20):
+            if choice not in taken:
+                break
+            choice = rng.choice(values)
+        taken.add(choice)
+        picks.append(choice)
+    return picks
+
+
+def _join_linked_catalogs(
+    definition: ScenarioDefinition,
+    eval_df: pd.DataFrame,
+    table_name: str,
+    tables: Mapping[str, pd.DataFrame],
+    cleaned_expr: str,
+    own_columns: Sequence[str],
+    joined_tables: Set[str],
+) -> pd.DataFrame:
+    """Join the shared tables a rule mentions through this table's links to them.
+
+    Shared tables have no scenario instance to join on, so ``order_items.unit_price ==
+    products.price`` joins each order item to the product it points at.
+    """
+    catalogs = set(definition.catalog_tables())
+    schema = definition.schemas.get(table_name) or next(
+        (value for name, value in definition.schemas.items() if name.lower() == table_name.lower()),
+        {},
+    )
+    for child_field, (parent_table, parent_field) in _foreign_keys(schema).items():
+        parent = tables.get(parent_table)
+        if (
+            parent_table not in catalogs or parent_table in joined_tables or parent is None
+            or child_field not in eval_df or parent_field not in parent
+        ):
+            continue
+        mentioned = re.search(rf"\b{re.escape(parent_table)}\b", cleaned_expr, re.IGNORECASE) or any(
+            re.search(rf"\b{re.escape(str(column))}\b", cleaned_expr)
+            for column in parent.columns
+            if column not in own_columns
+        )
+        if not mentioned:
+            continue
+        right = parent.drop_duplicates(subset=[parent_field])
+        if parent_field == child_field:
+            eval_df = eval_df.merge(right, how="left", on=child_field, suffixes=("", f"_{parent_table}"))
+        else:
+            eval_df = eval_df.merge(
+                right, how="left", left_on=child_field, right_on=parent_field,
+                suffixes=("", f"_{parent_table}"),
+            )
+        joined_tables.add(parent_table)
+    return eval_df
+
+
 class ScenarioEngine:
     """Plan deterministic lifecycles, then enrich them with an existing generator."""
 
@@ -392,6 +705,7 @@ class ScenarioEngine:
         output_format: str = "csv",
         generation_kwargs: Optional[Dict[str, Any]] = None,
         progress_callback: Optional[Callable[[int, int, str], None]] = None,
+        repair_attempts: int = 0,
     ) -> ScenarioGenerationResult:
         """Generate ``instance_count`` complete workflows.
 
@@ -407,6 +721,11 @@ class ScenarioEngine:
             output_dir: Optional directory in which to save generated tables.
             output_format: Output format passed to Syda's table writer.
             generation_kwargs: Additional arguments for the table generator.
+            repair_attempts: After each table is generated, rows that break a
+                check (on that table and the tables before it) are generated
+                again up to this many times, with the broken checks given to
+                the model. 0 (the default) turns this off. The result's
+                ``repairs`` says how many rows were retried and fixed.
 
         Returns:
             Generated tables and their scenario allocation metadata.
@@ -428,11 +747,10 @@ class ScenarioEngine:
         kwargs.pop("output_dir", None)
         kwargs.pop("output_format", None)
         requested_batch_size = kwargs.pop("batch_size", None)
-        context_batch_size = (
-            50 if requested_batch_size is None else requested_batch_size
-        )
-        if context_batch_size < 1:
+        if requested_batch_size is not None and requested_batch_size < 1:
             raise ValueError("generation batch_size must be at least 1.")
+        # None: each request's size follows its table's width (see _request_rows).
+        context_batch_size: Optional[int] = requested_batch_size
 
         tables = {
             table: frame.copy().reset_index(drop=True).astype(object)
@@ -441,10 +759,46 @@ class ScenarioEngine:
         total_enrichment_rows = sum(
             len(plan.tables[table]) for table in enrichment_schemas
         )
-        completed_enrichment_rows = 0
+        progress = {"done": 0}
+
+        def advance(rows: int, table: str) -> None:
+            progress["done"] += rows
+            if progress_callback:
+                progress_callback(progress["done"], total_enrichment_rows, table)
+
+        sums = SumKeeper(definition, plan.tables)
+        finished: Set[str] = set()
+        repairs: Dict[str, Dict[str, int]] = {}
+        code_columns: Dict[str, List[str]] = {}
+
+        # Shared tables come first: workflow rows are generated knowing the catalog row they pick.
+        for catalog in definition.catalogs:
+            finished.add(catalog.table)
+            schema = enrichment_schemas.get(catalog.table)
+            if not schema:
+                continue
+            ledger = tables[catalog.table]
+            row_keys = [f"{_slugify(catalog.table)}:{index + 1:06d}" for index in range(len(ledger))]
+            contexts = self._catalog_contexts(definition, tables, catalog.table, row_keys)
+            base_prompt = (
+                prompts[catalog.table]
+                if prompts and catalog.table in prompts
+                else _catalog_prompt(definition, catalog.table, catalog.rows)
+            )
+            generated = self._enrich_rows(
+                catalog.table, schema, contexts, base_prompt, kwargs, context_batch_size,
+                advance, code_columns, shared=True, shown=_context_fields(definition, catalog.table),
+            )
+            tables[catalog.table] = self._merge_enrichment_table(
+                definition, catalog.table, ledger, schema, row_keys, generated, metadata=[],
+            )
+            sums.apply(tables, catalog.table, finished)
+
         for step_index, step in enumerate(definition.steps):
+            finished.add(step.table)
             schema = enrichment_schemas.get(step.table)
             if not schema:
+                sums.apply(tables, step.table, finished)
                 continue
 
             row_keys = _scenario_row_keys(
@@ -459,66 +813,36 @@ class ScenarioEngine:
                 step.table,
                 row_keys,
             )
-            parts: List[pd.DataFrame] = []
-            for start in range(0, len(contexts), context_batch_size):
-                chunk_contexts = contexts[start : start + context_batch_size]
-                chunk_keys = [item["rowKey"] for item in chunk_contexts]
-                request_schema = {
-                    _ROW_KEY_FIELD: {
-                        "type": "text",
-                        "description": (
-                            "Copy the rowKey from the matching context exactly."
-                        ),
-                        "constraints": {"enum": chunk_keys},
-                    },
-                    **schema,
-                }
+            base_prompt = (
+                prompts[step.table]
+                if prompts and step.table in prompts
+                else _scenario_prompt(definition, step.table, plan.path_counts)
+            )
+            generated = self._enrich_rows(
+                step.table, schema, contexts, base_prompt, kwargs, context_batch_size,
+                advance, code_columns, shown=_context_fields(definition, step.table),
+            )
+            ledger = tables[step.table]
+            tables[step.table] = self._merge_enrichment_table(
+                definition,
+                step.table,
+                ledger,
+                schema,
+                row_keys,
+                generated,
+            )
+            if repair_attempts > 0:
                 base_prompt = (
                     prompts[step.table]
                     if prompts and step.table in prompts
                     else _scenario_prompt(definition, step.table, plan.path_counts)
                 )
-                request_prompt = _scenario_enrichment_prompt(
-                    base_prompt,
-                    chunk_contexts,
+                self._repair_rows(
+                    definition, step_index, tables, ledger, schema, row_keys, contexts, generated,
+                    base_prompt, kwargs, context_batch_size, repair_attempts, repairs,
+                    coded=step.table in code_columns,
                 )
-                request_kwargs = dict(kwargs)
-                request_kwargs["batch_size"] = len(chunk_contexts)
-                enriched = self.generator.generate_for_schemas(
-                    schemas={step.table: request_schema},
-                    prompts={step.table: request_prompt},
-                    sample_sizes={step.table: len(chunk_contexts)},
-                    **request_kwargs,
-                )
-                if step.table not in enriched:
-                    raise ValueError(
-                        f"Generator did not return scenario table '{step.table}'."
-                    )
-                part = enriched[step.table]
-                self._validate_enrichment_chunk(
-                    step.table,
-                    schema,
-                    chunk_keys,
-                    part,
-                )
-                parts.append(part)
-                completed_enrichment_rows += len(chunk_contexts)
-                if progress_callback:
-                    progress_callback(
-                        completed_enrichment_rows,
-                        total_enrichment_rows,
-                        step.table,
-                    )
-
-            generated = pd.concat(parts, ignore_index=True)
-            tables[step.table] = self._merge_enrichment_table(
-                definition,
-                step.table,
-                tables[step.table],
-                schema,
-                row_keys,
-                generated,
-            )
+            sums.apply(tables, step.table, finished)
 
         self._apply_bindings(definition, tables)
         self._validate_result(definition, plan, tables)
@@ -530,6 +854,8 @@ class ScenarioEngine:
             instanceIds=plan.instance_ids,
             pathCounts=plan.path_counts,
             violations=violations,
+            repairs=repairs,
+            code_columns=code_columns,
         )
         if violations:
             raise ScenarioValidationError(result)
@@ -542,6 +868,127 @@ class ScenarioEngine:
             save_dataframes(populated_tables, str(output_dir), format=output_format)
 
         return result
+
+    def _failing_rows(
+        self,
+        definition: ScenarioDefinition,
+        tables: Dict[str, pd.DataFrame],
+        table: str,
+        done: Set[str],
+        generated_fields: Set[str],
+    ) -> Dict[str, List[str]]:
+        """Scenario instances whose rows in ``table`` break a check that generating them again could fix.
+
+        Only checks on tables already generated that read at least one of this table's generated
+        fields count: values set by the plan (paths, timestamps, keys) and missing rows can't change.
+        """
+        fixable = {
+            check.name for check in [*definition.checks, *self.infer_causal_checks(definition)]
+            if check.kind not in ("absence_by_value", "sum_matches") and check.tables() <= done and _reads_any(check, table, generated_fields)
+        }
+        failing: Dict[str, List[str]] = {}
+        if not fixable:
+            return failing
+        for result in self.evaluate_checks(definition, tables, only=fixable):
+            for detail in result.get("details", []):
+                row = detail.get("row")
+                if str(detail.get("table", "")).lower() == table.lower() and row not in (None, "N/A"):
+                    failing.setdefault(str(row), []).append(str(detail.get("error")))
+        return failing
+
+    def _repair_rows(
+        self,
+        definition: ScenarioDefinition,
+        step_index: int,
+        tables: Dict[str, pd.DataFrame],
+        ledger: pd.DataFrame,
+        schema: Dict[str, Any],
+        row_keys: List[str],
+        contexts: List[Dict[str, Any]],
+        generated: pd.DataFrame,
+        base_prompt: str,
+        kwargs: Dict[str, Any],
+        batch_size: Optional[int],
+        attempts: int,
+        repairs: Dict[str, Dict[str, int]],
+        coded: bool = False,
+    ) -> None:
+        """Generate again the rows of this step that break checks, telling the model what to fix.
+
+        A table made with code (``coded``) with more failing rows than the model should write
+        gets its code written again, with the broken checks in the request.
+        """
+        assert self.generator is not None
+        step = definition.steps[step_index]
+        batch_size = _request_rows(schema, batch_size)
+        done = {item.table for item in definition.steps[: step_index + 1]} | set(definition.catalog_tables())
+        instance_field = definition.instance_id_field
+        generated_fields = set(_schema_fields(schema))
+        first: Optional[Set[str]] = None
+        retried = 0
+        failing = self._failing_rows(definition, tables, step.table, done, generated_fields)
+        for _ in range(attempts):
+            if not failing:
+                break
+            instances = [str(value) for value in tables[step.table][instance_field].tolist()]
+            keys = {key for key, instance in zip(row_keys, instances) if instance in failing}
+            if first is None:
+                first = set(keys)
+            by_key = dict(zip(row_keys, instances))
+            retry = [{**context, "fix": failing[by_key[context["rowKey"]]]} for context in contexts if context["rowKey"] in keys]
+            replaced: List[pd.DataFrame] = []
+            too_many = coded and len(retry) > _MODEL_ROWS_PER_CODE_TABLE
+            if too_many:
+                broken = list(dict.fromkeys(str(fix) for item in retry[:500] for fix in _as_list(item["fix"])))[:5]
+                part, _ = self._fill_with_code(step.table, schema, retry, base_prompt + (
+                    "\n\nEarlier functions for these rows broke these checks; write functions whose "
+                    "values always pass them:\n" + "\n".join(f"- {fix}" for fix in broken)
+                ))
+                if part is None:
+                    break
+                generated[_ROW_KEY_FIELD] = generated[_ROW_KEY_FIELD].astype(str)
+                rest = [c for c in generated.columns if c not in part.columns]
+                replaced.append(part.merge(generated[[_ROW_KEY_FIELD, *rest]], on=_ROW_KEY_FIELD, how="left"))
+                retry = []
+            try:
+                for start in range(0, len(retry), batch_size):
+                    chunk = retry[start : start + batch_size]
+                    chunk_keys = [item["rowKey"] for item in chunk]
+                    request_schema = {
+                        _ROW_KEY_FIELD: {
+                            "type": "text",
+                            "description": "Copy the rowKey from the matching context exactly.",
+                            "constraints": {"enum": chunk_keys},
+                        },
+                        **schema,
+                    }
+                    prompt = _scenario_enrichment_prompt(base_prompt, chunk) + (
+                        "\n\nThese rows were generated before and broke the checks listed under 'fix'. "
+                        "Generate new values that pass every check."
+                    )
+                    enriched = self.generator.generate_for_schemas(
+                        schemas={step.table: request_schema},
+                        prompts={step.table: prompt},
+                        sample_sizes={step.table: len(chunk)},
+                        **self._row_request_kwargs(kwargs, len(chunk)),
+                    )
+                    part = enriched.get(step.table)
+                    self._validate_enrichment_chunk(step.table, schema, chunk_keys, part)
+                    replaced.append(part)
+            except Exception:  # A failed repair keeps the rows as they were; the checks report them.
+                break
+            retried += len(keys)
+            fresh = pd.concat(replaced, ignore_index=True)
+            fresh[_ROW_KEY_FIELD] = fresh[_ROW_KEY_FIELD].astype(str)
+            generated[_ROW_KEY_FIELD] = generated[_ROW_KEY_FIELD].astype(str)
+            kept = generated[~generated[_ROW_KEY_FIELD].isin(set(fresh[_ROW_KEY_FIELD]))]
+            generated = pd.concat([kept, fresh[kept.columns]], ignore_index=True)
+            tables[step.table] = self._merge_enrichment_table(definition, step.table, ledger, schema, row_keys, generated)
+            failing = self._failing_rows(definition, tables, step.table, done, generated_fields)
+        if first:
+            instances = [str(value) for value in tables[step.table][instance_field].tolist()]
+            remaining = {key for key, instance in zip(row_keys, instances) if instance in failing} & first
+            repairs[step.table] = {"retried": retried, "fixed": len(first - remaining), "stillFailing": len(remaining)}
 
     def plan(
         self,
@@ -575,10 +1022,11 @@ class ScenarioEngine:
         row_plans: Dict[str, List[Tuple[int, ScenarioPath, int]]] = {
             step.table: [] for step in definition.steps
         }
+        record_counts = _instance_record_counts(definition, assignments)
         for instance_index, path in enumerate(assignments):
             for step_name in path.steps:
                 step = steps_by_name[step_name]
-                for ordinal in range(step.records_per_instance):
+                for ordinal in range(record_counts[step_name][instance_index]):
                     row_plans[step.table].append((instance_index, path, ordinal))
 
         tables: Dict[str, pd.DataFrame] = {}
@@ -601,6 +1049,14 @@ class ScenarioEngine:
                 item[1].name for item in row_plans[step.table]
             ]
             tables[step.table] = frame
+
+        for catalog in definition.catalogs:
+            tables[catalog.table] = pd.DataFrame(
+                pd.NA,
+                index=range(catalog.rows),
+                columns=list(_schema_fields(definition.schemas[catalog.table])),
+                dtype=object,
+            )
 
         self._apply_identifiers(definition, tables)
         self._apply_values(definition, tables, row_plans)
@@ -651,6 +1107,20 @@ class ScenarioEngine:
                 table, field = _split_reference(target)
                 binding_targets.setdefault(table, set()).add(field)
 
+        assignments = _build_assignments(paths, path_counts)
+        record_counts = _instance_record_counts(definition, assignments)
+        path_table_row_counts: Dict[str, Dict[str, int]] = {
+            path.name: {} for path in paths
+        }
+        for instance_index, path in enumerate(assignments):
+            per_table = path_table_row_counts[path.name]
+            for step in definition.steps:
+                if step.name in path.steps:
+                    per_table[step.table] = (
+                        per_table.get(step.table, 0)
+                        + record_counts[step.name][instance_index]
+                    )
+
         table_row_counts: Dict[str, int] = {}
         enrichment_fields: Dict[str, List[str]] = {}
         for step in definition.steps:
@@ -660,7 +1130,7 @@ class ScenarioEngine:
                 if path_counts[path.name] > 0 and step.name in path.steps
             ]
             table_row_counts[step.table] = sum(
-                path_counts[path.name] * step.records_per_instance
+                path_table_row_counts[path.name].get(step.table, 0)
                 for path in active_paths
             )
 
@@ -682,10 +1152,19 @@ class ScenarioEngine:
                 if field not in planned and table_row_counts[step.table] > 0
             ]
 
+        for catalog in definition.catalogs:
+            schema = definition.schemas[catalog.table]
+            table_row_counts[catalog.table] = catalog.rows
+            planned = set(identity_fields[catalog.table]) | set(_foreign_keys(schema))
+            enrichment_fields[catalog.table] = [
+                field for field in _schema_fields(schema) if field not in planned
+            ]
+
         return ScenarioPlanSummary(
             instanceCount=instance_count,
             pathCounts=path_counts,
             tableRowCounts=table_row_counts,
+            pathTableRowCounts=path_table_row_counts,
             enrichmentFields=enrichment_fields,
         )
 
@@ -697,15 +1176,15 @@ class ScenarioEngine:
         identity_fields = _identity_fields(definition)
 
         scenario_slug = _slugify(definition.name)
-        for step in definition.steps:
-            frame = tables[step.table]
-            for field in identity_fields[step.table]:
-                field_definition = definition.schemas[step.table].get(field, "text")
+        for table, fields in identity_fields.items():
+            frame = tables[table]
+            for field in fields:
+                field_definition = definition.schemas[table].get(field, "text")
                 frame[field] = [
                     _planned_identity(
                         field_definition,
                         scenario_slug,
-                        step.table,
+                        table,
                         field,
                         row_index,
                     )
@@ -733,15 +1212,15 @@ class ScenarioEngine:
                 binding_targets.setdefault(table, set()).add(field)
 
         schemas: Dict[str, Dict[str, Any]] = {}
-        for step in definition.steps:
-            ledger = plan.tables[step.table]
+        for table in [*definition.catalog_tables(), *(step.table for step in definition.steps)]:
+            ledger = plan.tables[table]
             if ledger.empty:
                 continue
-            source_schema = definition.schemas[step.table]
+            source_schema = definition.schemas[table]
             fields: Dict[str, Any] = {
                 field: field_definition
                 for field, field_definition in _schema_fields(source_schema).items()
-                if field not in binding_targets.get(step.table, set())
+                if field not in binding_targets.get(table, set())
                 and ledger[field].isna().any()
             }
             if not fields:
@@ -752,7 +1231,7 @@ class ScenarioEngine:
                 if key in {"__description__", "__table_description__"}
             }
             for check in definition.checks:
-                if check.kind != "allowed_values" or check.table != step.table or not check.field:
+                if check.kind != "allowed_values" or check.table != table or not check.field:
                     continue
                 field_name = check.field
                 field_schema = fields.get(field_name)
@@ -770,7 +1249,7 @@ class ScenarioEngine:
                 constraints["enum"] = list(check.values)
                 schema_dict["constraints"] = constraints
                 fields[field_name] = schema_dict
-            schemas[step.table] = {**metadata, **fields}
+            schemas[table] = {**metadata, **fields}
         return schemas
 
     @classmethod
@@ -892,8 +1371,11 @@ class ScenarioEngine:
         cls,
         definition: ScenarioDefinition,
         tables: Mapping[str, pd.DataFrame],
+        only: Optional[Set[str]] = None,
     ) -> List[Dict[str, Any]]:
         """Evaluate declared executable checks against generated table frames.
+
+        ``only`` limits the run to checks with these names; every check runs by default.
 
         Returns a list of check results containing check name, violation count,
         and structured violation details: [{"table": ..., "row": ..., "rule": ..., "error": ...}].
@@ -906,6 +1388,8 @@ class ScenarioEngine:
         for inf in cls.infer_causal_checks(definition):
             if inf.name not in existing_names:
                 checks_to_run.append(inf)
+        if only is not None:
+            checks_to_run = [check for check in checks_to_run if check.name in only]
 
         def _resolve_table(t_name: Optional[str]) -> Tuple[Optional[str], Optional[pd.DataFrame]]:
             if not t_name:
@@ -975,15 +1459,25 @@ class ScenarioEngine:
                     column = _resolve_col(frame, field)
                     if frame is None or column is None:
                         continue
-                    for idx, row in frame.iterrows():
-                        value = row[column]
-                        if not _is_missing(value) and (
-                            not pd.api.types.is_scalar(value)
-                            or pd.isna(pd.to_datetime(value, errors="coerce", utc=True))
-                        ):
+                    # Only this column is read: walking whole rows is slow for wide tables.
+                    row_ids = (
+                        frame[instance_field].tolist() if instance_field in frame.columns
+                        else list(frame.index)
+                    )
+                    parsed: Dict[Any, bool] = {}
+                    for row_id, value in zip(row_ids, frame[column].tolist()):
+                        if _is_missing(value):
+                            continue
+                        if not pd.api.types.is_scalar(value):
+                            invalid = True
+                        else:
+                            if value not in parsed:
+                                parsed[value] = bool(pd.isna(pd.to_datetime(value, errors="coerce", utc=True)))
+                            invalid = parsed[value]
+                        if invalid:
                             violations_list.append({
                                 "table": real_table or table,
-                                "row": row.get(instance_field, idx),
+                                "row": row_id,
                                 "rule": check.name,
                                 "error": f"Invalid timestamp in '{table}.{field}': {value!r}.",
                             })
@@ -1143,22 +1637,21 @@ class ScenarioEngine:
                         after_values[col_after] = pd.to_datetime(
                             after_values[col_after], errors="coerce", utc=True
                         )
-                        before_groups = before_values.groupby(instance_field)[col_before]
-                        after_groups = after_values.groupby(instance_field)[col_after]
-                        shared_instances = before_groups.indices.keys() & after_groups.indices.keys()
-                        for instance_id in shared_instances:
-                            earlier = before_groups.get_group(instance_id).dropna()
-                            later = after_groups.get_group(instance_id).dropna()
-                            if earlier.empty or later.empty:
+                        # Latest "before" and earliest "after" per instance, in one pass each.
+                        latest_before = before_values.groupby(instance_field)[col_before].max()
+                        earliest_after = after_values.groupby(instance_field)[col_after].min()
+                        for instance_id, earliest in earliest_after.items():
+                            latest = latest_before.get(instance_id)
+                            if latest is None or pd.isna(latest) or pd.isna(earliest):
                                 continue
-                            is_violation = (earlier.max() > later.min()) if not check.strict else (earlier.max() >= later.min())
+                            is_violation = (latest > earliest) if not check.strict else (latest >= earliest)
                             if is_violation:
                                 op_str = "<" if check.strict else "<="
                                 violations_list.append({
                                     "table": real_after_name or after_table,
                                     "row": instance_id,
                                     "rule": check.name,
-                                    "error": f"Temporal violation: '{check.before}' ({earlier.max().isoformat()}) must be {op_str} '{check.after}' ({later.min().isoformat()}).",
+                                    "error": f"Temporal violation: '{check.before}' ({latest.isoformat()}) must be {op_str} '{check.after}' ({earliest.isoformat()}).",
                                 })
 
             # 3. ABSENCE BY VALUE
@@ -1436,7 +1929,15 @@ class ScenarioEngine:
                                     suffixes=("", f"_{other_name}"),
                                 )
                                 joined_tables.add(other_name)
+                    eval_df = _join_linked_catalogs(
+                        definition, eval_df, table_name, tables, cleaned_expr, list(df.columns), joined_tables,
+                    )
 
+                    empty_scopes: Dict[str, Dict[str, Any]] = {}
+                    # Column names listed once: iterating a pandas Index for every row is
+                    # slow for wide tables.
+                    own_columns = list(df.columns)
+                    other_columns = {name: list(frame.columns) for name, frame in tables.items()}
                     for idx, row in eval_df.iterrows():
                         row_id = row.get(instance_field, idx)
                         row_dict = {}
@@ -1450,7 +1951,7 @@ class ScenarioEngine:
                         if table_name:
                             primary_scope = {
                                 col: row_dict.get(col)
-                                for col in df.columns
+                                for col in own_columns
                                 if col in row_dict
                             }
                             row_dict[table_name] = primary_scope
@@ -1460,7 +1961,7 @@ class ScenarioEngine:
                             if other_name.lower() != table_name.lower():
                                 other_scope = {}
                                 if other_name in joined_tables:
-                                    for c in other_df.columns:
+                                    for c in other_columns[other_name]:
                                         suffixed = f"{c}_{other_name}"
                                         if suffixed in row_dict:
                                             other_scope[c] = row_dict[suffixed]
@@ -1469,8 +1970,10 @@ class ScenarioEngine:
                                         else:
                                             other_scope[c] = None
                                 else:
-                                    for c in other_df.columns:
-                                        other_scope[c] = None
+                                    # Read-only and the same for every row: built once per check.
+                                    if other_name not in empty_scopes:
+                                        empty_scopes[other_name] = {c: None for c in other_columns[other_name]}
+                                    other_scope = empty_scopes[other_name]
                                 row_dict[other_name] = other_scope
                                 row_dict[other_name.lower()] = other_scope
 
@@ -1563,7 +2066,15 @@ class ScenarioEngine:
                                     suffixes=("", f"_{other_name}"),
                                 )
                                 joined_tables.add(other_name)
+                    eval_df = _join_linked_catalogs(
+                        definition, eval_df, table_name, tables, cleaned_expr, list(df.columns), joined_tables,
+                    )
 
+                    empty_scopes: Dict[str, Dict[str, Any]] = {}
+                    # Column names listed once: iterating a pandas Index for every row is
+                    # slow for wide tables.
+                    own_columns = list(df.columns)
+                    other_columns = {name: list(frame.columns) for name, frame in tables.items()}
                     for idx, row in eval_df.iterrows():
                         row_id = row.get(instance_field, idx)
                         row_dict = {}
@@ -1575,7 +2086,7 @@ class ScenarioEngine:
                         if table_name:
                             primary_scope = {
                                 col: row_dict.get(col)
-                                for col in df.columns
+                                for col in own_columns
                                 if col in row_dict
                             }
                             row_dict[table_name] = primary_scope
@@ -1585,7 +2096,7 @@ class ScenarioEngine:
                             if other_name.lower() != table_name.lower():
                                 other_scope = {}
                                 if other_name in joined_tables:
-                                    for c in other_df.columns:
+                                    for c in other_columns[other_name]:
                                         suffixed = f"{c}_{other_name}"
                                         if suffixed in row_dict:
                                             other_scope[c] = row_dict[suffixed]
@@ -1594,8 +2105,10 @@ class ScenarioEngine:
                                         else:
                                             other_scope[c] = None
                                 else:
-                                    for c in other_df.columns:
-                                        other_scope[c] = None
+                                    # Read-only and the same for every row: built once per check.
+                                    if other_name not in empty_scopes:
+                                        empty_scopes[other_name] = {c: None for c in other_columns[other_name]}
+                                    other_scope = empty_scopes[other_name]
                                 row_dict[other_name] = other_scope
                                 row_dict[other_name.lower()] = other_scope
 
@@ -1617,6 +2130,27 @@ class ScenarioEngine:
                                 "rule": check.name,
                                 "error": f"Custom rule '{check.expression}' failed for row data.",
                             })
+
+            # 7. A TOTAL AND THE ROWS IT ADDS UP
+            elif check.kind == "sum_matches":
+                rule = sum_rule(check, definition.schemas)
+                missing_fields = [
+                    f"{table}.{column}"
+                    for table, columns in (
+                        (rule.total_table, (rule.total, rule.key)), (rule.part_table, (rule.part, rule.link)),
+                    )
+                    for column in columns
+                    if tables.get(table) is None or column not in tables[table].columns
+                ]
+                if missing_fields:
+                    violations_list.append({
+                        "table": rule.total_table,
+                        "row": "N/A",
+                        "rule": check.name,
+                        "error": f"{', '.join(missing_fields)} is missing from generated data.",
+                    })
+                else:
+                    violations_list.extend(broken_sums(rule, definition.schemas, tables, instance_field))
 
             results.append({
                 "name": check.name,
@@ -1660,19 +2194,45 @@ class ScenarioEngine:
         frame = tables[table]
         contexts: List[Dict[str, Any]] = []
         records_by_table: Dict[str, Dict[Any, List[Dict[str, Any]]]] = {}
+        shown = _ContextRecords(definition)
 
         for context_step in definition.steps[: step_index + 1]:
             context_frame = tables[context_step.table]
             by_instance: Dict[Any, List[Dict[str, Any]]] = {}
-            for instance_id, group in context_frame.groupby(
-                instance_field,
-                sort=False,
-            ):
-                by_instance[instance_id] = [
+            # One to_dict for the whole table: per-instance groups cost a pandas
+            # call per column each, which is slow for wide tables. Only the
+            # fields contexts show are converted.
+            fields = shown.fields_of(context_step.table)
+            if fields is not None:
+                context_frame = context_frame[[
+                    column for column in context_frame.columns
+                    if column in fields or column in (instance_field, path_field)
+                ]]
+            for record in context_frame.to_dict(orient="records"):
+                instance_id = record[instance_field]
+                if _is_missing(instance_id):
+                    continue
+                by_instance.setdefault(instance_id, []).append(
                     _known_record(record, instance_field, path_field)
-                    for record in group.to_dict(orient="records")
-                ]
+                )
             records_by_table[context_step.table] = by_instance
+
+        # Shared rows by key, and which fields of each table point at them.
+        catalogs = set(definition.catalog_tables())
+        catalog_rows: Dict[Tuple[str, str], Dict[Any, Dict[str, Any]]] = {}
+        catalog_links: Dict[str, List[Tuple[str, str, str]]] = {}
+        for linked_table in [*(item.table for item in definition.steps[: step_index + 1])]:
+            for child_field, (parent_table, parent_field) in _foreign_keys(
+                definition.schemas[linked_table]
+            ).items():
+                if parent_table not in catalogs:
+                    continue
+                catalog_links.setdefault(linked_table, []).append((child_field, parent_table, parent_field))
+                if (parent_table, parent_field) not in catalog_rows:
+                    catalog_rows[(parent_table, parent_field)] = {
+                        _json_safe(record[parent_field]): _known_record(record, instance_field, path_field)
+                        for record in tables[parent_table].to_dict(orient="records")
+                    }
 
         for row_key, row in zip(row_keys, frame.to_dict(orient="records")):
             instance_id = row[instance_field]
@@ -1681,6 +2241,17 @@ class ScenarioEngine:
                 records = records_by_table[context_step.table].get(instance_id, [])
                 if records:
                     known_records[context_step.table] = records
+            linked: Dict[str, List[Dict[str, Any]]] = {}
+            sources = [(table, [_known_record(row, instance_field, path_field)]), *known_records.items()]
+            for source_table, records in sources:
+                for child_field, parent_table, parent_field in catalog_links.get(source_table, []):
+                    for record in records:
+                        found = catalog_rows[(parent_table, parent_field)].get(record.get(child_field))
+                        if found is not None and found not in linked.setdefault(parent_table, []):
+                            linked[parent_table].append(found)
+            for parent_table, records in linked.items():
+                if records:
+                    known_records[parent_table] = records[:20]
 
             contexts.append(
                 {
@@ -1689,9 +2260,209 @@ class ScenarioEngine:
                     "scenarioPath": row[path_field],
                     "currentTable": table,
                     "currentRow": _known_record(row, instance_field, path_field),
-                    "knownRecords": known_records,
+                    "knownRecords": {
+                        name: [shown(name, record) for record in records]
+                        for name, records in known_records.items()
+                    },
                 }
             )
+        return contexts
+
+    def _row_request_kwargs(self, kwargs: Mapping[str, Any], rows: int) -> Dict[str, Any]:
+        """Arguments for one request of row contexts, which the model always answers directly.
+
+        Code-gen for a table, when wanted, runs before these requests (see
+        ``_enrich_rows``); a request must not start code-gen again on its own.
+        """
+        request = {**kwargs, "batch_size": rows}
+        if callable(getattr(self.generator, "generate_columns_with_code", None)):
+            request["generation_mode"] = "direct"
+        return request
+
+    def _wants_code(self, rows: int) -> bool:
+        """Whether a table of ``rows`` rows gets model-written code (generation mode / threshold)."""
+        if not callable(getattr(self.generator, "generate_columns_with_code", None)):
+            return False
+        config = getattr(self.generator, "model_config", None)
+        mode = getattr(config, "generation_mode", "direct")
+        if mode == "codegen":
+            return True
+        if mode == "auto":
+            threshold = getattr(config, "codegen_threshold", 500)
+            return isinstance(threshold, int) and rows > threshold
+        return False
+
+    def _fill_with_code(
+        self,
+        table: str,
+        schema: Mapping[str, Any],
+        contexts: Sequence[Mapping[str, Any]],
+        base_prompt: str,
+    ) -> Tuple[Optional[pd.DataFrame], Dict[str, Any]]:
+        """Fill what code can fill; returns (row key + those fields, the schema left for the model)."""
+        fields = list(_schema_fields(schema))
+        rows = _code_context_frame(contexts, fields)
+        if "record_number" in rows.columns:
+            base_prompt += (
+                f"\n\nrecord_number is the row's position (1, 2, 3...) among the {table} rows of the same "
+                "parent and record_count is how many there are: use them for line and sequence numbers."
+            )
+        try:
+            frame, left, _ = self.generator.generate_columns_with_code(  # type: ignore[union-attr]
+                table, dict(schema), rows, prompt=base_prompt,
+            )
+        except Exception as error:  # the model or the sandbox failed: fall back to the model
+            print(f"[syda] Code-gen for '{table}' failed ({error}); the model fills it row by row.")
+            return None, dict(schema)
+        accepted = [
+            field for field in fields
+            if field not in left and field in frame.columns
+            and _code_values_usable(frame[field], schema[field])
+        ]
+        if not accepted:
+            return None, dict(schema)
+        part = frame[accepted].copy()
+        for field in accepted:
+            if _is_unique(schema[field]):
+                part[field] = _distinct(part[field].tolist(), schema[field])
+        part.insert(0, _ROW_KEY_FIELD, [str(item["rowKey"]) for item in contexts])
+        return part, {name: value for name, value in schema.items() if name not in accepted}
+
+    def _enrich_rows(
+        self,
+        table: str,
+        schema: Mapping[str, Any],
+        contexts: List[Dict[str, Any]],
+        base_prompt: str,
+        kwargs: Mapping[str, Any],
+        batch_size: Optional[int],
+        advance: Callable[[int, str], None],
+        code_columns: Dict[str, List[str]],
+        *,
+        shared: bool = False,
+        shown: Optional[Set[str]] = None,
+    ) -> pd.DataFrame:
+        """The row key and ``schema``'s fields for each row context.
+
+        Large tables (see ``_wants_code``) get model-written code for the fields
+        code can fill; the rest (free text) go to the model in chunks, with the
+        code's values added to each row's context so the text matches them
+        (only the fields in ``shown``, when given: a wide row in full would
+        make each request many times larger).
+        """
+        code_part: Optional[pd.DataFrame] = None
+        model_schema: Dict[str, Any] = dict(schema)
+        everything = contexts
+        donors: Optional[List[int]] = None
+        if contexts and self._wants_code(len(contexts)):
+            code_part, model_schema = self._fill_with_code(table, schema, contexts, base_prompt)
+            if code_part is None and len(contexts) > _MODEL_ROWS_PER_CODE_TABLE:
+                raise CodeGenerationFailed(
+                    f"The AI couldn't write working code for '{table}', and {len(contexts):,} rows are too "
+                    "many for it to write one by one. Run it again, or try another model."
+                )
+        if code_part is not None:
+            code_columns[table] = [c for c in code_part.columns if c != _ROW_KEY_FIELD]
+            if _schema_fields(model_schema) and len(contexts) > _MODEL_ROWS_PER_CODE_TABLE:
+                values = code_part.drop(columns=[_ROW_KEY_FIELD])
+                known = _code_context_frame(contexts, list(_schema_fields(schema)))
+                chosen, donors = _rows_to_reuse(pd.concat([known, values.reset_index(drop=True)], axis=1), table)
+                contexts = [contexts[position] for position in chosen]
+                base_prompt += _REUSE_NOTE
+                print(
+                    f"[syda] '{table}': the model writes {', '.join(_schema_fields(model_schema))} for "
+                    f"{len(chosen)} rows, reused for {len(everything):,}."
+                )
+            wanted = {str(item["rowKey"]) for item in contexts}
+            by_key = (
+                code_part[code_part[_ROW_KEY_FIELD].isin(wanted)].set_index(_ROW_KEY_FIELD).to_dict(orient="index")
+                if _schema_fields(model_schema) else {}
+            )
+            contexts = [
+                {**item, "currentRow": {**item.get("currentRow", {}), **{
+                    k: _json_safe(v) for k, v in by_key.get(str(item["rowKey"]), {}).items() if not _is_missing(v) and (shown is None or k in shown)
+                }}}
+                for item in contexts
+            ]
+
+        if not _schema_fields(model_schema):
+            advance(len(contexts), table)
+            return cast(pd.DataFrame, code_part)
+        batch_size = _request_rows(model_schema, batch_size)
+
+        label_field = _first_text_field(model_schema, set()) if shared else None
+        made: List[str] = []
+        parts: List[pd.DataFrame] = []
+        for start in range(0, len(contexts), batch_size):
+            chunk_contexts = contexts[start : start + batch_size]
+            chunk_keys = [item["rowKey"] for item in chunk_contexts]
+            request_schema = {
+                _ROW_KEY_FIELD: {
+                    "type": "text",
+                    "description": "Copy the rowKey from the matching context exactly.",
+                    "constraints": {"enum": chunk_keys},
+                },
+                **model_schema,
+            }
+            already = (
+                f"\n\nRows already made (don't repeat them): {'; '.join(made[-150:])}"
+                if made else ""
+            )
+            request_kwargs = self._row_request_kwargs(kwargs, len(chunk_contexts))
+            enriched = self.generator.generate_for_schemas(  # type: ignore[union-attr]
+                schemas={table: request_schema},
+                prompts={table: _scenario_enrichment_prompt(base_prompt, chunk_contexts) + already},
+                sample_sizes={table: len(chunk_contexts)},
+                **request_kwargs,
+            )
+            if table not in enriched:
+                kind = "shared table" if shared else "scenario table"
+                raise ValueError(f"Generator did not return {kind} '{table}'.")
+            part = enriched[table]
+            self._validate_enrichment_chunk(table, model_schema, chunk_keys, part)
+            parts.append(part)
+            if label_field:
+                made.extend(str(value) for value in part[label_field].tolist() if not _is_missing(value))
+            advance(len(chunk_contexts), table)
+
+        model_part = pd.concat(parts, ignore_index=True)
+        if code_part is None:
+            return model_part
+        model_part = model_part[[_ROW_KEY_FIELD, *_schema_fields(model_schema)]].copy()
+        model_part[_ROW_KEY_FIELD] = model_part[_ROW_KEY_FIELD].astype(str)
+        if donors is not None:
+            model_part = _reuse_rows(model_part, contexts, everything, donors, model_schema)
+            advance(len(everything) - len(contexts), table)
+        return code_part.merge(model_part, on=_ROW_KEY_FIELD, how="left")
+
+    @staticmethod
+    def _catalog_contexts(
+        definition: ScenarioDefinition,
+        tables: Mapping[str, pd.DataFrame],
+        table: str,
+        row_keys: Sequence[str],
+    ) -> List[Dict[str, Any]]:
+        """Contexts for a shared table: each row and the shared rows it links to."""
+        instance_field = definition.instance_id_field
+        path_field = definition.path_field
+        links = _foreign_keys(definition.schemas[table])
+        parents = {
+            (parent_table, parent_field): {
+                _json_safe(record[parent_field]): _known_record(record, instance_field, path_field)
+                for record in tables[parent_table].to_dict(orient="records")
+            }
+            for parent_table, parent_field in links.values()
+        }
+        contexts = []
+        shown = _ContextRecords(definition)
+        for row_key, row in zip(row_keys, tables[table].to_dict(orient="records")):
+            current = _known_record(row, instance_field, path_field)
+            known: Dict[str, List[Dict[str, Any]]] = {}
+            for child_field, target in links.items():
+                found = parents[target].get(current.get(child_field))
+                if found is not None:
+                    known.setdefault(target[0], []).append(shown(target[0], found))
+            contexts.append({"rowKey": row_key, "currentTable": table, "currentRow": current, "knownRecords": known})
         return contexts
 
     @staticmethod
@@ -1744,6 +2515,7 @@ class ScenarioEngine:
         schema: Mapping[str, Any],
         row_keys: Sequence[str],
         generated: pd.DataFrame,
+        metadata: Optional[List[str]] = None,
     ) -> pd.DataFrame:
         indexed = generated.copy().set_index(_ROW_KEY_FIELD, drop=True)
         indexed.index = indexed.index.astype(str)
@@ -1755,7 +2527,8 @@ class ScenarioEngine:
             frame.loc[mask, column] = getattr(indexed.loc[mask, column], "values", indexed.loc[mask, column])
 
         declared = list(_schema_fields(definition.schemas[table]))
-        metadata = [definition.instance_id_field, definition.path_field]
+        if metadata is None:
+            metadata = [definition.instance_id_field, definition.path_field]
         cols: List[str] = [*declared, *metadata]
         return pd.DataFrame(frame[cols])
 
@@ -1787,20 +2560,45 @@ class ScenarioEngine:
         start_at: Optional[Union[date, datetime]],
         instance_count: int,
     ) -> None:
-        default_offsets = [
-            step.time_offset_days if step.time_offset_days is not None else step_index
+        """Spread instances over the period and space each instance's steps.
+
+        Instances start at irregular, increasing times across the period (the
+        last year by default, or one day per instance after ``start_at``). Each instance moves
+        through its steps at its own pace of one to three times the step
+        offsets. Rows of a repeated step are staggered inside the gap before the
+        next step, so every row of one step precedes every row of the next.
+        """
+        offsets = {
+            step.name: (
+                step.time_offset_days
+                if step.time_offset_days is not None
+                else step_index
+            )
             for step_index, step in enumerate(definition.steps)
             if step.timestamp_field
-        ]
-        recent_span_days = min(max(instance_count - 1, 0), 364)
-        max_workflow_offset = max(default_offsets, default=0)
-        base = start_at or (
-            date.today() - timedelta(days=recent_span_days + max_workflow_offset)
-        )
+        }
+        max_pace = 3.0
+        max_workflow_offset = max(offsets.values(), default=0)
+        # Days after an instance starts by which its last row has happened.
+        latest_step_days = int(max_workflow_offset * max_pace + max_pace) + 1
+        if start_at is None:
+            # Spread instances over about the last year, however many there are.
+            span_days = max(364 - (latest_step_days - max_workflow_offset), 0)
+            base = date.today() - timedelta(days=span_days + latest_step_days)
+        else:
+            span_days = max(instance_count - 1, 0)
+            base = start_at
         if isinstance(base, date) and not isinstance(base, datetime):
             base_datetime = datetime.combine(base, time.min)
         else:
             base_datetime = base
+
+        rng = random.Random(f"{definition.name}|{instance_count}|timeline")
+        span_minutes = span_days * 24 * 60
+        starts = sorted(rng.uniform(0, span_minutes) for _ in range(instance_count))
+        if start_at is not None and starts:
+            starts[0] = 0.0
+        paces = [rng.uniform(1.0, max_pace) for _ in range(instance_count)]
 
         for step_index, step in enumerate(definition.steps):
             if not step.timestamp_field:
@@ -1808,24 +2606,27 @@ class ScenarioEngine:
             field_type = _field_type(
                 definition.schemas[step.table][step.timestamp_field]
             )
-            offset_days = (
-                step.time_offset_days
-                if step.time_offset_days is not None
-                else step_index
-            )
-            values: List[str] = []
-            for instance_index, _, ordinal in row_plans[step.table]:
-                instance_offset_days = (
-                    instance_index if start_at is not None else instance_index % 365
+            offset_days = offsets[step.name]
+            plans = row_plans[step.table]
+            rows_per_instance: Dict[int, int] = {}
+            for instance_index, _, _ in plans:
+                rows_per_instance[instance_index] = (
+                    rows_per_instance.get(instance_index, 0) + 1
                 )
+            values: List[str] = []
+            for instance_index, _, ordinal in plans:
+                pace = paces[instance_index]
+                # Repeated rows share 90% of the one-day gap (scaled by pace)
+                # before the next step's offset.
+                stagger_days = 0.9 * pace * ordinal / rows_per_instance[instance_index]
                 value = base_datetime + timedelta(
-                    days=instance_offset_days + offset_days,
-                    minutes=ordinal,
+                    minutes=starts[instance_index],
+                    days=offset_days * pace + stagger_days,
                 )
                 values.append(
                     value.date().isoformat()
                     if field_type == "date"
-                    else value.isoformat()
+                    else value.replace(microsecond=0).isoformat()
                 )
             tables[step.table][step.timestamp_field] = values
 
@@ -1836,11 +2637,28 @@ class ScenarioEngine:
         row_plans: Mapping[str, Sequence[Tuple[int, ScenarioPath, int]]],
     ) -> None:
         instance_field = definition.instance_id_field
+        catalogs = set(definition.catalog_tables())
+        # Shared tables link to earlier shared tables: spread over all their rows.
+        for catalog in definition.catalog_tables():
+            child = tables[catalog]
+            for child_field, (parent_table, parent_field) in _foreign_keys(
+                definition.schemas[catalog]
+            ).items():
+                values = tables[parent_table][parent_field].tolist()
+                rng = random.Random(f"{definition.name}|{catalog}|{child_field}|catalog")
+                child[child_field] = [rng.choice(values) for _ in range(len(child))]
         for step in definition.steps:
             child = tables[step.table]
             for child_field, (parent_table, parent_field) in _foreign_keys(
                 definition.schemas[step.table]
             ).items():
+                if parent_table in catalogs:
+                    child[child_field] = _pick_catalog_rows(
+                        tables[parent_table][parent_field].tolist(),
+                        child[instance_field].tolist(),
+                        random.Random(f"{definition.name}|{step.table}|{child_field}|catalog"),
+                    )
+                    continue
                 parent = tables.get(parent_table)
                 if parent is None:
                     raise ValueError(
@@ -1964,12 +2782,52 @@ class ScenarioEngine:
                         f"{', '.join(sorted(unexpected_paths))}"
                     )
 
+        catalogs = set(definition.catalog_tables())
+        for catalog in definition.catalogs:
+            expected = plan.tables[catalog.table].reset_index(drop=True)
+            actual = tables.get(catalog.table)
+            if actual is None or len(actual) != len(expected):
+                errors.append(
+                    f"shared table '{catalog.table}' has "
+                    f"{0 if actual is None else len(actual)} rows; expected {len(expected)}"
+                )
+                continue
+            actual = actual.reset_index(drop=True)
+            for column in expected.columns:
+                planned = expected[column]
+                for row_index in planned[planned.notna()].index:
+                    if not _values_equal(actual.at[row_index, column], planned.at[row_index]):
+                        errors.append(
+                            f"shared table '{catalog.table}' row {row_index + 1} changed "
+                            f"ledger field '{column}'"
+                        )
+                        break
+            for primary_key in _primary_key_fields(definition.schemas[catalog.table]):
+                if actual[primary_key].isna().any() or actual[primary_key].duplicated().any():
+                    errors.append(
+                        f"shared table '{catalog.table}' has missing or duplicate primary key '{primary_key}'"
+                    )
+            for child_field, (parent_table, parent_field) in _foreign_keys(
+                definition.schemas[catalog.table]
+            ).items():
+                allowed = set(tables[parent_table][parent_field].tolist())
+                if not set(actual[child_field].tolist()) <= allowed:
+                    errors.append(f"foreign key {catalog.table}.{child_field} does not resolve")
+
         for step in definition.steps:
             child = tables[step.table]
             for child_field, (parent_table, parent_field) in _foreign_keys(
                 definition.schemas[step.table]
             ).items():
                 parent = tables[parent_table]
+                if parent_table in catalogs:
+                    allowed = set(parent[parent_field].tolist())
+                    if not set(child[child_field].tolist()) <= allowed:
+                        errors.append(
+                            f"foreign key {step.table}.{child_field} does not resolve "
+                            f"to a row of shared table '{parent_table}'"
+                        )
+                    continue
                 if parent[parent_field].isna().any():
                     errors.append(
                         f"referenced parent field {parent_table}.{parent_field} "
@@ -1980,16 +2838,17 @@ class ScenarioEngine:
                         f"referenced parent field {parent_table}.{parent_field} "
                         "contains duplicate values"
                     )
+                # Only the key and instance columns are read: whole rows are slow for wide tables.
                 parent_instances: Dict[Any, Set[str]] = {}
-                for _, parent_row in parent.iterrows():
-                    parent_instances.setdefault(parent_row[parent_field], set()).add(
-                        parent_row[instance_field]
-                    )
-                for _, child_row in child.iterrows():
-                    matching_instances = parent_instances.get(
-                        child_row[child_field], set()
-                    )
-                    if child_row[instance_field] not in matching_instances:
+                for parent_key, parent_instance in zip(
+                    parent[parent_field].tolist(), parent[instance_field].tolist()
+                ):
+                    parent_instances.setdefault(parent_key, set()).add(parent_instance)
+                for child_key, child_instance in zip(
+                    child[child_field].tolist(), child[instance_field].tolist()
+                ):
+                    matching_instances = parent_instances.get(child_key, set())
+                    if child_instance not in matching_instances:
                         errors.append(
                             f"foreign key {step.table}.{child_field} does not resolve "
                             "within its scenario instance"
@@ -2003,45 +2862,235 @@ class ScenarioEngine:
             )
             for target in binding.targets:
                 target_table, target_field = _split_reference(target)
-                for _, target_row in tables[target_table].iterrows():
-                    expected_value = source_values.get(
-                        target_row[instance_field], pd.NA
-                    )
-                    if not _values_equal(target_row[target_field], expected_value):
+                target_frame = tables[target_table]
+                for target_instance, target_value in zip(
+                    target_frame[instance_field].tolist(), target_frame[target_field].tolist()
+                ):
+                    expected_value = source_values.get(target_instance, pd.NA)
+                    if not _values_equal(target_value, expected_value):
                         errors.append(
                             f"binding '{binding.name}' does not match target '{target}'"
                         )
                         break
 
+        # Each step's earliest and latest time per instance, read in one pass:
+        # filtering every table once per instance took quadratic time.
+        parsed: Dict[Any, Any] = {}
+
+        def timestamp(value: Any) -> Any:
+            try:
+                if value not in parsed:
+                    parsed[value] = pd.to_datetime(value, errors="coerce")
+                return parsed[value]
+            except TypeError:  # unhashable
+                return pd.to_datetime(value, errors="coerce")
+
+        step_times: Dict[str, Dict[Any, Optional[Tuple[Any, Any]]]] = {}
+        for step in definition.steps:
+            if not step.timestamp_field:
+                continue
+            rows = tables[step.table]
+            by_instance: Dict[Any, Optional[Tuple[Any, Any]]] = {}
+            for instance_id, value in zip(
+                rows[instance_field].tolist(), rows[step.timestamp_field].tolist()
+            ):
+                moment = timestamp(value)
+                if moment is None or pd.isna(moment):
+                    by_instance[instance_id] = None  # invalid timestamps
+                elif instance_id not in by_instance:
+                    by_instance[instance_id] = (moment, moment)
+                elif by_instance[instance_id] is not None:
+                    earliest, latest = by_instance[instance_id]  # type: ignore[misc]
+                    by_instance[instance_id] = (min(earliest, moment), max(latest, moment))
+            step_times[step.name] = by_instance
+
         for instance_id in plan.instance_ids:
             previous_max: Optional[pd.Timestamp] = None
             previous_step: Optional[str] = None
+            previous_is_date = False
             for step in definition.steps:
                 if not step.timestamp_field:
                     continue
-                rows = tables[step.table]
-                rows = rows[rows[instance_field] == instance_id]
-                if rows.empty:
+                # A date-only timestamp cannot order two steps on the same day,
+                # e.g. an order and its invoice an hour later.
+                is_date = _field_type(
+                    definition.schemas[step.table].get(step.timestamp_field)
+                ) == "date"
+                times = step_times[step.name]
+                if instance_id not in times:
                     continue
-                ts_series = pd.Series(pd.to_datetime(rows[step.timestamp_field], errors="coerce"))
-                if ts_series.isna().any():
+                span = times[instance_id]
+                if span is None:
                     errors.append(
                         f"scenario '{instance_id}' has invalid timestamps in "
                         f"step '{step.name}'"
                     )
                     continue
-                current_min = ts_series.min()
-                current_max = ts_series.max()
-                if previous_max is not None and current_min <= previous_max:
+                current_min, current_max = span
+                same_day_allowed = is_date or previous_is_date
+                if previous_max is not None and (
+                    current_min < previous_max
+                    if same_day_allowed
+                    else current_min <= previous_max
+                ):
                     errors.append(
                         f"scenario '{instance_id}' step '{step.name}' does not occur "
                         f"after '{previous_step}'"
                     )
                 previous_max = current_max
                 previous_step = step.name
+                previous_is_date = is_date
 
         if errors:
             details = "; ".join(errors[:10])
             if len(errors) > 10:
                 details += f"; and {len(errors) - 10} more"
             raise ValueError(f"Scenario integrity validation failed: {details}.")
+
+
+
+def _code_context_frame(contexts: Sequence[Mapping[str, Any]], fill_fields: Sequence[str]) -> pd.DataFrame:
+    """One row per context, with the fields model-written code may read.
+
+    The row's own known values keep their names; ``scenario_path`` is the
+    row's path; fields of linked records are ``<table>.<field>`` (the latest
+    record of each table). When instances have several rows of the table,
+    ``record_number`` counts them from 1 and ``record_count`` is how many there are.
+    """
+    fill = set(fill_fields)
+    rows = []
+    totals = Counter(item.get("scenarioInstanceId") for item in contexts if item.get("scenarioInstanceId") is not None)
+    several = any(count > 1 for count in totals.values())
+    position: Counter = Counter()
+    for item in contexts:
+        row: Dict[str, Any] = {}
+        instance = item.get("scenarioInstanceId")
+        if several and instance is not None:
+            position[instance] += 1
+            row.update({
+                name: value for name, value in
+                (("record_number", position[instance]), ("record_count", totals[instance])) if name not in fill
+            })
+        if item.get("scenarioPath") is not None:
+            row["scenario_path"] = item["scenarioPath"]
+        for field, value in (item.get("currentRow") or {}).items():
+            if field not in fill:
+                row[field] = value
+        for linked_table, records in (item.get("knownRecords") or {}).items():
+            if linked_table == item.get("currentTable") or not records:
+                continue
+            for field, value in records[-1].items():
+                row[f"{linked_table}.{field}"] = value
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def _as_list(value: Any) -> List[Any]:
+    return list(value) if isinstance(value, (list, tuple, set)) else [value]
+
+
+def _is_unique(spec: Any) -> bool:
+    constraints = spec.get("constraints") if isinstance(spec, Mapping) else None
+    return isinstance(constraints, Mapping) and bool(constraints.get("unique"))
+
+
+def _distinct(values: Sequence[Any], spec: Any) -> List[Any]:
+    """``values`` with repeats changed: text gets a number (before the @ in an address), and
+    whole numbers move to the next free one. Other repeats stay, and the checks report them."""
+    constraints = spec.get("constraints", {}) if isinstance(spec, Mapping) else {}
+    longest = constraints.get("max_length") or constraints.get("length")
+    taken = {value for value in values if not _is_missing(value)}
+    seen: Set[Any] = set()
+    result: List[Any] = []
+    following = 0
+    for position, value in enumerate(values):
+        if _is_missing(value) or value not in seen:
+            seen.add(value)
+            result.append(value)
+            continue
+        if isinstance(value, str):
+            name, at, domain = value.partition("@")
+            number = position + 1
+            while True:
+                tail = f"-{number}{at}{domain}"
+                fresh = (name[: max(0, longest - len(tail))] if longest else name) + tail
+                if fresh not in taken:
+                    break
+                number += len(values)
+        elif isinstance(value, int) and not isinstance(value, bool):
+            following = max(following, value) + 1
+            while following in taken:
+                following += 1
+            fresh = following
+        else:
+            result.append(value)
+            continue
+        taken.add(fresh)
+        result.append(fresh)
+    return result
+
+
+def _rows_to_reuse(frame: pd.DataFrame, seed: str) -> Tuple[List[int], List[int]]:
+    """Which rows the model writes text for, and for every row the one whose text it gets.
+
+    Rows are grouped by path, then by the coded values (a few distinct strings) they hold, and
+    each group gets its share of the rows, so a denied claim never gets a paid claim's note.
+    """
+    groups = pd.Series(0, index=frame.index)
+    for column in frame.columns:
+        values = frame[column]
+        if column != "scenario_path":
+            present = values.dropna()
+            if present.empty or not all(isinstance(v, str) for v in present.head(50)):
+                continue
+            if not 2 <= present.astype(str).nunique() <= 12:
+                continue
+        finer = pd.Series(pd.factorize(groups.astype(str) + "|" + values.astype(str))[0], index=frame.index)
+        if finer.nunique() <= _REUSE_GROUPS:
+            groups = finer
+    rng = random.Random(f"{seed}|reuse")
+    share = max(1, _MODEL_ROWS_PER_CODE_TABLE // groups.nunique())
+    chosen: List[int] = []
+    donors = [0] * len(frame)
+    for members in groups.groupby(groups).indices.values():
+        rows = [int(position) for position in members]
+        picked = sorted(rng.sample(rows, min(share, len(rows))))
+        kept = set(picked)
+        chosen.extend(picked)
+        for row in rows:
+            donors[row] = row if row in kept else rng.choice(picked)
+    return sorted(chosen), donors
+
+
+def _reuse_rows(
+    written: pd.DataFrame,
+    written_contexts: Sequence[Mapping[str, Any]],
+    contexts: Sequence[Mapping[str, Any]],
+    donors: Sequence[int],
+    schema: Mapping[str, Any],
+) -> pd.DataFrame:
+    """The model's text for ``written_contexts`` spread over all ``contexts``."""
+    keys = [str(item["rowKey"]) for item in contexts]
+    by_key = written.set_index(_ROW_KEY_FIELD)
+    spread = by_key.loc[[keys[donor] for donor in donors]].reset_index(drop=True)
+    for field, spec in _schema_fields(schema).items():
+        if _is_unique(spec):
+            spread[field] = _distinct(spread[field].tolist(), spec)
+    spread.insert(0, _ROW_KEY_FIELD, keys)
+    return spread
+
+
+def _code_values_usable(values: pd.Series, spec: Any) -> bool:
+    """Whether code's values for a field can be kept: some values, allowed enum values, no
+    blanks in a required field."""
+    present = [value for value in values.tolist() if not _is_missing(value)]
+    if not present:
+        return False
+    constraints = spec.get("constraints", {}) if isinstance(spec, Mapping) else {}
+    enum = constraints.get("enum") or (spec.get("enum") if isinstance(spec, Mapping) else None)
+    if enum and any(value not in enum for value in present):
+        return False
+    required = constraints.get("nullable") is False or constraints.get("not_null") or (
+        isinstance(spec, Mapping) and spec.get("required") is True
+    )
+    return not (required and len(present) < len(values))

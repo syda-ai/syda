@@ -1,10 +1,21 @@
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, model_validator
 from typing import Optional, List, Dict, Any, Literal
 from syda.scenarios import ScenarioCheck
 
 class SecondaryMetric(BaseModel):
     label: str
     value: str
+
+
+class RowRange(BaseModel):
+    min: int = Field(default=1, ge=1, le=1000, description="Fewest rows for one lifecycle instance")
+    max: Optional[int] = Field(default=None, ge=1, le=1000, description="Most rows for one lifecycle instance; omit for exactly min")
+
+    @model_validator(mode="after")
+    def max_not_below_min(self) -> "RowRange":
+        if self.max is not None and self.max < self.min:
+            raise ValueError("rowsPerInstance max must be at least min.")
+        return self
 
 
 class ScenarioPathConfiguration(BaseModel):
@@ -15,6 +26,76 @@ class ScenarioPathConfiguration(BaseModel):
         default_factory=dict,
         description="Per-step field values enforced for this path",
     )
+    rows_per_instance: Dict[str, RowRange] = Field(
+        default_factory=dict,
+        alias="rowsPerInstance",
+        description=(
+            "Row counts for this path only, replacing the scenario's rowsPerInstance for those tables, "
+            "e.g. {'Order': {'min': 5}} for bulk buyers who place five orders."
+        ),
+    )
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+
+
+class EvaluationSetting(BaseModel):
+    """How one evaluation is used for a scenario. Unset fields keep the defaults."""
+
+    enabled: bool = True
+    must_pass: Optional[bool] = Field(
+        default=None,
+        alias="mustPass",
+        description="When true, a failed evaluation marks the run Failed. Unset uses the evaluation's default.",
+    )
+    description: Optional[str] = Field(
+        default=None,
+        max_length=300,
+        description="For a check (key check:<name>): what it means in plain words, shown instead of its fields.",
+    )
+    threshold: Optional[float] = Field(
+        default=None,
+        ge=0.5,
+        le=0.99,
+        description="Statistical similarity only: the score a field needs to pass (default 0.80).",
+    )
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+
+
+class DocumentReview(BaseModel):
+    """A rule about what a document says, checked by the AI model reading a sample of the run's documents."""
+
+    name: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_]+$")
+    table: str = Field(min_length=1, description="The document table, e.g. ClinicalNote.")
+    rule: str = Field(min_length=3, max_length=500, description="What every document must do, in plain words.")
+    sample: int = Field(default=10, ge=1, le=50, description="How many documents the model reads per run.")
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class GenerationSettings(BaseModel):
+    """How a scenario's rows are made. Every field is optional; unset means Studio's default."""
+
+    method: Literal["auto", "direct", "codegen"] = Field(
+        default="auto",
+        description=(
+            "auto: the AI writes code for tables with more rows than codegenThreshold and writes "
+            "the rows itself otherwise. direct: the AI writes every row. codegen: the AI writes "
+            "code for every table. Free-text columns are always written by the AI."
+        ),
+    )
+    codegen_threshold: int = Field(default=500, ge=1, le=1_000_000, alias="codegenThreshold")
+    rows_per_call: Optional[int] = Field(
+        default=None, ge=1, le=100, alias="rowsPerCall",
+        description="Rows the AI writes per request (default up to 50, fewer for tables with many columns). Fewer is slower but can be more careful.",
+    )
+    temperature: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    top_p: Optional[float] = Field(default=None, ge=0.0, le=1.0, alias="topP")
+    top_k: Optional[int] = Field(default=None, ge=1, le=500, alias="topK")
+    max_tokens: Optional[int] = Field(default=None, ge=256, le=200_000, alias="maxTokens")
+    seed: Optional[int] = Field(default=None, ge=0, le=2**31 - 1)
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
 
 
 class ScenarioConfiguration(BaseModel):
@@ -38,12 +119,49 @@ class ScenarioConfiguration(BaseModel):
         default_factory=list,
         description="Machine-checkable rules Syda can enforce and evaluate",
     )
+    rows_per_instance: Dict[str, RowRange] = Field(
+        default_factory=dict,
+        alias="rowsPerInstance",
+        description=(
+            "Rows per lifecycle instance for tables that repeat, e.g. {'Order': {'min': 1, 'max': 4}} "
+            "for one to four orders per customer. Unlisted tables get one row, or one row per parent "
+            "row when the table they reference repeats."
+        ),
+    )
+    shared_tables: Dict[str, int] = Field(
+        default_factory=dict,
+        alias="sharedTables",
+        description=(
+            "Shared tables made once for the whole dataset, with their total row count, e.g. {'Product': 200}. Use them for things every instance picks from rather than owns: products, menu items, plans, doctors, stores. Rows of other tables that link to a shared table pick one of its rows. A shared table is not a workflow step and can only link to other shared tables."
+        ),
+    )
     schemas: Optional[Dict[str, Dict[str, Any]]] = Field(
         default=None,
         description=(
             "Map each table name to an object of field definitions and optional __foreign_keys__. "
             "Every table value must be an object, never null. Field definitions are a type string "
             "or an object such as {type: date, constraints: {...}}."
+        ),
+    )
+    document_reviews: List[DocumentReview] = Field(
+        default_factory=list,
+        alias="documentReviews",
+        description="Rules about what documents say, read by the AI model on a sample of documents after each run.",
+    )
+    auto_fix: bool = Field(
+        default=True,
+        alias="autoFix",
+        description="Generate rows that break a check again (up to twice), telling the model what to fix.",
+    )
+    generation: Optional[GenerationSettings] = Field(
+        default=None,
+        description="How rows are made (AI-written rows or AI-written code) and model settings for this scenario. Set by the user; leave unset.",
+    )
+    evaluations: Dict[str, EvaluationSetting] = Field(
+        default_factory=dict,
+        description=(
+            "Per-evaluation settings keyed by evaluation key, e.g. {'privacy_leakage': {'enabled': false}}, "
+            "or by 'check:<check name>' to make one check must-pass. Evaluations not listed use their defaults."
         ),
     )
 
@@ -63,12 +181,35 @@ class ChatRequest(BaseModel):
         serialize_by_alias=True,
     )
 
+class ScenarioIdea(BaseModel):
+    """One candidate scenario in a brainstormed shortlist; nothing is created until the user picks it."""
+
+    title: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=400, description="One line: what happens in this scenario")
+    outcomes: List[str] = Field(default_factory=list, max_length=8, description='Main outcomes with rough shares, e.g. "approved 70%"')
+    tables: List[str] = Field(default_factory=list, max_length=30, description="Tables the scenario uses")
+
+
+class ChatDraft(BaseModel):
+    """A scenario in a chat. A chat can hold several; draft_id tells them apart."""
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+
+    draft_id: str = Field(alias="draftId")
+    scenario: ScenarioConfiguration
+
+
 class ChatResponse(BaseModel):
     message: str = Field(description="Conversational explanation of the scenario generated or modified")
     scenario: Optional[ScenarioConfiguration] = Field(
         default=None,
         description="Structured scenario configuration, only when the conversation has enough detail to draft one",
     )
+    # Every scenario created or changed this turn, in order. Empty when the turn only re-shows `scenario`.
+    scenarios: List[ChatDraft] = Field(default_factory=list)
+    shortlist: Optional[List[ScenarioIdea]] = Field(default=None, description="Brainstormed scenario ideas for the user to pick from")
+    # Per draft id: the evaluation changes made this turn in words, and the checks and settings before them (for Undo).
+    evaluation_changes: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
 
 class GenerateRequest(BaseModel):
     scenario: ScenarioConfiguration
@@ -80,6 +221,10 @@ class GenerateRequest(BaseModel):
             "Optional synthetic or non-sensitive reference rows keyed by table name "
             "for statistical distribution evaluation."
         ),
+    )
+    preview: bool = Field(
+        default=False,
+        description="Make a small sample (PREVIEW_INSTANCES) that stays out of the run history.",
     )
 
     model_config = ConfigDict(populate_by_name=True)
@@ -122,6 +267,8 @@ class EvaluationMetric(BaseModel):
         exclude_if=lambda value: value is None,
     )
     omitted_violations: int = Field(default=0, alias="omittedViolations", ge=0)
+    # A failed must-pass evaluation withholds the files; any other failure is reported only.
+    must_pass: bool = Field(default=False, alias="mustPass")
 
     model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
 
@@ -162,6 +309,14 @@ class JobStats(BaseModel):
     evaluation_metrics: List[EvaluationMetric] = Field(default_factory=list, alias="evaluationMetrics")
     evaluation_result: Literal["pass", "fail", "partial"] = Field(default="partial", alias="evaluationResult")
     violations: List[ViolationRecord] = Field(default_factory=list, alias="violations")
+    # Runs always keep their files now; older runs withheld them when a must-pass evaluation failed.
+    files_kept: bool = Field(default=False, alias="filesKept")
+    # Auto-fix totals: rows generated again (each try counted), rows fixed, rows that still break a check.
+    auto_fix: Optional[Dict[str, int]] = Field(default=None, alias="autoFix")
+    # Per table, the columns written by AI-written code instead of row by row.
+    code_columns: Dict[str, List[str]] = Field(default_factory=dict, alias="codeColumns")
+    # Set when the evaluations were run again on the saved files (ISO time).
+    retested_at: Optional[str] = Field(default=None, alias="retestedAt")
 
     model_config = ConfigDict(
         populate_by_name=True,
@@ -176,6 +331,7 @@ class CostEstimate(BaseModel):
     estimated_output_tokens: int = Field(alias="estimatedOutputTokens")
     estimated_cost_usd: Optional[float] = Field(alias="estimatedCostUsd")
     note: str
+    table_row_counts: Dict[str, int] = Field(default_factory=dict, alias="tableRowCounts")
 
     model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
 

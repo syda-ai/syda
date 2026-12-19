@@ -116,13 +116,13 @@ def _primary_key_fields(schema: Mapping[str, Any]) -> List[str]:
 
 
 def _identity_fields(definition: ScenarioDefinition) -> Dict[str, Set[str]]:
+    tables = [step.table for step in definition.steps] + definition.catalog_tables()
     fields = {
-        step.table: set(_primary_key_fields(definition.schemas[step.table]))
-        for step in definition.steps
+        table: set(_primary_key_fields(definition.schemas[table])) for table in tables
     }
-    for step in definition.steps:
+    for table in tables:
         for _, (parent_table, parent_field) in _foreign_keys(
-            definition.schemas[step.table]
+            definition.schemas[table]
         ).items():
             if parent_table in fields:
                 fields[parent_table].add(parent_field)
@@ -247,20 +247,27 @@ def _scenario_prompt(
     summary = definition.description or definition.name
     distribution = ", ".join(f"{path}={count}" for path, count in path_counts.items())
     rules = "; ".join(definition.rules)
-    checks = "; ".join(check.name for check in definition.checks)
+    # Each check this table takes part in, in full, so rows are generated to pass it.
+    checks = "; ".join(check.describe() for check in definition.checks if table in check.tables())
     metric = ": ".join(
         value for value in (
             definition.secondary_metric.get("label"),
             definition.secondary_metric.get("value"),
         ) if value
     )
+    shares = [
+        f" Give each {table} row its share of the linked {check.total}, so the {check.parts} of one "
+        f"{(check.total or '').split('.', 1)[0]} add up to it."
+        for check in definition.checks
+        if check.kind == "sum_matches" and (check.parts or "").split(".", 1)[0] == table
+    ]
     rule_context = f" Business rules: {rules}." if rules else ""
-    check_context = f" Executable checks: {checks}." if checks else ""
+    check_context = f" Every row must pass these checks: {checks}." if checks else ""
     metric_context = f" Target metric: {metric}." if metric else ""
     return (
         f"Generate realistic synthetic data for the '{table}' step of the "
         f"'{definition.name}' business scenario. Scenario: {summary}. "
-        f"{metric_context}{rule_context}{check_context} "
+        f"{metric_context}{rule_context}{check_context}{''.join(shares)} "
         f"The deterministic scenario ledger uses these paths: {distribution}. "
         "Focus on realistic descriptive values; structural identifiers, foreign "
         "keys, path overrides, and workflow timestamps are preserved by the ledger. "
@@ -272,7 +279,10 @@ def _scenario_enrichment_prompt(
     base_prompt: str,
     contexts: Sequence[Mapping[str, Any]],
 ) -> str:
-    serialized_contexts = json.dumps(contexts, ensure_ascii=False, indent=2)
+    # One line per row context: indenting nested records doubled the prompt.
+    serialized_contexts = "\n".join(
+        json.dumps(context, ensure_ascii=False, separators=(", ", ": ")) for context in contexts
+    )
     return (
         f"{base_prompt}\n\n"
         "Generate exactly one output object for each row context below. "

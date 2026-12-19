@@ -1,12 +1,20 @@
+import { onChatRenamed, renameChat } from "~/lib/chats";
 import type { SchemaSource } from "~/components/studio/live-connections";
 import { SchemaExplorer } from "~/components/studio/schema-explorer";
+import { DatabaseMenu } from "~/components/studio/database-menu";
 import { RunQualitySummary } from "~/components/studio/run-quality-summary";
 import { createChatFetch } from "~/lib/chat-fetch";
 import { saveScenario } from "~/lib/save-scenario";
+import { applySavedDrafts, draftIdOf, latestScenarios, MAIN_DRAFT, newestCards, shortlistRequest, withUndoneChanges, type EvaluationChanges } from "~/lib/chat-drafts";
+import { EvaluationChangeList, RetestButton, ScenarioTests } from "~/components/studio/chat-evaluations";
+import { undoEvaluationChanges } from "~/lib/evaluations";
 import {
+  Fragment,
   lazy,
+  useCallback,
   Suspense,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -63,9 +71,14 @@ import {
 } from "~/components/ui/dialog";
 import { Progress, ProgressLabel, ProgressValue } from "~/components/ui/progress";
 import { AppShell } from "~/components/studio/app-shell";
+import { ModelMenu } from "~/components/studio/model-menu";
+import { JobStatusBadge, RunMark, StatusMessage, SydaMark } from "~/components/studio/status";
 import { CleanMessageText } from "~/components/studio/clean-message-text";
 import { DataPreview } from "~/components/studio/data-preview";
-import type { ChatRunReference, CostEstimate, GenerationJob, ReferenceAttachment, ReferenceData, SavedConversation, ScenarioConfiguration } from "~/lib/studio-types";
+import { DocumentViewer, documentTables } from "~/components/studio/document-viewer";
+import { databasePrompts, type PromptSuggestion } from "~/lib/database-prompts";
+import { instanceNoun } from "~/lib/scenario-words";
+import type { ChatRunReference, CostEstimate, GenerationJob, ReferenceAttachment, ReferenceData, SavedConversation, ScenarioConfiguration, ScenarioIdea } from "~/lib/studio-types";
 
 export function meta({}: Route.MetaArgs) {
   return [
@@ -77,21 +90,21 @@ export function meta({}: Route.MetaArgs) {
   ];
 }
 
-const promptSuggestions = [
+const promptSuggestions: PromptSuggestion[] = [
   {
     label: "Insurance claims",
     prompt:
-      "Design a synthetic data scenario for 10,000 insurance claims where 15% are denied, with realistic diagnoses, providers, and payment timelines.",
+      "Design a synthetic data scenario for 100 insurance claims where 15% are denied, with realistic diagnoses, providers, and payment timelines.",
   },
   {
     label: "Patient journeys",
     prompt:
-      "Design a scenario for 5,000 longitudinal patient journeys with diagnoses, treatments, follow-ups, and realistic care gaps.",
+      "Design a scenario for 100 longitudinal patient journeys with diagnoses, treatments, follow-ups, and realistic care gaps.",
   },
   {
     label: "E-commerce orders",
     prompt:
-      "Plan an e-commerce dataset with 25,000 orders, customers, products, refunds, and seasonal purchasing patterns.",
+      "Plan an e-commerce dataset for 100 customers with their orders, products, refunds, and seasonal purchasing patterns.",
   },
 ];
 
@@ -109,7 +122,7 @@ function AgentAvatar({ working = false, paused = false }: { working?: boolean; p
   );
 }
 
-type SydaMessage = UIMessage<{ scenarioId?: string }, { scenario: ScenarioConfiguration; status: { message: string } }>;
+type SydaMessage = UIMessage<{ scenarioId?: string; scenarioIds?: Record<string, string> }, { scenario: ScenarioConfiguration; status: { message: string }; shortlist: { ideas: ScenarioIdea[] }; "evaluation-changes": EvaluationChanges }>;
 
 type ChatRun = ChatRunReference;
 
@@ -204,14 +217,18 @@ function referenceSchemaSummary(referenceData: ReferenceData) {
   }).join("; ");
 }
 
+const UNTITLED = "New conversation";
+
 function titleForPrompt(prompt: string) {
   const normalized = prompt.replace(/\s+/g, " ").trim();
-  if (/^(hi|hello|hey|thanks|thank you|ok|okay|test)\W*$/i.test(normalized)) return "New conversation";
-  return normalized.length > 72 ? `${normalized.slice(0, 69).trimEnd()}…` : normalized || "New conversation";
+  if (/^(hi|hello|hey|thanks|thank you|ok|okay|test)\W*$/i.test(normalized)) return UNTITLED;
+  return normalized.length > 72 ? `${normalized.slice(0, 69).trimEnd()}…` : normalized || UNTITLED;
 }
 
-function isUntitledConversation(title: string) {
-  return !title || title === "New conversation" || /^(hi|hello|hey|thanks|thank you|ok|okay|test)\W*$/i.test(title);
+/** What the person typed in a message, without the context Studio appends to it. */
+function typedText(message: SydaMessage | undefined) {
+  const text = message?.parts.filter((part) => part.type === "text").map((part) => part.text).join(" ") ?? "";
+  return text.split("\n\nDatabase schema context (")[0].split("\n\nAttached reference schema (")[0];
 }
 
 function firstUserPrompt(messages: SydaMessage[]) {
@@ -219,7 +236,7 @@ function firstUserPrompt(messages: SydaMessage[]) {
   return firstUser?.parts
     .filter((part) => part.type === "text")
     .map((part) => part.text)
-    .join(" ") ?? "New conversation";
+    .join(" ") ?? UNTITLED;
 }
 
 let legacyChatMigration: Promise<SavedConversation> | undefined;
@@ -236,13 +253,57 @@ function createMigratedConversation(title: string) {
   return legacyChatMigration;
 }
 
+// Tables picked for a chat that has no messages yet; kept for the tab so a reload or a visit
+// to another page doesn't drop them. Saved chats keep theirs on the server (schemaSource).
+const NEW_CHAT_SCHEMA_KEY = "syda:new-chat-schema";
+function readNewChatSchema(): SchemaSource | null {
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(NEW_CHAT_SCHEMA_KEY) ?? "null");
+    return stored && typeof stored.name === "string" && stored.schemas && typeof stored.schemas === "object" ? stored as SchemaSource : null;
+  } catch {
+    return null;
+  }
+}
+function writeNewChatSchema(source: SchemaSource | null) {
+  try {
+    if (source) sessionStorage.setItem(NEW_CHAT_SCHEMA_KEY, JSON.stringify(source));
+    else sessionStorage.removeItem(NEW_CHAT_SCHEMA_KEY);
+  } catch {
+    // Storage can be full or blocked; the tables then last until the page is left.
+  }
+}
+
+/** A document template attached to the next message; the chat's AI can turn it into a document table. */
+type TemplateAttachment = { id: string; filename: string; url: string; mediaType: string };
+const TEMPLATE_FILE = /\.(pdf|docx|png|jpe?g|html?)$/i;
+const TEMPLATE_MAX_BYTES = 8 * 1024 * 1024;
+
+async function uploadTemplate(file: File): Promise<TemplateAttachment> {
+  const body = new FormData();
+  body.append("file", file);
+  const response = await fetch("/api/agent/uploads", { method: "POST", body });
+  const payload = await response.json().catch(() => undefined) as { id?: string; filename?: string; url?: string; detail?: unknown } | undefined;
+  if (!response.ok || !payload?.id || !payload.url) {
+    throw new Error(typeof payload?.detail === "string" ? payload.detail
+      : response.status === 429 ? "Too many requests. Wait a minute and try again."
+      : `Could not attach ${file.name} (${response.status}).`);
+  }
+  return { id: payload.id, filename: payload.filename ?? file.name, url: payload.url, mediaType: file.type || "application/octet-stream" };
+}
+
 function PromptComposer({
   value,
   onChange,
   onReferenceAttachment,
+  templates = [],
+  onTemplate,
+  onRemoveTemplate,
   onSubmit,
   onStop,
   referenceFileName,
+  schemaSourceLabel,
+  onClearSchemaSource,
+  onSchemaSource,
   compact = false,
   disabled = false,
   isLoading = false,
@@ -250,18 +311,54 @@ function PromptComposer({
   value: string;
   onChange: (value: string) => void;
   onReferenceAttachment: (attachment: ReferenceAttachment) => void;
+  templates?: TemplateAttachment[];
+  onTemplate?: (template: TemplateAttachment) => void;
+  onRemoveTemplate?: (id: string) => void;
   onSubmit: () => void;
   onStop: () => void;
   referenceFileName?: string;
+  /** A database schema sent with each message, e.g. "Pasted PostgreSQL schema · 2 tables". */
+  schemaSourceLabel?: string;
+  onClearSchemaSource?: () => void;
+  /** Called with the tables of a saved database connection picked in the composer. */
+  onSchemaSource?: (source: SchemaSource) => void;
   compact?: boolean;
   disabled?: boolean;
   isLoading?: boolean;
 }) {
   const [attachmentError, setAttachmentError] = useState("");
+  const [uploading, setUploading] = useState("");
+  const [modelError, setModelError] = useState("");
+  const [databaseError, setDatabaseError] = useState("");
+  // The server renders this box before the page's scripts load. Keep anything
+  // typed in that window instead of resetting it to the empty initial state.
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const typed = textareaRef.current?.value;
+    if (typed && typed !== value) onChange(typed);
+    // Only the first commit after hydration can hold pre-hydration input.
+  }, []);
   const handleAttachment = async (file: File) => {
     setAttachmentError("");
+    if (onTemplate && TEMPLATE_FILE.test(file.name)) {
+      if (file.size > TEMPLATE_MAX_BYTES) {
+        setAttachmentError("A document template can be up to 8 MB.");
+        return;
+      }
+      setUploading(file.name);
+      try {
+        onTemplate(await uploadTemplate(file));
+      } catch (error) {
+        setAttachmentError(error instanceof Error ? error.message : "Could not attach this file. Please retry.");
+      } finally {
+        setUploading("");
+      }
+      return;
+    }
     if (file.size > 100000 || !/\.(csv|json|txt)$/i.test(file.name)) {
-      setAttachmentError("Choose a CSV, JSON, or TXT file under 100 KB.");
+      setAttachmentError(onTemplate
+        ? "Attach a CSV, JSON or TXT file under 100 KB, or a document template: PDF, Word, JPEG, PNG or HTML up to 8 MB."
+        : "Choose a CSV, JSON, or TXT file under 100 KB.");
       return;
     }
     try {
@@ -283,7 +380,7 @@ function PromptComposer({
     }
   };
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !event.shiftKey && !disabled && !isLoading) {
+    if (event.key === "Enter" && !event.shiftKey && !disabled && !isLoading && !uploading) {
       event.preventDefault();
       onSubmit();
     }
@@ -294,7 +391,7 @@ function PromptComposer({
       className="w-full"
       onSubmit={(event: FormEvent) => {
         event.preventDefault();
-        if (!disabled && !isLoading) {
+        if (!disabled && !isLoading && !uploading) {
           onSubmit();
         }
       }}
@@ -307,14 +404,29 @@ function PromptComposer({
           disabled={disabled || isLoading}
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={handleKeyDown}
+          ref={textareaRef}
           placeholder={isLoading ? "Syda Agent is analyzing and compiling your scenario…" : "Describe the data you want to generate…"}
           value={value}
         />
         <div className="flex flex-wrap items-center gap-2 border-t px-3 py-3">
-          <label className="inline-flex h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border px-3 text-sm font-medium focus-within:ring-2 focus-within:ring-ring">
-            Attach<input className="sr-only" aria-label="Attach schema or sample" disabled={disabled || isLoading} type="file" accept=".csv,.json,.txt" onChange={e => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void handleAttachment(file); }} />
+          <label className="inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border-[1.5px] border-foreground bg-card px-3 text-sm font-semibold hover:bg-secondary focus-within:ring-3 focus-within:ring-ring/40">
+            {uploading ? "Attaching…" : "Attach"}<input className="sr-only" aria-label={onTemplate ? "Attach a schema, sample or document template" : "Attach schema or sample"} disabled={disabled || isLoading || Boolean(uploading)} type="file" accept={onTemplate ? ".csv,.json,.txt,.pdf,.docx,.png,.jpg,.jpeg,.html,.htm" : ".csv,.json,.txt"} onChange={e => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void handleAttachment(file); }} />
           </label>
-          <Button aria-label={isLoading ? "Stop response" : "Send prompt"} title={isLoading ? "Stop response" : "Send prompt"} className="ml-auto shrink-0" disabled={!isLoading && (!value.trim() || disabled)} size="icon" type={isLoading ? "button" : "submit"} onClick={isLoading ? onStop : undefined}>
+          {templates.map((template) => (
+            <span key={template.id} className="inline-flex min-h-9 min-w-0 max-w-full items-center gap-1 rounded-lg bg-secondary pl-3 pr-1 text-xs font-medium" title="Document template: ask the chat to add it as a document, e.g. one per claim">
+              <span className="truncate">Template: {template.filename}</span>
+              {onRemoveTemplate && <Button aria-label={`Remove ${template.filename}`} className="size-7 shrink-0" disabled={isLoading} onClick={() => onRemoveTemplate(template.id)} size="icon" type="button" variant="ghost">×</Button>}
+            </span>
+          ))}
+          {onSchemaSource && !schemaSourceLabel && <DatabaseMenu disabled={disabled || isLoading} onError={setDatabaseError} onSchema={onSchemaSource} />}
+          {schemaSourceLabel && (
+            <span className="inline-flex min-h-9 min-w-0 max-w-full items-center gap-1 rounded-lg bg-secondary pl-3 pr-1 text-xs font-medium" title="Sent with your messages: table structure, comments and approximate sizes">
+              <span className="truncate">Schema: {schemaSourceLabel}</span>
+              {onClearSchemaSource && <Button aria-label="Remove attached schema" className="size-7 shrink-0" disabled={isLoading} onClick={onClearSchemaSource} size="icon" type="button" variant="ghost">×</Button>}
+            </span>
+          )}
+          <ModelMenu disabled={isLoading} onError={(message) => setModelError(message)} />
+          <Button aria-label={isLoading ? "Stop response" : "Send prompt"} title={isLoading ? "Stop response" : "Send prompt"} className="ml-auto shrink-0" disabled={!isLoading && ((!value.trim() && !templates.length) || disabled || Boolean(uploading))} size="icon" type={isLoading ? "button" : "submit"} onClick={isLoading ? onStop : undefined}>
           {isLoading ? (
             <span aria-hidden="true" className="size-3 rounded-[2px] bg-current" />
           ) : (
@@ -323,7 +435,9 @@ function PromptComposer({
         </Button>
         </div>
       </div>
-      {attachmentError && <p role="alert" className="mt-2 text-xs text-destructive">{attachmentError}</p>}
+      {attachmentError && <StatusMessage tone="destructive" className="mt-2">{attachmentError}</StatusMessage>}
+      {modelError && <StatusMessage tone="destructive" className="mt-2">{modelError}</StatusMessage>}
+      {databaseError && <StatusMessage tone="destructive" className="mt-2">{databaseError}</StatusMessage>}
       {referenceFileName && !attachmentError && <p role="status" className="mt-2 text-xs text-muted-foreground">Reference ready: {referenceFileName}</p>}
       {!compact && (
         <p className="mt-3 text-center text-xs text-muted-foreground">
@@ -340,12 +454,21 @@ function ScenarioCard({
   onGenerate,
   messageId,
   sourceName,
+  superseded = false,
+  savedId,
+  onAddCheck,
 }: {
   scenario: ScenarioConfiguration;
   onEdit: (scenario: ScenarioConfiguration, messageId: string) => Promise<void>;
+  /** Starts a chat message asking for a new check. */
+  onAddCheck?: () => void;
   onGenerate: (scenario: ScenarioConfiguration) => Promise<void>;
   messageId: string;
   sourceName: string;
+  /** A later reply changed this scenario: this card is history and can't be edited or generated. */
+  superseded?: boolean;
+  /** Its saved scenario, once the server has saved it. */
+  savedId?: string;
 }) {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string>();
@@ -415,10 +538,11 @@ function ScenarioCard({
             <div>
               <CardTitle>{scenario.title}</CardTitle>
               <CardDescription>{scenario.description}</CardDescription>
+              {savedId && !superseded && <p className="mt-2 text-xs text-muted-foreground">Saved in <Link className="text-link underline underline-offset-3" to="/scenarios">Scenarios</Link>. Changes you ask for here update it.</p>}
             </div>
             <div className="flex flex-wrap gap-2">
               <Badge variant="secondary">Draft plan</Badge>
-              <Badge variant="outline">{scenario.recordCount.toLocaleString()} instances</Badge>
+              <Badge variant="outline">{scenario.recordCount.toLocaleString()} {instanceNoun(scenario).many}</Badge>
               <Badge variant="outline">{Object.keys(scenario.schemas ?? {}).length} tables</Badge>
             </div>
           </div>
@@ -455,15 +579,26 @@ function ScenarioCard({
             </ul>
 
           </section>}
+          <ScenarioTests
+            onAddCheck={superseded ? undefined : onAddCheck}
+            onOpenEditor={superseded ? undefined : () => void openEditor()}
+            scenario={scenario}
+          />
         </CardContent>
-        <CardFooter className="flex-wrap justify-between gap-2">
-          <Button disabled={saving} onClick={() => void openEditor()} type="button" variant="outline">
-            {saving ? <Spinner data-icon="inline-start" /> : null}{saving ? "Opening editor…" : "Edit full scenario"}
-          </Button>
-          <Button onClick={() => void openReview()} type="button">
-            <HugeiconsIcon data-icon="inline-start" icon={SparklesIcon} strokeWidth={2} /> Review plan
-          </Button>
-        </CardFooter>
+        {superseded ? (
+          <CardFooter>
+            <p className="text-xs text-muted-foreground">Earlier version. This scenario was changed further down the chat; edit or generate it there.</p>
+          </CardFooter>
+        ) : (
+          <CardFooter className="flex-wrap justify-between gap-2">
+            <Button disabled={saving} onClick={() => void openEditor()} type="button" variant="outline">
+              {saving ? <Spinner data-icon="inline-start" /> : null}{saving ? "Opening editor…" : "Edit full scenario"}
+            </Button>
+            <Button onClick={() => void openReview()} type="button">
+              <HugeiconsIcon data-icon="inline-start" icon={SparklesIcon} strokeWidth={2} /> Review plan
+            </Button>
+          </CardFooter>
+        )}
       </Card>
 
       {saveError && <Alert variant="destructive"><AlertTitle>Could not open editor</AlertTitle><AlertDescription>{saveError}</AlertDescription></Alert>}
@@ -476,7 +611,7 @@ function ScenarioCard({
           </DialogHeader>
           <div className="space-y-5">
             <dl className="grid grid-cols-2 gap-3 rounded-2xl border bg-muted/30 p-4 text-xs">
-              <div><dt className="text-muted-foreground">Scenario instances</dt><dd className="mt-1 font-medium tabular-nums">{scenario.recordCount.toLocaleString()}</dd></div>
+              <div><dt className="text-muted-foreground first-letter:uppercase">{instanceNoun(scenario).many}</dt><dd className="mt-1 font-medium tabular-nums">{scenario.recordCount.toLocaleString()}</dd></div>
               <div><dt className="text-muted-foreground">Connected tables</dt><dd className="mt-1 font-medium tabular-nums">{tableEntries.length || scenario.workflow.length}</dd></div>
               <div><dt className="text-muted-foreground">Workflow steps</dt><dd className="mt-1 font-medium tabular-nums">{scenario.workflow.length}</dd></div>
               <div><dt className="text-muted-foreground">Rules</dt><dd className="mt-1 font-medium tabular-nums">{scenario.rules.length}</dd></div>
@@ -504,7 +639,48 @@ function ScenarioCard({
   );
 }
 
-function GenerationRunCard({ run }: { run: ChatRun }) {
+/** Brainstormed scenario ideas: tick the ones to create, and the agent builds one scenario each. */
+function ScenarioShortlist({ ideas, disabled, onCreate }: {
+  ideas: ScenarioIdea[];
+  disabled: boolean;
+  onCreate: (picked: ScenarioIdea[]) => void;
+}) {
+  const [picked, setPicked] = useState<number[]>([]);
+  const toggle = (index: number) => setPicked((current) => current.includes(index) ? current.filter((item) => item !== index) : [...current, index].sort((a, b) => a - b));
+  return (
+    <Card className="w-full">
+      <CardHeader>
+        <CardTitle>Scenario ideas</CardTitle>
+        <CardDescription>Tick the ones to create. Each becomes its own scenario in this chat, with its own Edit and Generate.</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-2">
+        {ideas.map((idea, index) => (
+          <label className="flex cursor-pointer items-start gap-3 rounded-xl border p-3 has-checked:border-ring has-checked:bg-selected has-disabled:cursor-default" key={`${index}-${idea.title}`}>
+            <input checked={picked.includes(index)} className="mt-1 size-4 shrink-0 accent-[var(--link)]" disabled={disabled} onChange={() => toggle(index)} type="checkbox" />
+            <span className="flex min-w-0 flex-col gap-1">
+              <span className="text-sm font-semibold">{idea.title}</span>
+              {idea.description && <span className="text-xs text-muted-foreground">{idea.description}</span>}
+              {(idea.outcomes?.length || idea.tables?.length) ? (
+                <span className="flex flex-wrap gap-1">
+                  {idea.outcomes?.map((outcome) => <Badge key={`o-${outcome}`} variant="secondary">{outcome}</Badge>)}
+                  {idea.tables?.map((table) => <Badge className="font-mono" key={`t-${table}`} variant="outline">{table}</Badge>)}
+                </span>
+              ) : null}
+            </span>
+          </label>
+        ))}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <p className="text-xs text-muted-foreground">{disabled ? "Ask in the chat to change or create more." : "You can also reply in the chat, e.g. \u201ccreate 1 and 3\u201d."}</p>
+          <Button disabled={disabled || picked.length === 0} onClick={() => onCreate(picked.map((index) => ideas[index]))} size="sm" type="button">
+            {picked.length > 1 ? `Create ${picked.length} scenarios` : "Create scenario"}
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function GenerationRunCard({ run, currentScenario }: { run: ChatRun; /** The scenario's newest version in the chat. */ currentScenario?: ScenarioConfiguration }) {
   const [job, setJob] = useState<GenerationJob>();
   const [error, setError] = useState<string>();
 
@@ -541,22 +717,30 @@ function GenerationRunCard({ run }: { run: ChatRun }) {
   const failed = status === "failed";
 
   return (
-    <Card className="border-primary/20 shadow-none">
+    <Card className="shadow-none">
       <CardHeader>
-        <CardTitle>{complete ? "Dataset ready" : failed ? "Generation failed" : "Generating dataset"}</CardTitle>
+        <div className="flex items-center gap-3">
+          <RunMark job={job ?? { status, progress: 0 }} />
+          <CardTitle className="flex-1">{complete ? "Dataset ready" : failed ? "Generation failed" : "Generating dataset"}</CardTitle>
+          <JobStatusBadge job={job ?? { status, progress: 0 }} />
+        </div>
       </CardHeader>
       <CardContent className="space-y-3">
         {!complete && !failed && <Progress value={job?.progress ?? 10}><ProgressLabel>{job?.currentStage ?? "Starting generation worker…"}</ProgressLabel><ProgressValue>{(value) => value}</ProgressValue></Progress>}
-        {(error || (failed && job?.currentStage)) && <p className="text-xs text-destructive">{error ?? job?.currentStage}</p>}
+        {(error || (failed && job?.currentStage)) && <StatusMessage tone="destructive">{error ?? job?.currentStage}</StatusMessage>}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-[10px] text-muted-foreground">Run {run.jobId}</p>
+          <p className="font-mono text-[11px] text-muted-foreground">Run {run.jobId}</p>
           <div className="flex flex-wrap gap-2">
             {complete && (job?.downloadUrl || job?.filesAvailable) && <a className={buttonVariants({ size: "sm" })} href={job?.downloadUrl ?? `/api/download/${run.jobId}`}>Download dataset</a>}
             <Link className={buttonVariants({ size: "sm", variant: "outline" })} to={`/runs/${run.jobId}?tab=data`}>Browse full dataset</Link>
           </div>
         </div>
         {(complete || failed) && job?.stats && <RunQualitySummary stats={job.stats} scenario={run.scenario} />}
+        {complete && job?.filesAvailable && currentScenario && (
+          <RetestButton getScenario={() => currentScenario} jobId={run.jobId} onDone={setJob} retestedAt={job.stats?.retestedAt} />
+        )}
         {failed && <Link className={buttonVariants({ size: "sm", variant: "outline" })} to={`/scenarios/${run.scenarioId}`}>Review scenario and retry</Link>}
+        {complete && job?.filesAvailable && documentTables(run.scenario.schemas).length > 0 && <DocumentViewer compact jobId={run.jobId} schemas={run.scenario.schemas} />}
         {complete && job?.filesAvailable && <DataPreview compact complete jobId={run.jobId} showDownloads={false} />}
       </CardContent>
     </Card>
@@ -571,17 +755,34 @@ export default function Home() {
   conversationIdRef.current = conversationId;
   const [prompt, setPrompt] = useState("");
   const [source, setSource] = useState<SchemaSource | null>(null);
+  // Tables attached in an ongoing chat get suggestions until the next message is sent.
+  const [justAttached, setJustAttached] = useState(false);
+  const [databaseError, setDatabaseError] = useState("");
+  // Attach or detach tables. A chat without an id yet keeps them in the tab; a saved chat saves them with its history.
+  const attachSource = useCallback((next: SchemaSource | null) => {
+    setSource(next);
+    setJustAttached(next !== null);
+    setDatabaseError("");
+    if (!conversationIdRef.current) writeNewChatSchema(next);
+  }, []);
   const [referenceAttachment, setReferenceAttachment] = useState<ReferenceAttachment>();
+  const [templates, setTemplates] = useState<TemplateAttachment[]>([]);
+  // Attachments belong to the chat they were added in.
+  useEffect(() => setTemplates([]), [conversationId]);
   const [chatRuns, setChatRuns] = useState<ChatRun[]>([]);
   const [conversationTitle, setConversationTitle] = useState("");
   const [loadedConversationId, setLoadedConversationId] = useState<string>();
   const [conversationLoading, setConversationLoading] = useState(false);
   const [conversationError, setConversationError] = useState<string>();
+  const [linkedScenarioId, setLinkedScenarioId] = useState<string>();
+  // The saved scenario of each of the chat's drafts, by draft id.
+  const [draftLinks, setDraftLinks] = useState<Record<string, string>>({});
   const skipConversationLoadRef = useRef<string | undefined>(undefined);
   const editorReturnRef = useRef<{
     editedScenario?: ScenarioConfiguration;
     scenarioId?: string;
     messageId: string;
+    draftId?: string;
     generatedRun?: ChatRun;
     referenceAttachment?: ReferenceAttachment;
   } | undefined>(undefined);
@@ -597,7 +798,8 @@ export default function Home() {
         messages,
         trigger,
         messageId,
-        conversationId: conversationIdRef.current,
+        // The message names its chat: on a chat's first message the ref can still be behind the new URL.
+        conversationId: (body as { conversationId?: string } | undefined)?.conversationId ?? conversationIdRef.current,
       },
     }),
   }), []);
@@ -608,9 +810,19 @@ export default function Home() {
     onData: (part) => {
       if (part.type === "data-status") setAgentStatus(part.data.message);
     },
+    // The connection dropped mid-reply (TypeError: "network error"); the server keeps answering
+    // and saves the reply, so wait for it as for a reopened chat.
+    onError: (chatError) => {
+      if (chatError instanceof TypeError && conversationIdRef.current) setIsAwaitingResponse(true);
+    },
   });
   const [isAwaitingResponse, setIsAwaitingResponse] = useState(false);
+  // The last message was saved but the server is no longer answering it (for example it restarted).
+  const [unanswered, setUnanswered] = useState(false);
   const isThinking = status === "submitted" || status === "streaming" || isAwaitingResponse;
+  const newestCardMessage = newestCards(messages);
+  const lastUserIndex = messages.map((message) => message.role).lastIndexOf("user");
+  const latestDraft = latestScenarios(messages);
 
   useEffect(() => {
     const returnState = location.state as {
@@ -618,29 +830,38 @@ export default function Home() {
       editedScenario?: ScenarioConfiguration;
       scenarioId?: string;
       messageId?: string;
+      draftId?: string;
       generatedRun?: ChatRun;
       referenceAttachment?: ReferenceAttachment;
     } | null;
     if (returnState?.schemaSource) {
-      setSource(returnState.schemaSource);
+      attachSource(returnState.schemaSource);
       navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
       return;
     }
     if (!returnState?.messageId || (!returnState.editedScenario && !returnState.generatedRun)) return;
     editorReturnRef.current = { ...returnState, messageId: returnState.messageId };
     navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
-  }, [location.key, location.pathname, location.search, location.state, navigate]);
+  }, [attachSource, location.key, location.pathname, location.search, location.state, navigate]);
 
   useEffect(() => {
     const returnState = editorReturnRef.current;
     if (!returnState || (conversationId && loadedConversationId !== conversationId)) return;
     const savedId = returnState.scenarioId ?? returnState.generatedRun?.scenarioId;
+    // Only the card the editor was opened from changes; a reply can hold several scenarios.
+    const draftId = returnState.draftId;
+    const isEditedCard = (partId?: string) => !draftId || draftIdOf(partId) === draftId;
+    if (savedId && draftId) setDraftLinks((links) => ({ ...links, [draftId]: savedId }));
     setMessages((currentMessages) => currentMessages.map((message) => message.id === returnState.messageId
       ? {
           ...message,
-          metadata: savedId ? { ...message.metadata, scenarioId: savedId } : message.metadata,
+          metadata: savedId
+            ? draftId && draftId !== MAIN_DRAFT
+              ? { ...message.metadata, scenarioIds: { ...message.metadata?.scenarioIds, [draftId]: savedId } }
+              : { ...message.metadata, scenarioId: savedId }
+            : message.metadata,
           parts: returnState.editedScenario
-            ? message.parts.map((part) => part.type === "data-scenario" ? { ...part, data: returnState.editedScenario! } : part)
+            ? message.parts.map((part) => part.type === "data-scenario" && isEditedCard(part.id) ? { ...part, data: returnState.editedScenario! } : part)
             : message.parts,
         }
       : message));
@@ -666,15 +887,20 @@ export default function Home() {
     }
 
     setReferenceAttachment(undefined);
+    setTemplates([]);
     stop();
     setIsAwaitingResponse(false);
+    setUnanswered(false);
     setConversationError(undefined);
     if (!conversationId) {
       setConversationLoading(false);
       setConversationTitle("");
       setLoadedConversationId(undefined);
+      setLinkedScenarioId(undefined);
+      setDraftLinks({});
       conversationIdRef.current = undefined;
       persistedSnapshotRef.current = "";
+      setSource(readNewChatSchema());
 
       // Bring forward the last tab-local transcript once so the new durable
       // history feature does not discard an in-progress pre-history chat.
@@ -700,7 +926,7 @@ export default function Home() {
           setMessages(legacyMessages);
           setLoadedConversationId(conversation.id);
           conversationIdRef.current = conversation.id;
-          persistedSnapshotRef.current = JSON.stringify({ title: conversation.title, messages: [], runs: [], scenarioDraft: undefined });
+          persistedSnapshotRef.current = JSON.stringify({ messages: [], runs: [], scenarioDraft: undefined, schemaSource: null });
           sessionStorage.setItem("syda:legacy-chat-migrated", "true");
           sessionStorage.removeItem("syda:chat-messages");
           sessionStorage.removeItem("syda:chat-runs");
@@ -718,6 +944,8 @@ export default function Home() {
 
     setConversationLoading(true);
     setLoadedConversationId(undefined);
+    setLinkedScenarioId(undefined);
+    setSource(null);
     void fetch(`/api/conversations/${conversationId}`)
       .then(async (response) => {
         if (!response.ok) throw new Error(response.status === 404 ? "Chat not found." : `Could not load chat (${response.status}).`);
@@ -725,38 +953,25 @@ export default function Home() {
       })
       .then((conversation) => {
         if (!active) return;
-        const restoredMessages = [...conversation.messages] as SydaMessage[];
+        let restoredMessages = [...conversation.messages] as SydaMessage[];
         const lastMsg = restoredMessages.length > 0 ? restoredMessages[restoredMessages.length - 1] : null;
-        setIsAwaitingResponse(lastMsg?.role === "user");
-        if (conversation.scenarioDraft) {
-          let assistantIndex = -1;
-          for (let index = restoredMessages.length - 1; index >= 0; index -= 1) {
-            if (restoredMessages[index].role === "assistant") {
-              assistantIndex = index;
-              break;
-            }
-          }
-          const assistantMessage = assistantIndex >= 0
-            ? restoredMessages[assistantIndex]
-            : { id: crypto.randomUUID(), role: "assistant" as const, parts: [] };
-          const scenarioPart = { type: "data-scenario" as const, id: "scenario", data: conversation.scenarioDraft };
-          const parts = assistantMessage.parts.filter((part) => part.type !== "data-scenario") as SydaMessage["parts"];
-          parts.push(scenarioPart as SydaMessage["parts"][number]);
-          const restoredAssistant = { ...assistantMessage, parts } as SydaMessage;
-          if (assistantIndex >= 0) restoredMessages[assistantIndex] = restoredAssistant;
-          else restoredMessages.push(restoredAssistant);
-        }
+        setIsAwaitingResponse(lastMsg?.role === "user" && conversation.answering !== false);
+        setUnanswered(lastMsg?.role === "user" && conversation.answering === false);
+        restoredMessages = applySavedDrafts(restoredMessages, conversation);
         const restoredRuns = conversation.runs ?? [];
+        setLinkedScenarioId(conversation.scenarioId ?? undefined);
+        setDraftLinks(Object.fromEntries((conversation.scenarioDrafts ?? []).filter((draft) => draft.scenarioId).map((draft) => [draft.draftId, draft.scenarioId as string])));
+        setSource(conversation.schemaSource ?? null);
         setConversationTitle(conversation.title);
         setMessages(restoredMessages);
         setChatRuns(restoredRuns);
         setLoadedConversationId(conversation.id);
         conversationIdRef.current = conversation.id;
         persistedSnapshotRef.current = JSON.stringify({
-          title: conversation.title,
           messages: restoredMessages,
           runs: restoredRuns,
           scenarioDraft: conversation.scenarioDraft ?? undefined,
+          schemaSource: conversation.schemaSource ?? null,
         });
       })
       .catch((loadError) => {
@@ -765,6 +980,10 @@ export default function Home() {
       .finally(() => { if (active) setConversationLoading(false); });
     return () => { active = false; };
   }, [conversationId, navigate, setMessages, stop]);
+
+  useEffect(() => onChatRenamed(({ id, title }) => {
+    if (id === conversationIdRef.current) setConversationTitle(title);
+  }), []);
 
   useEffect(() => {
     if (!conversationId || !isAwaitingResponse) return;
@@ -775,35 +994,23 @@ export default function Home() {
           if (!response.ok) return;
           const conversation = await response.json() as SavedConversation;
           if (!active) return;
-          const restoredMessages = [...conversation.messages] as SydaMessage[];
+          let restoredMessages = [...conversation.messages] as SydaMessage[];
           const lastMsg = restoredMessages.length > 0 ? restoredMessages[restoredMessages.length - 1] : null;
-          if (lastMsg?.role === "assistant") {
+          if (lastMsg?.role === "user" && conversation.answering === false) {
             setIsAwaitingResponse(false);
-            if (conversation.scenarioDraft) {
-              let assistantIndex = -1;
-              for (let index = restoredMessages.length - 1; index >= 0; index -= 1) {
-                if (restoredMessages[index].role === "assistant") {
-                  assistantIndex = index;
-                  break;
-                }
-              }
-              const assistantMessage = assistantIndex >= 0
-                ? restoredMessages[assistantIndex]
-                : { id: crypto.randomUUID(), role: "assistant" as const, parts: [] };
-              const scenarioPart = { type: "data-scenario" as const, id: "scenario", data: conversation.scenarioDraft };
-              const parts = assistantMessage.parts.filter((part) => part.type !== "data-scenario") as SydaMessage["parts"];
-              parts.push(scenarioPart as SydaMessage["parts"][number]);
-              const restoredAssistant = { ...assistantMessage, parts } as SydaMessage;
-              if (assistantIndex >= 0) restoredMessages[assistantIndex] = restoredAssistant;
-              else restoredMessages.push(restoredAssistant);
-            }
+            setUnanswered(true);
+            clearError();
+          } else if (lastMsg?.role === "assistant") {
+            setIsAwaitingResponse(false);
+            clearError();
+            restoredMessages = applySavedDrafts(restoredMessages, conversation);
             setMessages(restoredMessages);
             setChatRuns(conversation.runs ?? []);
             persistedSnapshotRef.current = JSON.stringify({
-              title: conversation.title,
               messages: restoredMessages,
               runs: conversation.runs ?? [],
               scenarioDraft: conversation.scenarioDraft ?? undefined,
+              schemaSource: conversation.schemaSource ?? null,
             });
             window.dispatchEvent(new Event("syda:conversations-changed"));
           }
@@ -814,11 +1021,12 @@ export default function Home() {
       active = false;
       clearInterval(interval);
     };
-  }, [conversationId, isAwaitingResponse, setMessages]);
+  }, [clearError, conversationId, isAwaitingResponse, setMessages]);
 
   useEffect(() => {
     if (!conversationId || loadedConversationId !== conversationId || status === "streaming") return;
-    const payload = { title: conversationTitle, messages, runs: chatRuns, scenarioDraft: latestScenario };
+    // Not the name: a chat open in another tab would put its old one back after a rename.
+    const payload = { messages, runs: chatRuns, scenarioDraft: latestScenario, schemaSource: source };
     const snapshot = JSON.stringify(payload);
     if (snapshot === persistedSnapshotRef.current) return;
     saveQueueRef.current = saveQueueRef.current
@@ -837,18 +1045,21 @@ export default function Home() {
       .catch((saveError) => {
         setConversationError(saveError instanceof Error ? saveError.message : "Could not save chat history.");
       });
-  }, [chatRuns, conversationId, conversationTitle, latestScenario, loadedConversationId, messages, status]);
+  }, [chatRuns, conversationId, latestScenario, loadedConversationId, messages, source, status]);
 
   useEffect(() => () => {
     stop();
   }, [stop]);
 
   const submitPrompt = async (promptOverride?: string) => {
-    const text = (typeof promptOverride === "string" ? promptOverride : prompt).trim();
+    const typed = (typeof promptOverride === "string" ? promptOverride : prompt).trim();
+    const attached = typeof promptOverride === "string" ? [] : templates;
+    const text = typed || (attached.length ? "Add this template as a document." : "");
     if (!text || isThinking || conversationLoading || (conversationId && loadedConversationId !== conversationId)) return;
 
     setConversationError(undefined);
     setAgentStatus(undefined);
+    let chatId = conversationId;
     if (!conversationId) {
       try {
         const response = await fetch("/api/conversations", {
@@ -860,10 +1071,13 @@ export default function Home() {
         const conversation = await response.json() as SavedConversation;
         skipConversationLoadRef.current = conversation.id;
         conversationIdRef.current = conversation.id;
+        chatId = conversation.id;
         setConversationTitle(conversation.title);
         setChatRuns([]);
         setLoadedConversationId(conversation.id);
-        persistedSnapshotRef.current = JSON.stringify({ title: conversation.title, messages: [], runs: [], scenarioDraft: undefined });
+        persistedSnapshotRef.current = JSON.stringify({ messages: [], runs: [], scenarioDraft: undefined, schemaSource: null });
+        // The chat now saves its tables on the server.
+        writeNewChatSchema(null);
         window.dispatchEvent(new Event("syda:conversations-changed"));
         navigate(`/app/${conversation.id}`, { replace: true });
       } catch (createError) {
@@ -872,21 +1086,26 @@ export default function Home() {
       }
     }
 
-    if (conversationId && isUntitledConversation(conversationTitle) && !isUntitledConversation(text)) {
-      setConversationTitle(titleForPrompt(text));
+    // A chat that began with "hi" takes its name from the first real request; one you named keeps it.
+    if (conversationId && (!conversationTitle || conversationTitle === UNTITLED) && titleForPrompt(text) !== UNTITLED) {
+      await renameChat(conversationId, titleForPrompt(text)).catch(() => {});
     }
 
     const referenceContext = referenceAttachment
       ? `\n\nAttached reference schema (${referenceAttachment.fileName}): ${referenceAttachment.schemaSummary}. Reference rows will be supplied separately during generation.`
       : "";
     setPrompt("");
+    setTemplates((current) => current.filter((template) => !attached.includes(template)));
+    setJustAttached(false);
     clearError();
     const promptWithReference = `${text}${referenceContext}`;
-    await sendMessage({ text: source ? `${promptWithReference}\n\nDatabase schema context (${source.name}; structure only, output CSV):\n${JSON.stringify(source.schemas)}` : promptWithReference });
+    const files = attached.map((template) => ({ type: "file" as const, mediaType: template.mediaType, filename: template.filename, url: template.url }));
+    await sendMessage({ text: source ? `${promptWithReference}\n\nDatabase schema context (${source.name}; read from the database: structure, comments, approximate row counts and, when the connection allows it, example values; output CSV):\n${JSON.stringify(source.schemas)}` : promptWithReference, ...(files.length ? { files } : {}) }, { body: { conversationId: chatId } });
   };
 
   const startNewScenario = () => {
     setSource(null);
+    writeNewChatSchema(null);
     setReferenceAttachment(undefined);
     stop();
     setIsAwaitingResponse(false);
@@ -895,34 +1114,69 @@ export default function Home() {
     setChatRuns([]);
     setConversationTitle("");
     setLoadedConversationId(undefined);
+    setLinkedScenarioId(undefined);
+    setDraftLinks({});
     setConversationError(undefined);
     conversationIdRef.current = undefined;
     persistedSnapshotRef.current = "";
     navigate("/app");
   };
 
-  const saveMessageScenario = async (scenario: ScenarioConfiguration, messageId: string) => {
-    const savedId = messages.find((message) => message.id === messageId)?.metadata?.scenarioId;
-    const id = await saveScenario(scenario, savedId);
+  /** The saved copy of one of the chat's scenarios, when there is one. Never borrows another draft's. */
+  const savedScenarioId = (messageId: string, draftId: string): string | undefined =>
+    draftLinks[draftId]
+      ?? messages.map((message) => message.metadata?.scenarioIds?.[draftId]).filter(Boolean).at(-1)
+      ?? (draftId === MAIN_DRAFT
+        ? messages.find((message) => message.id === messageId)?.metadata?.scenarioId
+          ?? linkedScenarioId
+          ?? messages.map((message) => message.metadata?.scenarioId).filter(Boolean).at(-1)
+        : undefined);
+
+  const saveMessageScenario = async (scenario: ScenarioConfiguration, messageId: string, draftId: string = MAIN_DRAFT) => {
+    // Later replies about the same scenario update the copy it already saved instead of making another.
+    const savedId = savedScenarioId(messageId, draftId);
+    const id = await saveScenario(scenario, savedId, fetch, conversationIdRef.current, draftId);
+    setDraftLinks((links) => ({ ...links, [draftId]: id }));
+    if (draftId === MAIN_DRAFT) setLinkedScenarioId(id);
     window.dispatchEvent(new Event("syda:scenarios-changed"));
     if (id !== savedId) {
       setMessages((currentMessages) => currentMessages.map((message) => message.id === messageId
-        ? { ...message, metadata: { ...message.metadata, scenarioId: id } }
+        ? {
+            ...message,
+            metadata: draftId === MAIN_DRAFT
+              ? { ...message.metadata, scenarioId: id }
+              : { ...message.metadata, scenarioIds: { ...message.metadata?.scenarioIds, [draftId]: id } },
+          }
         : message));
     }
     return id;
   };
 
-  const openEditor = async (scenario: ScenarioConfiguration, messageId: string) => {
+  /** Put back the checks and evaluation settings a reply changed, on the server and on the card. */
+  const undoTestChanges = async (messageId: string, draftId: string, scenario: ScenarioConfiguration, before: EvaluationChanges["before"]) => {
+    const restored = undoEvaluationChanges(scenario, before as Parameters<typeof undoEvaluationChanges>[1]);
+    const id = conversationIdRef.current;
+    if (id) {
+      const response = await fetch(`/api/conversations/${encodeURIComponent(id)}/drafts/${encodeURIComponent(draftId)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(restored),
+      });
+      if (!response.ok) throw new Error(`Could not undo the changes (${response.status}).`);
+    }
+    setMessages((current) => withUndoneChanges(current, messageId, draftId, restored));
+  };
+
+  const openEditor = async (scenario: ScenarioConfiguration, messageId: string, draftId: string = MAIN_DRAFT) => {
     // ponytail: the editor hands scenarioId back on return; leaving it with browser Back loses that link for a first save.
-    const id = await saveMessageScenario(scenario, messageId);
+    const id = await saveMessageScenario(scenario, messageId, draftId);
     const returnTo = conversationId ? `/app/${conversationId}` : "/app";
-    navigate(`/scenarios/${id}?returnTo=${encodeURIComponent(returnTo)}&messageId=${encodeURIComponent(messageId)}`, {
+    navigate(`/scenarios/${id}?returnTo=${encodeURIComponent(returnTo)}&messageId=${encodeURIComponent(messageId)}&draftId=${encodeURIComponent(draftId)}`, {
       state: { referenceAttachment },
     });
   };
 
-  const startGeneration = async (scenario: ScenarioConfiguration, messageId: string) => {
+  const startGeneration = async (scenario: ScenarioConfiguration, messageId: string, draftId: string = MAIN_DRAFT) => {
     const validationResponse = await fetch("/api/validate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -932,7 +1186,7 @@ export default function Home() {
     const validation = await validationResponse.json() as { valid: boolean; schema_errors?: string[] };
     if (!validation.valid) throw new Error(validation.schema_errors?.join(" ") || "Fix the scenario before generating.");
 
-    const scenarioId = await saveMessageScenario(scenario, messageId);
+    const scenarioId = await saveMessageScenario(scenario, messageId, draftId);
 
     try {
       const response = await fetch("/api/generate", {
@@ -949,7 +1203,7 @@ export default function Home() {
         throw new Error(body?.detail ?? `Could not start generation (${response.status}).`);
       }
       const job = await response.json() as { jobId: string };
-      setChatRuns((runs) => [...runs, { messageId, jobId: job.jobId, scenarioId, scenario }]);
+      setChatRuns((runs) => [...runs, { messageId, jobId: job.jobId, scenarioId, scenario, draftId }]);
     } catch (error) {
       throw new Error(`The scenario was saved, but generation could not start. ${error instanceof Error ? error.message : "Try again from the scenario editor."}`);
     }
@@ -966,21 +1220,21 @@ export default function Home() {
           <main className="relative flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-5 py-12">
             <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_38%,oklch(0.96_0.025_265),transparent_38%)] dark:bg-[radial-gradient(circle_at_50%_38%,oklch(0.24_0.03_265),transparent_42%)]" />
             <div className="relative flex w-full max-w-2xl flex-col items-center">
-              <div className="mb-5 flex size-10 items-center justify-center border bg-card shadow-sm">
-                <HugeiconsIcon icon={SparklesIcon} strokeWidth={1.8} />
-              </div>
+              <SydaMark className="mb-5 size-10 text-link" />
               <h1 className="max-w-lg text-center text-3xl font-semibold tracking-[-0.035em] sm:text-4xl">What should we generate?</h1>
               <p className="mb-8 mt-3 max-w-md text-center text-sm leading-6 text-muted-foreground">
                 Describe the entities, relationships, constraints, and edge cases. Syda will turn them into a testable scenario.
               </p>
-              <PromptComposer disabled={isThinking || conversationLoading || (!!conversationId && loadedConversationId !== conversationId)} isLoading={isThinking} onChange={setPrompt} onReferenceAttachment={setReferenceAttachment} onSubmit={submitPrompt} onStop={() => { stop(); setIsAwaitingResponse(false); }} referenceFileName={referenceAttachment?.fileName} value={prompt} />
-              <div className="mt-5 flex flex-wrap justify-center gap-2">
-                {promptSuggestions.map((suggestion) => (
+              <PromptComposer disabled={isThinking || conversationLoading || (!!conversationId && loadedConversationId !== conversationId)} isLoading={isThinking} onChange={setPrompt} onReferenceAttachment={setReferenceAttachment} templates={templates} onTemplate={(template) => setTemplates((current) => [...current, template])} onRemoveTemplate={(id) => setTemplates((current) => current.filter((template) => template.id !== id))} onSubmit={submitPrompt} onStop={() => { stop(); setIsAwaitingResponse(false); }} referenceFileName={referenceAttachment?.fileName} schemaSourceLabel={source ? `${source.name} · ${Object.keys(source.schemas).length} ${Object.keys(source.schemas).length === 1 ? "table" : "tables"}` : undefined} onClearSchemaSource={() => attachSource(null)} onSchemaSource={attachSource} value={prompt} />
+              <div aria-label="Suggested prompts" className="mt-5 flex flex-wrap justify-center gap-2" role="group">
+                {(source ? databasePrompts(Object.keys(source.schemas)) : promptSuggestions).map((suggestion) => (
                   <Button key={suggestion.label} onClick={() => setPrompt(suggestion.prompt)} size="sm" type="button" variant="outline">
                     {suggestion.label}
                   </Button>
                 ))}
+                {!source && <DatabaseMenu disabled={isThinking || conversationLoading} label="Start from my database" onError={setDatabaseError} onSchema={attachSource} side="bottom" />}
               </div>
+              {databaseError && <StatusMessage tone="destructive" className="mt-3">{databaseError}</StatusMessage>}
             </div>
           </main>
         ) : (
@@ -994,21 +1248,27 @@ export default function Home() {
                         .filter((part) => part.type === "text")
                         .map((part) => part.text)
                         .join("");
-                      const scenarioPart = message.parts.find((part) => part.type === "data-scenario");
-                      const candidateScenario = scenarioPart?.data;
-                      const scenario = candidateScenario
-                        && candidateScenario.workflow?.length >= 2
-                        && candidateScenario.rules?.length > 0
-                        && Object.keys(candidateScenario.schemas ?? {}).length > 0
-                        ? candidateScenario
-                        : undefined;
+                      // A reply can hold several scenarios (one card each) and a brainstormed shortlist.
+                      const scenarioCards = message.parts.flatMap((part) => part.type === "data-scenario"
+                        && part.data?.workflow?.length >= 2
+                        && part.data.rules?.length > 0
+                        && Object.keys(part.data.schemas ?? {}).length > 0
+                        ? [{ draftId: draftIdOf(part.id), scenario: part.data }]
+                        : []);
+                      const scenario = scenarioCards[0]?.scenario;
+                      const shortlist = message.parts.find((part) => part.type === "data-shortlist")?.data.ideas;
+                      const runsFor = (draftId?: string) => chatRuns.filter((run) => run.messageId === message.id
+                        && (draftId === undefined || (run.draftId ?? scenarioCards[0]?.draftId) === draftId));
+                      const sourceName = messages.slice(0, index).reverse().find(item => item.role === "user")?.parts.filter(part => part.type === "text").map(part => part.text).join(" ").match(/Database schema context \(([^;]*); [^)]*output CSV\):/)?.[1] ?? "Chat instructions";
                       const isStreamingThis = status === "streaming" && index === messages.length - 1 && message.role === "assistant";
 
                       return (
                         <MessageScrollerItem
                           key={message.id}
                           messageId={message.id}
-                          scrollAnchor={message.role === "user"}
+                          // Only the newest message you sent anchors the view: when a reply replaces "Thinking…",
+                          // the scroller otherwise jumps to the oldest user message it hasn't shown yet.
+                          scrollAnchor={message.role === "user" && index === lastUserIndex}
                         >
                           <Message align={message.role === "user" ? "end" : "start"}>
                             {message.role === "assistant" && (
@@ -1018,8 +1278,15 @@ export default function Home() {
                               </MessageAvatar>
                             )}
                             <MessageContent>
-                              <Bubble align={message.role === "user" ? "end" : "start"} className={scenario ? "w-full" : undefined} variant={message.role === "user" ? "secondary" : "ghost"}>
-                                <BubbleContent className={scenario ? "w-full" : undefined}>
+                              <Bubble align={message.role === "user" ? "end" : "start"} className={scenario || shortlist ? "w-full" : undefined} variant={message.role === "user" ? "secondary" : "ghost"}>
+                                <BubbleContent className={scenario || shortlist ? "w-full" : undefined}>
+                                  {message.role === "user" && message.parts.some((part) => part.type === "file") && (
+                                    <ul aria-label="Attached templates" className="mb-2 flex flex-wrap justify-end gap-1.5">
+                                      {message.parts.flatMap((part, partIndex) => part.type === "file" ? [
+                                        <li key={partIndex} className="max-w-full truncate rounded-md border bg-card px-2 py-1 text-xs font-medium">Template: {part.filename ?? "document"}</li>,
+                                      ] : [])}
+                                    </ul>
+                                  )}
                                   <CleanMessageText
                                     text={text}
                                     isStreaming={isStreamingThis}
@@ -1027,16 +1294,37 @@ export default function Home() {
                                     hasScenario={Boolean(scenario)}
                                   />
                                   <div className="flex flex-col gap-6">
-                                    {scenario && (
-                                      <ScenarioCard
-                                        sourceName={messages.slice(0, index).reverse().find(item => item.role === "user")?.parts.filter(part => part.type === "text").map(part => part.text).join(" ").match(/Database schema context \((.*); structure only, output CSV\):/)?.[1] ?? "Chat instructions"}
-                                        messageId={message.id}
-                                        onEdit={openEditor}
-                                        onGenerate={(nextScenario) => startGeneration(nextScenario, message.id)}
-                                        scenario={scenario}
+                                    {scenarioCards.map((card) => (
+                                      <Fragment key={card.draftId}>
+                                        <ScenarioCard
+                                          sourceName={sourceName}
+                                          messageId={message.id}
+                                          onEdit={(nextScenario, messageId) => openEditor(nextScenario, messageId, card.draftId)}
+                                          onGenerate={(nextScenario) => startGeneration(nextScenario, message.id, card.draftId)}
+                                          scenario={card.scenario}
+                                          savedId={savedScenarioId(message.id, card.draftId)}
+                                          superseded={newestCardMessage[card.draftId] !== message.id}
+                                          onAddCheck={() => setPrompt("Add a check that ")}
+                                        />
+                                        {message.parts.map((part) => part.type === "data-evaluation-changes" && part.data?.draftId === card.draftId ? (
+                                          <EvaluationChangeList
+                                            canUndo={newestCardMessage[card.draftId] === message.id}
+                                            changes={part.data}
+                                            key={part.id ?? card.draftId}
+                                            onUndo={() => undoTestChanges(message.id, card.draftId, card.scenario, part.data.before)}
+                                          />
+                                        ) : null)}
+                                        {runsFor(card.draftId).map((run) => <GenerationRunCard currentScenario={latestDraft[card.draftId]} key={run.jobId} run={run} />)}
+                                      </Fragment>
+                                    ))}
+                                    {scenarioCards.length === 0 && runsFor().map((run) => <GenerationRunCard key={run.jobId} run={run} />)}
+                                    {shortlist && shortlist.length > 0 && (
+                                      <ScenarioShortlist
+                                        disabled={index !== messages.length - 1 || isThinking}
+                                        ideas={shortlist}
+                                        onCreate={(picked) => void submitPrompt(shortlistRequest(picked))}
                                       />
                                     )}
-                                    {chatRuns.filter((run) => run.messageId === message.id).map((run) => <GenerationRunCard key={run.jobId} run={run} />)}
                                   </div>
                                 </BubbleContent>
                               </Bubble>
@@ -1045,6 +1333,14 @@ export default function Home() {
                         </MessageScrollerItem>
                       );
                     })}
+                    {unanswered && status === "ready" && !isAwaitingResponse && messages.at(-1)?.role === "user" && (
+                      <MessageScrollerItem messageId="unanswered-note" scrollAnchor>
+                        <StatusMessage tone="warning">
+                          This message didn’t get a reply; the server may have restarted while answering.{" "}
+                          <button className="font-semibold text-link underline decoration-[1.5px] underline-offset-3" onClick={() => setPrompt(typedText(messages.at(-1)))} type="button">Put it back in the message box</button> to send it again.
+                        </StatusMessage>
+                      </MessageScrollerItem>
+                    )}
                     {(status === "submitted" || isAwaitingResponse) && (
                       <MessageScrollerItem messageId="thinking-indicator" scrollAnchor>
                           <Message align="start">
@@ -1070,10 +1366,19 @@ export default function Home() {
             </MessageScrollerProvider>
             <div className="shrink-0 border-t bg-background px-5 py-4">
               <div className="mx-auto w-full max-w-3xl">
+                {source && justAttached && !prompt.trim() && !isThinking && (
+                  <div aria-label={`Suggested prompts for ${source.name}`} className="mb-3 flex flex-wrap gap-2" role="group">
+                    {databasePrompts(Object.keys(source.schemas)).map((suggestion) => (
+                      <Button key={suggestion.label} onClick={() => setPrompt(suggestion.prompt)} size="sm" type="button" variant="outline">
+                        {suggestion.label}
+                      </Button>
+                    ))}
+                  </div>
+                )}
                 <div className="flex items-end gap-2">
-                  <PromptComposer compact disabled={isThinking || conversationLoading || (!!conversationId && loadedConversationId !== conversationId)} isLoading={isThinking} onChange={setPrompt} onReferenceAttachment={setReferenceAttachment} onSubmit={submitPrompt} onStop={() => { stop(); setIsAwaitingResponse(false); }} referenceFileName={referenceAttachment?.fileName} value={prompt} />
+                  <PromptComposer compact disabled={isThinking || conversationLoading || (!!conversationId && loadedConversationId !== conversationId)} isLoading={isThinking} onChange={setPrompt} onReferenceAttachment={setReferenceAttachment} templates={templates} onTemplate={(template) => setTemplates((current) => [...current, template])} onRemoveTemplate={(id) => setTemplates((current) => current.filter((template) => template.id !== id))} onSubmit={submitPrompt} onStop={() => { stop(); setIsAwaitingResponse(false); }} referenceFileName={referenceAttachment?.fileName} schemaSourceLabel={source ? `${source.name} · ${Object.keys(source.schemas).length} ${Object.keys(source.schemas).length === 1 ? "table" : "tables"}` : undefined} onClearSchemaSource={() => attachSource(null)} onSchemaSource={attachSource} value={prompt} />
                 </div>
-                {error && <p className="mt-2 text-xs text-destructive">{error.message}</p>}
+                {error && !isAwaitingResponse && <p className="mt-2 text-xs text-destructive">{error.message}</p>}
               </div>
             </div>
           </main>

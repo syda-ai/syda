@@ -390,3 +390,114 @@ class TestEdgeCases(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestRicherMetadata(unittest.TestCase):
+    """Sizes, CHECK ranges, defaults, row counts and opt-in example values."""
+
+    def setUp(self):
+        self.engine = make_engine([
+            """CREATE TABLE policy (
+                policy_id INTEGER PRIMARY KEY,
+                plan_code VARCHAR(12) NOT NULL DEFAULT 'BASIC',
+                holder_name VARCHAR(80),
+                premium NUMERIC(10, 2) CHECK (premium > 0),
+                deductible INTEGER CHECK (deductible >= 0 AND deductible <= 5000),
+                dependents INTEGER CHECK (dependents BETWEEN 0 AND 8),
+                risk INTEGER CHECK (risk > 0 OR risk IS NULL),
+                status TEXT CHECK (status IN ('active', 'lapsed')),
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""",
+            *[f"INSERT INTO policy (policy_id, plan_code, holder_name, premium, deductible, status) VALUES "
+              f"({i}, '{['GOLD', 'SILVER', 'BASIC'][i % 3]}', 'Person {i}', 10.5, 100, 'active')" for i in range(1, 31)],
+            "CREATE TABLE note_log (id INTEGER PRIMARY KEY, body VARCHAR(20))",
+            *[f"INSERT INTO note_log (id, body) VALUES ({i}, 'text {i}')" for i in range(1, 41)],
+        ])
+        self.loader = DatabaseSchemaLoader(self.engine)
+
+    def test_text_length_and_decimal_places(self):
+        policy = self.loader.load_schemas()["policy"]
+        self.assertEqual(policy["plan_code"]["max_length"], 12)
+        self.assertEqual(policy["premium"]["constraints"]["decimals"], 2)
+
+    def test_check_ranges_become_min_and_max(self):
+        policy = self.loader.load_schemas()["policy"]
+        # premium > 0 on NUMERIC(10, 2): the smallest allowed value is 0.01, not 0.
+        self.assertEqual(policy["premium"]["constraints"]["min"], 0.01)
+        self.assertEqual(policy["deductible"]["constraints"], {"min": 0, "max": 5000})
+        self.assertEqual(policy["dependents"]["constraints"], {"min": 0, "max": 8})
+        self.assertNotIn("constraints", policy["risk"])  # OR: not a plain bound
+        self.assertEqual(policy["status"]["enum"], ["active", "lapsed"])
+
+    def test_defaults_are_described(self):
+        policy = self.loader.load_schemas()["policy"]
+        self.assertEqual(policy["plan_code"]["description"], "Database default: 'BASIC'.")
+        self.assertEqual(policy["created_at"]["description"], "Database default: the current date and time.")
+        self.assertNotIn("description", policy["policy_id"])
+
+    def test_numeric_limits_reach_the_generator(self):
+        from syda.schema_loader import SchemaLoader
+        _, metadata, *_ = SchemaLoader()._load_dict_schema(self.loader.load_schemas()["policy"])
+        self.assertEqual(metadata["deductible"]["constraints"], {"min": 0, "max": 5000})
+        self.assertEqual(metadata["plan_code"]["constraints"]["max_length"], 12)
+
+    def test_no_example_values_unless_asked(self):
+        policy = self.loader.load_schemas()["policy"]
+        self.assertNotIn("Values in the database", policy["plan_code"].get("description", ""))
+
+    def test_example_values_from_short_lists_only(self):
+        schemas = self.loader.load_schemas(example_values=True)
+        policy = schemas["policy"]
+        self.assertIn("Values in the database, most common first: ", policy["plan_code"]["description"])
+        for code in ("GOLD", "SILVER", "BASIC"):
+            self.assertIn(code, policy["plan_code"]["description"])
+        self.assertTrue(policy["plan_code"]["description"].startswith("Database default: 'BASIC'."))
+        self.assertNotIn("description", policy["holder_name"])  # looks personal: never read
+        self.assertNotIn("Values", policy["status"].get("description", ""))  # already a fixed list
+        self.assertNotIn("description", schemas["note_log"]["body"])  # 40 distinct values: not a short list
+
+    def test_rows_are_counted_when_the_database_keeps_no_estimate(self):
+        schemas = self.loader.load_schemas(row_counts=True)  # SQLite keeps no approximate counts
+        self.assertEqual(schemas["policy"]["__row_count__"], 30)
+        self.assertEqual(schemas["note_log"]["__row_count__"], 40)
+
+    def test_counting_stops_at_the_limit(self):
+        from unittest import mock
+        with mock.patch("syda.db_schema_loader.EXACT_COUNT_LIMIT", 25):
+            schemas = self.loader.load_schemas(row_counts=True)
+        self.assertEqual(schemas["policy"]["__row_count__"], 25)
+        self.assertEqual(schemas["note_log"]["__row_count__"], 25)
+
+    def test_no_row_counts_unless_asked(self):
+        self.assertNotIn("__row_count__", self.loader.load_schemas()["policy"])
+
+    def test_row_counts_from_database_statistics(self):
+        from unittest import mock
+        with mock.patch.dict("syda.db_schema_loader._ROW_COUNT_QUERIES", {"sqlite": "SELECT 'POLICY', 1200 UNION ALL SELECT 'note_log', -1"}):
+            schemas = self.loader.load_schemas(row_counts=True)
+        self.assertEqual(schemas["policy"]["__row_count__"], 1200)
+        self.assertEqual(list(schemas["policy"])[0], "__row_count__")
+        self.assertEqual(schemas["note_log"]["__row_count__"], 40)  # -1: never analysed, so counted
+
+    def test_an_estimate_of_zero_is_checked(self):
+        from unittest import mock
+        with mock.patch.dict("syda.db_schema_loader._ROW_COUNT_QUERIES", {"sqlite": "SELECT 'policy', 0"}):
+            schemas = self.loader.load_schemas(row_counts=True)
+        self.assertEqual(schemas["policy"]["__row_count__"], 30)  # older PostgreSQL reports 0 before ANALYZE
+
+
+class TestCheckRangeParsing(unittest.TestCase):
+    def test_postgres_style_text(self):
+        from syda.db_schema_loader import _check_ranges
+        self.assertEqual(_check_ranges("(amount > (0)::numeric)"), {"amount": {"strict_min": 0.0}})
+        self.assertEqual(_check_ranges("((age >= 18) AND (age <= 120))"), {"age": {"min": 18.0, "max": 120.0}})
+        self.assertEqual(_check_ranges("(100 >= score)"), {"score": {"max": 100.0}})
+        self.assertEqual(_check_ranges("(`qty` > 0)"), {"qty": {"strict_min": 0.0}})
+        self.assertEqual(_check_ranges("(end_date > start_date)"), {})
+        self.assertEqual(_check_ranges("(length(code) = 5)"), {})
+
+    def test_defaults(self):
+        from syda.db_schema_loader import _clean_default
+        self.assertEqual(_clean_default("'pending'::character varying"), "'pending'")
+        self.assertIsNone(_clean_default("nextval('orders_id_seq'::regclass)"))
+        self.assertEqual(_clean_default("now()"), "the current date and time")
+        self.assertEqual(_clean_default("(0)"), "0")
