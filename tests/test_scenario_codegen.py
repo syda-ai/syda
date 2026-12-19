@@ -340,3 +340,17 @@ def test_wide_rows_send_only_their_main_fields_for_free_text():
     ScenarioEngine(generator).generate(definition, instance_count=60)
     prompt = generator.prompts["Claim"]
     assert '"status"' in prompt and '"metric_59"' not in prompt
+
+
+def test_code_knows_each_rows_number_within_its_parent():
+    """Seen with Claude: line numbers were random because code couldn't tell a claim's rows apart."""
+    definition = _claims_definition()
+    definition.steps[1].records_per_instance = 2
+    generator = CodeGenerator(threshold=10)
+    ScenarioEngine(generator).generate(definition, instance_count=20)
+    call = next(call for call in generator.code_calls if call["table"] == "Claim")
+    assert call["rows"]["record_number"].tolist()[:4] == [1, 2, 1, 2]
+    assert set(call["rows"]["record_count"]) == {2}
+    assert "record_number is the row's position" in call["prompt"]
+    patients = next(call for call in generator.code_calls if call["table"] == "Patient")
+    assert "record_number" not in patients["rows"].columns

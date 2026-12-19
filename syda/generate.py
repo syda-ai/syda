@@ -1302,6 +1302,15 @@ Enforce all constraints in the function:
   - user description: if the user description above mentions a range (e.g. "quantity 1–5",
     "discount 0–20%", "price $5–$500"), treat those as min/max and enforce them in the function
 
+Functions run one column at a time, in the order the columns are listed, each over every row. So a
+function can read the columns listed before it, row.get("<column>") (empty for "semantic" ones).
+Columns that describe the same thing must agree, never be picked independently:
+  - place: pick a real city, then look up its state, postal code and area code from it (or the
+    other way round, whichever is listed first) in a dict inside the function
+  - dates and times: work out later ones from earlier ones and from the dates the row already holds
+  - amounts: totals, shares and balances follow from the amounts they are made of
+  - codes, types, names and statuses must fit each other
+
 Return valid JSON exactly:
 {{
   "functions": [{{"column": "col_name", "code": "def generate_col_name(row, col_name):\\n    import random\\n    return ..."}}],

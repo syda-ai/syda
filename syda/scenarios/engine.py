@@ -24,6 +24,7 @@ from typing import (
 )
 
 import ast
+from collections import Counter
 import random
 import re
 import pandas as pd
@@ -2259,9 +2260,15 @@ class ScenarioEngine:
     ) -> Tuple[Optional[pd.DataFrame], Dict[str, Any]]:
         """Fill what code can fill; returns (row key + those fields, the schema left for the model)."""
         fields = list(_schema_fields(schema))
+        rows = _code_context_frame(contexts, fields)
+        if "record_number" in rows.columns:
+            base_prompt += (
+                f"\n\nrecord_number is the row's position (1, 2, 3...) among the {table} rows of the same "
+                "parent and record_count is how many there are: use them for line and sequence numbers."
+            )
         try:
             frame, left, _ = self.generator.generate_columns_with_code(  # type: ignore[union-attr]
-                table, dict(schema), _code_context_frame(contexts, fields), prompt=base_prompt,
+                table, dict(schema), rows, prompt=base_prompt,
             )
         except Exception as error:  # the model or the sandbox failed: fall back to the model
             print(f"[syda] Code-gen for '{table}' failed ({error}); the model fills it row by row.")
@@ -2906,12 +2913,23 @@ def _code_context_frame(contexts: Sequence[Mapping[str, Any]], fill_fields: Sequ
 
     The row's own known values keep their names; ``scenario_path`` is the
     row's path; fields of linked records are ``<table>.<field>`` (the latest
-    record of each table).
+    record of each table). When instances have several rows of the table,
+    ``record_number`` counts them from 1 and ``record_count`` is how many there are.
     """
     fill = set(fill_fields)
     rows = []
+    totals = Counter(item.get("scenarioInstanceId") for item in contexts if item.get("scenarioInstanceId") is not None)
+    several = any(count > 1 for count in totals.values())
+    position: Counter = Counter()
     for item in contexts:
         row: Dict[str, Any] = {}
+        instance = item.get("scenarioInstanceId")
+        if several and instance is not None:
+            position[instance] += 1
+            row.update({
+                name: value for name, value in
+                (("record_number", position[instance]), ("record_count", totals[instance])) if name not in fill
+            })
         if item.get("scenarioPath") is not None:
             row["scenario_path"] = item["scenarioPath"]
         for field, value in (item.get("currentRow") or {}).items():
