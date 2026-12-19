@@ -146,6 +146,13 @@ def scenario_definition(
                 ordered_dates.setdefault(reference_table, set()).add(reference_field)
             elif reference and check.table:
                 ordered_dates.setdefault(check.table, set()).add(reference)
+    # Pairs of tables a date-order check puts in this order: ("ClaimLine", "Claim").
+    table_order = {
+        (earlier.split(".", 1)[0], later.split(".", 1)[0])
+        for check in scenario.checks if check.kind == "temporal_order"
+        for references in [[item for item in (check.chain or [check.before, check.after]) if item and "." in item]]
+        for position, earlier in enumerate(references) for later in references[position + 1:]
+    }
 
     steps = []
     for index, table in enumerate(ordered_tables):
@@ -195,8 +202,11 @@ def scenario_definition(
             event_dates[0] if event_dates else None,
         )
         # Lines of a claim or items of an order aren't later events: their dates belong to the
-        # parent's, so the plan leaves them to the generator unless a check names one.
-        if timestamp_field not in ordered and _is_detail_table(table, schemas[table]):
+        # parent's, so the plan leaves them to the generator unless a check names one. A check that
+        # puts them before a date of the parent leaves them too: the plan would time them after it.
+        parents = {parent for parent, _ in _foreign_keys(schemas[table]).values()}
+        before_parent = any((table, parent) in table_order for parent in parents)
+        if (timestamp_field not in ordered or before_parent) and _is_detail_table(table, schemas[table]):
             timestamp_field = None
         steps.append(
             ScenarioStep(

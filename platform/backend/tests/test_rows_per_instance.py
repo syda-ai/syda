@@ -202,6 +202,12 @@ def test_lines_of_a_document_are_not_timed_as_a_later_event():
     steps = {step.name: step for step in _scenario_definition(scenario, scenario.schemas or {}).steps}
     assert steps["OrderItem"].timestamp_field == "packed_date"
 
+    # Unless it comes before one of the parent's dates: the plan would put it after them.
+    base["checks"] = [{"name": "o", "kind": "temporal_order", "before": "OrderItem.packed_date", "after": "Order.order_date"}]
+    scenario = ScenarioConfiguration.model_validate(base)
+    steps = {step.name: step for step in _scenario_definition(scenario, scenario.schemas or {}).steps}
+    assert steps["OrderItem"].timestamp_field is None and steps["Order"].timestamp_field == "order_date"
+
     link = lambda parent: {"p": "foreign_key", "__foreign_keys__": {"p": f"{parent}.id"}}
     assert _is_detail_table("order_items", link("orders")) and _is_detail_table("ClaimLine", link("Claim"))
     assert not _is_detail_table("ClaimPayment", link("Claim")) and not _is_detail_table("Order", link("Customer"))
