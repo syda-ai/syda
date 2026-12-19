@@ -18,10 +18,11 @@ from fastapi.responses import StreamingResponse, FileResponse, HTMLResponse, JSO
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, load_only
 
+from syda.generate import _CODEGEN_COLUMNS
 from syda.schemas import validate_schema
 from syda.scenarios import ScenarioEngine
 from syda.scenarios._utils import _foreign_keys, _schema_fields
-from syda.scenarios.engine import _CONTEXT_RECORD_FIELDS, _request_rows
+from syda.scenarios.engine import _CONTEXT_RECORD_FIELDS, _MODEL_ROWS_PER_CODE_TABLE, _request_rows
 
 from .auth import require_authenticated
 from .. import chat_names, extensions
@@ -32,6 +33,7 @@ from ..provider_settings import resolve_provider
 from ..evaluation_changes import find_conflicts
 from ..job_queue import DATA_DIR, publish_job, output_directory, cancel_job
 from ..limits import admission_lock, admit_job, check_rows_per_job, limit
+from ..services.saved_tables import read_saved_table
 from ..services.generation import (
     _synthesize_relational_tables, _LocalTableGenerator, _scenario_schemas,
     _referential_integrity, _constraint_compliance, _temporal_consistency,
@@ -204,8 +206,8 @@ def _estimated_tokens(scenario, definition, summary) -> tuple[int, int]:
 
     A table written row by row costs one request per batch (its schema and the
     scenario prompt) plus each row's context: the fields shown of the records it
-    follows and the shared rows they pick. A table made with code costs one
-    request that writes its functions.
+    follows and the shared rows they pick. A table made with code costs the
+    requests that write its functions, plus free text for a limited number of rows.
     """
     chosen = scenario.generation
     method = chosen.method if chosen else "auto"
@@ -231,8 +233,15 @@ def _estimated_tokens(scenario, definition, summary) -> tuple[int, int]:
         context = 12 * sum(shown[name] for name in [*earlier, *linked]) + 40
         prompt = len(json.dumps(definition.schemas[table])) // 4 + 300
         if method == "codegen" or (method == "auto" and rows > threshold):
-            input_tokens += prompt + context * 2
+            parts = -(-len(fields) // _CODEGEN_COLUMNS)
+            input_tokens += prompt + parts * (context * 2 + 600)
             output_tokens += len(fields) * 180
+            # Which columns code can't write is only known once the model answers; about one in
+            # ten is free text, written by the model for a limited number of rows and reused.
+            text_rows = min(rows, _MODEL_ROWS_PER_CODE_TABLE)
+            text_fields = max(1, len(fields) // 10)
+            input_tokens += -(-text_rows // _request_rows({}, rows_per_call)) * 600 + text_rows * context
+            output_tokens += text_rows * text_fields * 25
         else:
             batch = _request_rows({field: "text" for field in fields}, rows_per_call)
             input_tokens += -(-rows // batch) * prompt + rows * context
@@ -472,19 +481,20 @@ async def preview_generated_dataset(
         if not csv_files:
             raise HTTPException(status_code=404, detail=f"Table '{table}' was not generated")
     filtering = table is not None and column is not None and value is not None
+    schemas = (job.scenario or {}).get("schemas")
     tables = {}
     for path in csv_files:
         row_count = row_counts_by_name.get(path.stem.lower(), 0)
         if filtering:
             # ponytail: reads the whole table to filter; index the CSVs if tables outgrow memory.
-            full = pd.read_csv(path, dtype={column: str}, float_precision="round_trip")
+            full = read_saved_table(path, schemas, dtype={column: str})
             if column not in full.columns:
                 raise HTTPException(status_code=400, detail=f"Unknown column '{column}'")
             matches = full[full[column] == value]
             row_count = len(matches)
             raw_frame = matches.iloc[offset:offset + limit]
         else:
-            raw_frame = pd.read_csv(path, skiprows=range(1, offset + 1), nrows=limit, float_precision="round_trip")
+            raw_frame = read_saved_table(path, schemas, skiprows=range(1, offset + 1), nrows=limit)
         frame = raw_frame.astype(object).where(pd.notna(raw_frame), None)
         tables[path.stem] = {
             "columns": frame.columns.tolist(),
@@ -725,7 +735,7 @@ def download_generated_dataset(
                 filename=f"{table.lower()}_{job_id}.csv",
             )
         if target_file is not None:
-            raw_frame = pd.read_csv(target_file, float_precision="round_trip")
+            raw_frame = read_saved_table(target_file, scenario.schemas)
             records = raw_frame.astype(object).where(pd.notna(raw_frame), None).to_dict(orient="records")
             return JSONResponse(
                 records,
@@ -742,7 +752,7 @@ def download_generated_dataset(
 
     if csv_files and format == "json":
         if len(csv_files) == 1 and not documents:
-            raw_frame = pd.read_csv(csv_files[0], float_precision="round_trip")
+            raw_frame = read_saved_table(csv_files[0], scenario.schemas)
             records = raw_frame.astype(object).where(pd.notna(raw_frame), None).to_dict(orient="records")
             return JSONResponse(
                 records,
@@ -751,7 +761,7 @@ def download_generated_dataset(
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
             for path in csv_files:
-                raw_frame = pd.read_csv(path, float_precision="round_trip")
+                raw_frame = read_saved_table(path, scenario.schemas)
                 records = raw_frame.astype(object).where(pd.notna(raw_frame), None).to_dict(orient="records")
                 zf.writestr(f"{path.stem}.json", json.dumps(records, default=str))
             for path in documents:

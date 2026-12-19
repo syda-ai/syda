@@ -213,3 +213,130 @@ def test_code_answer_format_has_no_free_form_dict():
     assert '"additionalProperties": {"type": "string"}' not in schema
     analysis = _SchemaAnalysis.model_validate({"functions": [{"column": "a", "code": "def generate_a(row, col_name):\n    return 1"}], "semantic": ["b"]})
     assert analysis.simple == {"a": "def generate_a(row, col_name):\n    return 1"}
+
+
+# Warehouse-size tables: 50,000 rows must not mean 1,000 model requests.
+
+def test_big_tables_reuse_model_text_for_rows_like_them():
+    class Notes(CodeGenerator):
+        def generate_for_schemas(self, schemas, prompts=None, sample_sizes=None, **kwargs):
+            result = super().generate_for_schemas(schemas, prompts, sample_sizes, **kwargs)
+            frame = result.get("Claim")
+            if frame is not None and "note" in frame:
+                lines = [line for line in prompts["Claim"].splitlines() if '"rowKey"' in line]
+                status = {json.loads(line)["rowKey"]: json.loads(line)["currentRow"]["status"] for line in lines}
+                key = next(c for c in frame.columns if c.startswith("syda_"))
+                frame["note"] = [f"{status[k]} note {k}" for k in frame[key]]
+            return result
+
+    import json
+    generator = Notes(threshold=500)
+    result = ScenarioEngine(generator).generate(_claims_definition(), instance_count=3000)
+    claims = result.tables["Claim"]
+    assert len(claims) == 3000
+    assert _model_rows(generator, "Claim") <= 200
+    assert claims["note"].notna().all() and claims["note"].nunique() > 100
+    # A denied claim never gets a paid claim's note.
+    assert all(note.startswith(status) for note, status in zip(claims["note"], claims["status"]))
+    assert "reused for other rows" in generator.prompts["Claim"]
+
+
+def test_big_table_without_working_code_stops_instead_of_going_row_by_row():
+    from syda.scenarios.engine import CodeGenerationFailed
+
+    class Broken(CodeGenerator):
+        def generate_columns_with_code(self, *args, **kwargs):
+            raise RuntimeError("answer cut off")
+
+    generator = Broken(threshold=500)
+    with pytest.raises(CodeGenerationFailed, match="couldn't write working code for 'Patient'"):
+        ScenarioEngine(generator).generate(_claims_definition(), instance_count=600)
+    assert generator.calls == []
+
+
+def test_many_failing_rows_get_new_code_not_row_requests():
+    from syda.scenarios import ScenarioCheck
+
+    class FixedOnSecondTry(CodeGenerator):
+        def generate_columns_with_code(self, table_name, schema, rows, prompt=""):
+            frame, left, sources = super().generate_columns_with_code(table_name, schema, rows, prompt)
+            if table_name == "Claim" and "broke these checks" not in prompt:
+                frame["amount"] = [4000] * len(frame)
+            return frame, left, sources
+
+    definition = _claims_definition()
+    definition.checks = [ScenarioCheck(
+        name="small", kind="semantic_invariant", table="Claim", expression="amount <= 1000",
+    )]
+    generator = FixedOnSecondTry(threshold=500)
+    result = ScenarioEngine(generator).generate(definition, instance_count=1000, repair_attempts=1)
+    assert (result.tables["Claim"]["amount"] <= 1000).all()
+    assert result.repairs["Claim"] == {"retried": 1000, "fixed": 1000, "stillFailing": 0}
+    assert _model_rows(generator, "Claim") <= 200
+    assert result.tables["Claim"]["note"].notna().all()
+
+
+def test_unique_text_stays_unique_when_reused():
+    from syda.scenarios.engine import _reuse_rows
+
+    contexts = [{"rowKey": f"r{i}"} for i in range(4)]
+    written = pd.DataFrame({"syda_scenario_row_key": ["r0"], "mail": ["a@x.com"], "note": ["n"]})
+    schema = {"mail": {"type": "email", "constraints": {"unique": True}}, "note": "text"}
+    spread = _reuse_rows(written, contexts[:1], contexts, [0, 0, 0, 0], schema)
+    assert spread["mail"].tolist() == ["a@x.com", "a-2@x.com", "a-3@x.com", "a-4@x.com"]
+    assert spread["note"].tolist() == ["n"] * 4
+
+
+def test_wide_tables_ask_for_code_in_parts_and_keep_the_parts_that_worked():
+    from syda.generate import SyntheticDataGenerator, _SchemaAnalysis
+    from syda.schemas import ModelConfig
+
+    with patch("syda.llm._build_pydantic_ai_model"):
+        generator = SyntheticDataGenerator(model_config=ModelConfig(generation_mode="codegen"))
+    schema = {f"c{i}": "integer" for i in range(120)}
+    prompts = []
+
+    def answer(prompt):
+        prompts.append(prompt)
+        asked = [c for c in schema if f"- {c} (" in prompt]
+        if "c60" in asked:
+            raise RuntimeError("answer cut off")
+        # The last part reads a column the first part made.
+        body = "row['c0'] + 1" if "c110" in asked else "7"
+        return _SchemaAnalysis(functions=[
+            {"column": c, "code": f"def generate_{c}(row, col_name):\n    return {body}\n"} for c in asked
+        ]), 0, 0
+
+    with patch.object(generator, "_request_codegen", side_effect=answer):
+        frame, left, sources = generator.generate_columns_with_code("T", schema, pd.DataFrame({"k": range(3)}))
+    assert len(prompts) == 4  # 3 parts, the failing one asked twice
+    assert left == [f"c{i}" for i in range(50, 100)] and len(sources) == 70
+    assert frame["c110"].tolist() == [8, 8, 8]
+    assert "c0: e.g. 7" in prompts[-1]
+
+
+def test_repeats_in_a_unique_column_made_by_code_are_changed():
+    """Random codes repeat at 10,000 rows; a column declared unique must not."""
+    from syda.scenarios.engine import _distinct
+
+    text = {"type": "text", "constraints": {"unique": True, "max_length": 6}}
+    assert _distinct(["GRP100", "GRP200", "GRP100", None], text) == ["GRP100", "GRP200", "GRP1-3", None]
+    numbers = _distinct([5, 6, 5, 5, 9], {"type": "integer", "constraints": {"unique": True}})
+    assert numbers[:2] == [5, 6] and len(set(numbers)) == 5
+    many = _distinct([f"u{i % 500}@x.com" for i in range(20_000)], {"type": "email", "constraints": {"unique": True}})
+    assert len(set(many)) == 20_000 and all(v.endswith("@x.com") for v in many)
+
+
+def test_wide_rows_send_only_their_main_fields_for_free_text():
+    definition = _claims_definition()
+    definition.schemas["Claim"].update({f"metric_{i}": {"type": "number"} for i in range(60)})
+
+    class Wide(CodeGenerator):
+        def generate_columns_with_code(self, table_name, schema, rows, prompt=""):
+            frame, left, sources = super().generate_columns_with_code(table_name, schema, rows, prompt)
+            return frame, left, sources
+
+    generator = Wide(threshold=50)
+    ScenarioEngine(generator).generate(definition, instance_count=60)
+    prompt = generator.prompts["Claim"]
+    assert '"status"' in prompt and '"metric_59"' not in prompt

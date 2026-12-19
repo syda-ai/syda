@@ -488,6 +488,26 @@ _REQUEST_VALUES = 1000
 _REQUEST_ROWS = 50
 
 
+# A table made with code gets at most this many rows from the model itself: free text is written
+# for this many rows and reused for the others like them, and repairs stop there. Row by row, one
+# text column of a 50,000-row table took 1,000 requests.
+_MODEL_ROWS_PER_CODE_TABLE = 200
+# Rows with the same path and coded values share text; at most this many kinds of row.
+_REUSE_GROUPS = 40
+_REUSE_NOTE = (
+    "\n\nEach row's text is reused for other rows with the same path and status, so keep it true "
+    "for all of them: don't mention exact names, ids, amounts or dates."
+)
+
+
+class CodeGenerationFailed(ValueError):
+    """No usable code for a table too large for the model to write row by row."""
+
+    @property
+    def public_message(self) -> str:
+        return str(self)
+
+
 def _request_rows(schema: Mapping[str, Any], requested: Optional[int]) -> int:
     """Rows per model request for ``schema``: ``requested``, or what its width allows."""
     if requested is not None:
@@ -750,7 +770,7 @@ class ScenarioEngine:
             )
             generated = self._enrich_rows(
                 catalog.table, schema, contexts, base_prompt, kwargs, context_batch_size,
-                advance, code_columns, shared=True,
+                advance, code_columns, shared=True, shown=_context_fields(definition, catalog.table),
             )
             tables[catalog.table] = self._merge_enrichment_table(
                 definition, catalog.table, ledger, schema, row_keys, generated, metadata=[],
@@ -780,7 +800,7 @@ class ScenarioEngine:
             )
             generated = self._enrich_rows(
                 step.table, schema, contexts, base_prompt, kwargs, context_batch_size,
-                advance, code_columns,
+                advance, code_columns, shown=_context_fields(definition, step.table),
             )
             ledger = tables[step.table]
             tables[step.table] = self._merge_enrichment_table(
@@ -800,6 +820,7 @@ class ScenarioEngine:
                 self._repair_rows(
                     definition, step_index, tables, ledger, schema, row_keys, contexts, generated,
                     base_prompt, kwargs, context_batch_size, repair_attempts, repairs,
+                    coded=step.table in code_columns,
                 )
 
         self._apply_bindings(definition, tables)
@@ -869,8 +890,13 @@ class ScenarioEngine:
         batch_size: Optional[int],
         attempts: int,
         repairs: Dict[str, Dict[str, int]],
+        coded: bool = False,
     ) -> None:
-        """Generate again the rows of this step that break checks, telling the model what to fix."""
+        """Generate again the rows of this step that break checks, telling the model what to fix.
+
+        A table made with code (``coded``) with more failing rows than the model should write
+        gets its code written again, with the broken checks in the request.
+        """
         assert self.generator is not None
         step = definition.steps[step_index]
         batch_size = _request_rows(schema, batch_size)
@@ -890,6 +916,19 @@ class ScenarioEngine:
             by_key = dict(zip(row_keys, instances))
             retry = [{**context, "fix": failing[by_key[context["rowKey"]]]} for context in contexts if context["rowKey"] in keys]
             replaced: List[pd.DataFrame] = []
+            too_many = coded and len(retry) > _MODEL_ROWS_PER_CODE_TABLE
+            if too_many:
+                broken = list(dict.fromkeys(str(fix) for item in retry[:500] for fix in _as_list(item["fix"])))[:5]
+                part, _ = self._fill_with_code(step.table, schema, retry, base_prompt + (
+                    "\n\nEarlier functions for these rows broke these checks; write functions whose "
+                    "values always pass them:\n" + "\n".join(f"- {fix}" for fix in broken)
+                ))
+                if part is None:
+                    break
+                generated[_ROW_KEY_FIELD] = generated[_ROW_KEY_FIELD].astype(str)
+                rest = [c for c in generated.columns if c not in part.columns]
+                replaced.append(part.merge(generated[[_ROW_KEY_FIELD, *rest]], on=_ROW_KEY_FIELD, how="left"))
+                retry = []
             try:
                 for start in range(0, len(retry), batch_size):
                     chunk = retry[start : start + batch_size]
@@ -2235,6 +2274,9 @@ class ScenarioEngine:
         if not accepted:
             return None, dict(schema)
         part = frame[accepted].copy()
+        for field in accepted:
+            if _is_unique(schema[field]):
+                part[field] = _distinct(part[field].tolist(), schema[field])
         part.insert(0, _ROW_KEY_FIELD, [str(item["rowKey"]) for item in contexts])
         return part, {name: value for name, value in schema.items() if name not in accepted}
 
@@ -2250,23 +2292,47 @@ class ScenarioEngine:
         code_columns: Dict[str, List[str]],
         *,
         shared: bool = False,
+        shown: Optional[Set[str]] = None,
     ) -> pd.DataFrame:
         """The row key and ``schema``'s fields for each row context.
 
         Large tables (see ``_wants_code``) get model-written code for the fields
         code can fill; the rest (free text) go to the model in chunks, with the
-        code's values added to each row's context so the text matches them.
+        code's values added to each row's context so the text matches them
+        (only the fields in ``shown``, when given: a wide row in full would
+        make each request many times larger).
         """
         code_part: Optional[pd.DataFrame] = None
         model_schema: Dict[str, Any] = dict(schema)
+        everything = contexts
+        donors: Optional[List[int]] = None
         if contexts and self._wants_code(len(contexts)):
             code_part, model_schema = self._fill_with_code(table, schema, contexts, base_prompt)
+            if code_part is None and len(contexts) > _MODEL_ROWS_PER_CODE_TABLE:
+                raise CodeGenerationFailed(
+                    f"The AI couldn't write working code for '{table}', and {len(contexts):,} rows are too "
+                    "many for it to write one by one. Run it again, or try another model."
+                )
         if code_part is not None:
             code_columns[table] = [c for c in code_part.columns if c != _ROW_KEY_FIELD]
-            by_key = code_part.set_index(_ROW_KEY_FIELD).to_dict(orient="index")
+            if _schema_fields(model_schema) and len(contexts) > _MODEL_ROWS_PER_CODE_TABLE:
+                values = code_part.drop(columns=[_ROW_KEY_FIELD])
+                known = _code_context_frame(contexts, list(_schema_fields(schema)))
+                chosen, donors = _rows_to_reuse(pd.concat([known, values.reset_index(drop=True)], axis=1), table)
+                contexts = [contexts[position] for position in chosen]
+                base_prompt += _REUSE_NOTE
+                print(
+                    f"[syda] '{table}': the model writes {', '.join(_schema_fields(model_schema))} for "
+                    f"{len(chosen)} rows, reused for {len(everything):,}."
+                )
+            wanted = {str(item["rowKey"]) for item in contexts}
+            by_key = (
+                code_part[code_part[_ROW_KEY_FIELD].isin(wanted)].set_index(_ROW_KEY_FIELD).to_dict(orient="index")
+                if _schema_fields(model_schema) else {}
+            )
             contexts = [
                 {**item, "currentRow": {**item.get("currentRow", {}), **{
-                    k: _json_safe(v) for k, v in by_key.get(str(item["rowKey"]), {}).items() if not _is_missing(v)
+                    k: _json_safe(v) for k, v in by_key.get(str(item["rowKey"]), {}).items() if not _is_missing(v) and (shown is None or k in shown)
                 }}}
                 for item in contexts
             ]
@@ -2316,6 +2382,9 @@ class ScenarioEngine:
             return model_part
         model_part = model_part[[_ROW_KEY_FIELD, *_schema_fields(model_schema)]].copy()
         model_part[_ROW_KEY_FIELD] = model_part[_ROW_KEY_FIELD].astype(str)
+        if donors is not None:
+            model_part = _reuse_rows(model_part, contexts, everything, donors, model_schema)
+            advance(len(everything) - len(contexts), table)
         return code_part.merge(model_part, on=_ROW_KEY_FIELD, how="left")
 
     @staticmethod
@@ -2855,6 +2924,101 @@ def _code_context_frame(contexts: Sequence[Mapping[str, Any]], fill_fields: Sequ
                 row[f"{linked_table}.{field}"] = value
         rows.append(row)
     return pd.DataFrame(rows)
+
+
+def _as_list(value: Any) -> List[Any]:
+    return list(value) if isinstance(value, (list, tuple, set)) else [value]
+
+
+def _is_unique(spec: Any) -> bool:
+    constraints = spec.get("constraints") if isinstance(spec, Mapping) else None
+    return isinstance(constraints, Mapping) and bool(constraints.get("unique"))
+
+
+def _distinct(values: Sequence[Any], spec: Any) -> List[Any]:
+    """``values`` with repeats changed: text gets a number (before the @ in an address), and
+    whole numbers move to the next free one. Other repeats stay, and the checks report them."""
+    constraints = spec.get("constraints", {}) if isinstance(spec, Mapping) else {}
+    longest = constraints.get("max_length") or constraints.get("length")
+    taken = {value for value in values if not _is_missing(value)}
+    seen: Set[Any] = set()
+    result: List[Any] = []
+    following = 0
+    for position, value in enumerate(values):
+        if _is_missing(value) or value not in seen:
+            seen.add(value)
+            result.append(value)
+            continue
+        if isinstance(value, str):
+            name, at, domain = value.partition("@")
+            number = position + 1
+            while True:
+                tail = f"-{number}{at}{domain}"
+                fresh = (name[: max(0, longest - len(tail))] if longest else name) + tail
+                if fresh not in taken:
+                    break
+                number += len(values)
+        elif isinstance(value, int) and not isinstance(value, bool):
+            following = max(following, value) + 1
+            while following in taken:
+                following += 1
+            fresh = following
+        else:
+            result.append(value)
+            continue
+        taken.add(fresh)
+        result.append(fresh)
+    return result
+
+
+def _rows_to_reuse(frame: pd.DataFrame, seed: str) -> Tuple[List[int], List[int]]:
+    """Which rows the model writes text for, and for every row the one whose text it gets.
+
+    Rows are grouped by path, then by the coded values (a few distinct strings) they hold, and
+    each group gets its share of the rows, so a denied claim never gets a paid claim's note.
+    """
+    groups = pd.Series(0, index=frame.index)
+    for column in frame.columns:
+        values = frame[column]
+        if column != "scenario_path":
+            present = values.dropna()
+            if present.empty or not all(isinstance(v, str) for v in present.head(50)):
+                continue
+            if not 2 <= present.astype(str).nunique() <= 12:
+                continue
+        finer = pd.Series(pd.factorize(groups.astype(str) + "|" + values.astype(str))[0], index=frame.index)
+        if finer.nunique() <= _REUSE_GROUPS:
+            groups = finer
+    rng = random.Random(f"{seed}|reuse")
+    share = max(1, _MODEL_ROWS_PER_CODE_TABLE // groups.nunique())
+    chosen: List[int] = []
+    donors = [0] * len(frame)
+    for members in groups.groupby(groups).indices.values():
+        rows = [int(position) for position in members]
+        picked = sorted(rng.sample(rows, min(share, len(rows))))
+        kept = set(picked)
+        chosen.extend(picked)
+        for row in rows:
+            donors[row] = row if row in kept else rng.choice(picked)
+    return sorted(chosen), donors
+
+
+def _reuse_rows(
+    written: pd.DataFrame,
+    written_contexts: Sequence[Mapping[str, Any]],
+    contexts: Sequence[Mapping[str, Any]],
+    donors: Sequence[int],
+    schema: Mapping[str, Any],
+) -> pd.DataFrame:
+    """The model's text for ``written_contexts`` spread over all ``contexts``."""
+    keys = [str(item["rowKey"]) for item in contexts]
+    by_key = written.set_index(_ROW_KEY_FIELD)
+    spread = by_key.loc[[keys[donor] for donor in donors]].reset_index(drop=True)
+    for field, spec in _schema_fields(schema).items():
+        if _is_unique(spec):
+            spread[field] = _distinct(spread[field].tolist(), spec)
+    spread.insert(0, _ROW_KEY_FIELD, keys)
+    return spread
 
 
 def _code_values_usable(values: pd.Series, spec: Any) -> bool:

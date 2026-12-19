@@ -114,6 +114,15 @@ class _ColumnCode(__import__("pydantic").BaseModel):
     code: str
 
 
+# Functions asked for in one code-gen request: about 100 of them ran into the output limit.
+_CODEGEN_COLUMNS = 50
+
+
+def _plain(value: Any) -> Any:
+    """A hashable example value for a prompt."""
+    return value if isinstance(value, (str, int, float, bool)) else str(value)
+
+
 class _SchemaAnalysis(__import__("pydantic").BaseModel):
     """The model's code-gen answer: generator source per simple column, and semantic columns.
 
@@ -1607,37 +1616,62 @@ Every column must appear exactly once: in "functions" (simple) or in "semantic".
             if examples:
                 row_fields[str(column)] = examples
 
-        analysis, _, _ = self._request_codegen(self._codegen_prompt(
-            table_schema, metadata, description, table_name,
-            user_prompt=prompt, skip=forced, row_fields=row_fields,
-        ))
-        sources = {
-            col: code for col, code in analysis.simple.items()
-            if col in table_schema and col not in forced
-        }
         sandboxed = sandbox_enabled(getattr(self.model_config, "codegen_sandbox", False))
-        fns, failed = self._compile_generators(sources, sandboxed)
-
         frame = rows.copy().reset_index(drop=True).astype(object)
         for column in table_schema:
             if column not in frame.columns:
                 frame[column] = None
-        order = [col for col in table_schema if col in fns]
-        if sandboxed:
-            result = run_sandboxed_generators(frame, [fns[col] for col in order])
-            for col in order:
-                if col in result.values:
-                    frame[col] = result.values[col]
-                else:
-                    print(f"[syda] Warning: generator for '{col}' failed in the sandbox: {result.errors.get(col)}")
-                    failed.append(col)
-        else:
-            for col in order:
+
+        # A wide table's functions don't fit in one answer, so ask for a part of the columns at a
+        # time. Later functions may read the columns made before them.
+        wanted = [col for col in table_schema if col not in forced]
+        parts = [wanted[i: i + _CODEGEN_COLUMNS] for i in range(0, len(wanted), _CODEGEN_COLUMNS)]
+        sources: Dict[str, str] = {}
+        order: List[str] = []
+        failed: List[str] = []
+        problem: Optional[Exception] = None
+        for part in parts:
+            request = self._codegen_prompt(
+                {col: table_schema[col] for col in part}, metadata, description, table_name,
+                user_prompt=prompt, row_fields=row_fields,
+            )
+            analysis = None
+            for _ in range(2):
                 try:
-                    frame[col] = frame.apply(lambda row, g=fns[col], c=col: g(row, c), axis=1)
-                except Exception as e:
-                    print(f"[syda] Warning: generator for '{col}' failed: {e}")
-                    failed.append(col)
+                    analysis, _, _ = self._request_codegen(request)
+                    break
+                except Exception as error:
+                    problem = error
+                    print(f"[syda] Code-gen request for {len(part)} columns of '{table_name}' failed ({error})")
+            if analysis is None:
+                continue
+            written = {col: code for col, code in analysis.simple.items() if col in part}
+            fns, unusable = self._compile_generators(written, sandboxed)
+            failed.extend(unusable)
+            sources.update(written)
+            runnable = [col for col in part if col in fns]
+            order.extend(runnable)
+            if sandboxed:
+                result = run_sandboxed_generators(frame, [fns[col] for col in runnable])
+                for col in runnable:
+                    if col in result.values:
+                        frame[col] = result.values[col]
+                    else:
+                        print(f"[syda] Warning: generator for '{col}' failed in the sandbox: {result.errors.get(col)}")
+                        failed.append(col)
+            else:
+                for col in runnable:
+                    try:
+                        frame[col] = frame.apply(lambda row, g=fns[col], c=col: g(row, c), axis=1)
+                    except Exception as e:
+                        print(f"[syda] Warning: generator for '{col}' failed: {e}")
+                        failed.append(col)
+            for col in runnable:
+                if col not in failed:
+                    shown = [v[:60] if isinstance(v, str) else v for v in frame[col].head(50).tolist() if v is not None]
+                    row_fields[col] = list(dict.fromkeys(map(_plain, shown)))[:3]
+        if problem is not None and not sources:
+            raise problem
 
         filled = [col for col in order if col not in failed]
         if filled:
