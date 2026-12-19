@@ -22,6 +22,7 @@ from ..job_queue import DATA_DIR, output_directory
 from ..net_guard import AddressNotAllowed, HostUnresolvable, loopback_hint, vet_host
 from ..provider_settings import decrypt_secret, encrypt_secret
 from ..services.ddl_schema import schemas_from_ddl
+from ..services.saved_tables import read_saved_table
 
 router = APIRouter(prefix="/connections", tags=["Connections"], dependencies=[Depends(require_authenticated)])
 
@@ -234,14 +235,14 @@ def export_connection(
         raise HTTPException(404, "Generated dataset files are unavailable")
 
     data = {}
-    schemas = (job.scenario or {}).get("schemas", {})
+    schemas = (job.scenario or {}).get("schemas") or {}
     schema_names = {name.lower(): name for name in schemas}
     for csv_file in csv_files:
         table_name = schema_names.get(csv_file.stem.lower(), csv_file.stem)
         if request.table_filter and table_name.lower() not in [t.lower() for t in request.table_filter]:
             continue
         try:
-            frame = pd.read_csv(csv_file, float_precision="round_trip")
+            frame = read_saved_table(csv_file, schemas)
             declared_fields = schemas.get(table_name, {})
             # Provenance belongs to the run, not the destination schema.
             internal_columns = [name for name in ("scenario_instance_id", "scenario_path")

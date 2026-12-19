@@ -30,6 +30,7 @@ from ..models.scenario import (
     StatisticalFieldResult,
     ViolationRecord,
 )
+from .saved_tables import read_saved_table
 from .schema_evaluation import evaluate_schema_constraints, normalize_schema_constraints
 logger = logging.getLogger(__name__)
 
@@ -1021,7 +1022,7 @@ def _saved_frames(job_dir: Path, schemas: Dict[str, Any]) -> Dict[str, pd.DataFr
     dfs: Dict[str, pd.DataFrame] = {}
     for table, schema in schemas.items():
         if table.lower() in saved:
-            frame = pd.read_csv(saved[table.lower()], float_precision="round_trip").astype(object)
+            frame = read_saved_table(saved[table.lower()], schemas).astype(object)
             dfs[table] = frame.where(pd.notna(frame), None)
         else:
             dfs[table] = pd.DataFrame(columns=list(schema_fields(schema)) if isinstance(schema, dict) else [])
