@@ -178,3 +178,30 @@ def test_step_is_timed_by_the_date_its_order_checks_name():
     scenario = ScenarioConfiguration.model_validate(base)
     steps = {step.name: step for step in _scenario_definition(scenario, scenario.schemas or {}).steps}
     assert steps["Order"].timestamp_field == "requested_date"
+
+
+def test_lines_of_a_document_are_not_timed_as_a_later_event():
+    """Seen with Claude: every claim line's service date was after the claim was received."""
+    from app.scenario_definition import _is_detail_table
+
+    base = _bookstore().model_dump(by_alias=True)
+    base["schemas"]["OrderItem"] = {
+        "item_id": {"type": "integer", "constraints": {"primary_key": True}},
+        "order_id": "foreign_key",
+        "packed_date": "date",
+        "__foreign_keys__": {"order_id": "Order.order_id"},
+    }
+    base["workflow"] = [*[t for t in base["workflow"] if t != "OrderItem"], "OrderItem"]
+    base["checks"] = []
+    scenario = ScenarioConfiguration.model_validate(base)
+    steps = {step.name: step for step in _scenario_definition(scenario, scenario.schemas or {}).steps}
+    assert steps["OrderItem"].timestamp_field is None and steps["Payment"].timestamp_field
+    # A check about its date puts it back on the timeline.
+    base["checks"] = [{"name": "o", "kind": "temporal_order", "before": "Order.order_date", "after": "OrderItem.packed_date"}]
+    scenario = ScenarioConfiguration.model_validate(base)
+    steps = {step.name: step for step in _scenario_definition(scenario, scenario.schemas or {}).steps}
+    assert steps["OrderItem"].timestamp_field == "packed_date"
+
+    link = lambda parent: {"p": "foreign_key", "__foreign_keys__": {"p": f"{parent}.id"}}
+    assert _is_detail_table("order_items", link("orders")) and _is_detail_table("ClaimLine", link("Claim"))
+    assert not _is_detail_table("ClaimPayment", link("Claim")) and not _is_detail_table("Order", link("Customer"))

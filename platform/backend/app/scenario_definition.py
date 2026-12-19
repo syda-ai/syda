@@ -73,6 +73,19 @@ def engine_schemas(schemas: Dict[str, Any], links: Dict[str, Dict[str, Any]]) ->
     return result
 
 
+def _is_detail_table(table: str, schema: Dict[str, Any]) -> bool:
+    """Whether a table holds the lines of one it links to: ClaimLine of Claim, order_items of Orders."""
+    def plain(name: str) -> str:
+        return re.sub(r"[^a-z0-9]", "", name.lower())
+
+    for parent, _ in _foreign_keys(schema).values():
+        stem = plain(parent)
+        for start in {stem, stem.removesuffix("s")}:
+            if start and re.fullmatch(re.escape(start) + r"s?(line|item|lineitem|detail|entry|entrie)s?", plain(table)):
+                return True
+    return False
+
+
 def scenario_definition(
     scenario: ScenarioConfiguration,
     schemas: Dict[str, Any],
@@ -181,6 +194,10 @@ def scenario_definition(
             (field for field in event_dates if field in ordered),
             event_dates[0] if event_dates else None,
         )
+        # Lines of a claim or items of an order aren't later events: their dates belong to the
+        # parent's, so the plan leaves them to the generator unless a check names one.
+        if timestamp_field not in ordered and _is_detail_table(table, schemas[table]):
+            timestamp_field = None
         steps.append(
             ScenarioStep(
                 name=table,
