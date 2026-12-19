@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  addCheck, checkFormula, conditionExpression, conditionsExpression, conditionWords, knownValues, rangeCheck, rangeWords,
+  addCheck, checkFormula, checkProblem, conditionExpression, conditionsExpression, conditionWords, describeCheck, knownValues, partsFor, rangeCheck, rangeWords,
   rowsFromTransitions, suggestChecks, transitionsFromRows,
 } from "../app/lib/evaluations.ts";
 
@@ -47,6 +47,29 @@ test("ideas come from the scenario's own dates and values, and skip what's cover
   ]);
   const covered = scenario({ checks: [{ name: "x", kind: "temporal_order", before: "Enrollment.coverage_start", after: "Enrollment.coverage_end" }] });
   assert.equal(suggestChecks(covered).length, 1);
+});
+
+test("a total and its rows: what can add up, and the idea for it", () => {
+  const claims = scenario({ paths: [], schemas: {
+    Claim: { claim_id: "integer", total_billed: "float", total_allowed: "float", total_lines_count: "integer" },
+    ClaimLine: { line_id: "integer", claim_id: "foreign_key", billed_amount: "float", allowed_amount: "float", note: "text", __foreign_keys__: { claim_id: "Claim.claim_id" } },
+    Payment: { payment_id: "integer", claim_id: "foreign_key", billed_amount: "float", __foreign_keys__: { claim_id: ["Claim", "claim_id"] } },
+  } });
+  assert.deepEqual(partsFor(claims, "Claim.total_billed"), ["ClaimLine.billed_amount", "ClaimLine.allowed_amount", "Payment.billed_amount"]);
+  const ideas = suggestChecks(claims);
+  assert.deepEqual(ideas.map((idea) => idea.meaning), [
+    "Claim total billed is the sum of its ClaimLine billed amount",
+    "Claim total allowed is the sum of its ClaimLine allowed amount",
+  ]);
+  assert.equal(checkProblem(ideas[0].check), undefined);
+  assert.equal(describeCheck(ideas[0].check), "Claim.total_billed is the sum of ClaimLine.billed_amount over its ClaimLine rows");
+  assert.equal(checkFormula(ideas[0].check), "Claim.total_billed == sum(ClaimLine.billed_amount)");
+  assert.equal(suggestChecks({ ...claims, checks: [ideas[0].check] }).length, 1);
+  const orders = scenario({ paths: [], schemas: {
+    orders: { order_id: "integer", total: "float" },
+    order_items: { item_id: "integer", order_id: "integer", unit_price: "float", line_total: "float", __foreign_keys__: { order_id: "orders.order_id" } },
+  } });
+  assert.deepEqual(suggestChecks(orders).map((idea) => [idea.check.total, idea.check.parts]), [["orders.total", "order_items.line_total"]]);
 });
 
 test("adding keeps the meaning and must pass, and replaces a check with the same name", () => {

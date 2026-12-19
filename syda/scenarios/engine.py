@@ -25,6 +25,8 @@ from typing import (
 
 import ast
 from collections import Counter
+import math
+from numbers import Real
 import random
 import re
 import pandas as pd
@@ -49,6 +51,7 @@ from ._utils import (
     _split_reference,
     _values_equal,
 )
+from ._sums import SumKeeper, broken_sums, sum_rule
 from .models import (
     ScenarioCheck,
     ScenarioDefinition,
@@ -101,8 +104,18 @@ def _reads_any(check: ScenarioCheck, table: str, fields: Set[str]) -> bool:
             and reference.split(".", 1)[1] in fields
             for reference in references
         )
+    if check.kind == "sum_matches":
+        return any(f"{table}.{field}" in (check.total, check.parts) for field in fields)
     text = " ".join(part for part in (check.expression, check.condition, check.assertion) if part)
     return any(re.search(rf"\b{re.escape(field)}\b", text) for field in fields)
+
+
+def _same_value(left: Any, right: Any) -> bool:
+    """Equality that ignores float error: 0.1 + 0.2 is 0.3 in a rule about amounts."""
+    if isinstance(left, float) or isinstance(right, float):
+        if isinstance(left, Real) and isinstance(right, Real):
+            return math.isclose(left, right, rel_tol=1e-12, abs_tol=1e-6)
+    return left == right
 
 
 class _RestrictedExpressionEvaluator(ast.NodeVisitor):
@@ -269,9 +282,9 @@ class _RestrictedExpressionEvaluator(ast.NodeVisitor):
                         norm_left, norm_right = ts_l, ts_r
 
             if isinstance(op, ast.Eq):
-                res = (norm_left == norm_right)
+                res = _same_value(norm_left, norm_right)
             elif isinstance(op, ast.NotEq):
-                res = (norm_left != norm_right)
+                res = not _same_value(norm_left, norm_right)
             elif isinstance(op, ast.Lt):
                 if norm_left is None or norm_right is None or pd.isna(norm_left) or pd.isna(norm_right):
                     res = False
@@ -753,11 +766,14 @@ class ScenarioEngine:
             if progress_callback:
                 progress_callback(progress["done"], total_enrichment_rows, table)
 
+        sums = SumKeeper(definition, plan.tables)
+        finished: Set[str] = set()
         repairs: Dict[str, Dict[str, int]] = {}
         code_columns: Dict[str, List[str]] = {}
 
         # Shared tables come first: workflow rows are generated knowing the catalog row they pick.
         for catalog in definition.catalogs:
+            finished.add(catalog.table)
             schema = enrichment_schemas.get(catalog.table)
             if not schema:
                 continue
@@ -776,10 +792,13 @@ class ScenarioEngine:
             tables[catalog.table] = self._merge_enrichment_table(
                 definition, catalog.table, ledger, schema, row_keys, generated, metadata=[],
             )
+            sums.apply(tables, catalog.table, finished)
 
         for step_index, step in enumerate(definition.steps):
+            finished.add(step.table)
             schema = enrichment_schemas.get(step.table)
             if not schema:
+                sums.apply(tables, step.table, finished)
                 continue
 
             row_keys = _scenario_row_keys(
@@ -823,6 +842,7 @@ class ScenarioEngine:
                     base_prompt, kwargs, context_batch_size, repair_attempts, repairs,
                     coded=step.table in code_columns,
                 )
+            sums.apply(tables, step.table, finished)
 
         self._apply_bindings(definition, tables)
         self._validate_result(definition, plan, tables)
@@ -864,7 +884,7 @@ class ScenarioEngine:
         """
         fixable = {
             check.name for check in [*definition.checks, *self.infer_causal_checks(definition)]
-            if check.kind != "absence_by_value" and check.tables() <= done and _reads_any(check, table, generated_fields)
+            if check.kind not in ("absence_by_value", "sum_matches") and check.tables() <= done and _reads_any(check, table, generated_fields)
         }
         failing: Dict[str, List[str]] = {}
         if not fixable:
@@ -2110,6 +2130,27 @@ class ScenarioEngine:
                                 "rule": check.name,
                                 "error": f"Custom rule '{check.expression}' failed for row data.",
                             })
+
+            # 7. A TOTAL AND THE ROWS IT ADDS UP
+            elif check.kind == "sum_matches":
+                rule = sum_rule(check, definition.schemas)
+                missing_fields = [
+                    f"{table}.{column}"
+                    for table, columns in (
+                        (rule.total_table, (rule.total, rule.key)), (rule.part_table, (rule.part, rule.link)),
+                    )
+                    for column in columns
+                    if tables.get(table) is None or column not in tables[table].columns
+                ]
+                if missing_fields:
+                    violations_list.append({
+                        "table": rule.total_table,
+                        "row": "N/A",
+                        "rule": check.name,
+                        "error": f"{', '.join(missing_fields)} is missing from generated data.",
+                    })
+                else:
+                    violations_list.extend(broken_sums(rule, definition.schemas, tables, instance_field))
 
             results.append({
                 "name": check.name,

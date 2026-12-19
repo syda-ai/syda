@@ -263,3 +263,11 @@ def test_a_check_on_a_missing_column_is_not_returned(monkeypatch):
         "name": "shoe", "kind": "custom_rule", "table": "Claim", "expression": "shoe_size > 3"})})
     with pytest.raises(Exception):
         asyncio.run(draft_check("shoes", ScenarioConfiguration.model_validate(DOMAIN_TEMPLATES[0]), PROVIDER))
+
+
+def test_a_total_that_adds_up_reads_as_a_sentence_and_goes_with_its_table():
+    from app.agents.scenario_agent import SYSTEM_PROMPT
+
+    assert describe_check({"kind": "sum_matches", "total": "Claim.total_billed", "parts": "ClaimLine.billed_amount"}) \
+        == "Claim.total_billed is the sum of ClaimLine.billed_amount over its ClaimLine rows"
+    assert "kind='sum_matches'" in SYSTEM_PROMPT

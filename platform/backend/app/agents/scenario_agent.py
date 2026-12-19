@@ -86,7 +86,7 @@ A scenario consists of:
    Linked documents: when the user wants documents for their records (e.g. "a PDF invoice for each order", "a discharge letter per visit", "a monthly statement per account"), do NOT write HTML. Pass documents to the draft tool, e.g. documents=[{"type": "invoice", "attach_to": "Order", "format": "pdf"}]. attach_to is the table with one row per document. The tool adds a styled document table that shows fields copied from that table and the tables it links to (customer name, amounts, dates) plus the document's own fields (number, issue date, notes). Types: invoice, receipt, statement (account statements), letter (welcome, approval, denial or discharge letters), clinical_note (visit notes, discharge summaries), contract_summary (policies, loans, agreements). Keep the attach_to table and its parents in the draft. Only for a document that fits none of these types, add a document table to schemas yourself with "__template__": true, "__template_source__": inline HTML using {{ field }} placeholders, "__output_file_type__": "pdf" or "html", one field per placeholder, and __foreign_keys__ linking its key to the parent (e.g. {"visit_id": "Visit.visit_id"}) and each copied field to its source (e.g. {"patient_name": "Patient.name"}); each generated row becomes one document. Document table names use only letters, digits, _ and -.
 9. rows_per_instance: Optional per-table row ranges for repeating child records, keyed by table name.
 9b. shared_tables: Optional shared tables (catalogs) with their total rows, e.g. {"Product": 200}.
-10. checks: Machine-checkable rules. Use kind='allowed_values' with table, field, and values; kind='temporal_order' with before and after Table.field references or chain; kind='absence_by_value' with source='Table.field', value, and absent_table; kind='state_machine' with transitions mapping; or kind='semantic_invariant' with condition and assertion. Write condition, assertion and expression in Python syntax over the table's field names: None, True, False, and, or, not, ==, e.g. condition "amount is not None" with assertion "amount >= 5 and amount <= 80". Never use SQL forms such as "IS NOT NULL", "null", "AND" or "=". Translate the user's natural descriptions of entities, constraints, and edge cases into these machine-checkable rules. Keep checks consistent with workflow paths and schemas.
+10. checks: Machine-checkable rules. Use kind='allowed_values' with table, field, and values; kind='temporal_order' with before and after Table.field references or chain; kind='absence_by_value' with source='Table.field', value, and absent_table; kind='state_machine' with transitions mapping; kind='sum_matches' with total='Parent.field' and parts='Child.field' when a number on a row is the sum of the rows linked to it (an order total and its items, a claim's billed amount and its claim lines, an invoice and its line items; the child table must link to the parent table); or kind='semantic_invariant' with condition and assertion. Add a sum_matches check for every such total in a scenario that has the detail rows, unless the user says otherwise: data without it doesn't add up. Write condition, assertion and expression in Python syntax over the table's field names: None, True, False, and, or, not, ==, e.g. condition "amount is not None" with assertion "amount >= 5 and amount <= 80". Never use SQL forms such as "IS NOT NULL", "null", "AND" or "=". Translate the user's natural descriptions of entities, constraints, and edge cases into these machine-checkable rules. Keep checks consistent with workflow paths and schemas.
 Response formatting requirements:
 - NEVER use markdown formatting syntax in your reply message.
 - Do NOT use markdown headers (no '#', '##', '###', etc.).
@@ -867,7 +867,7 @@ def _apply_document_requests(candidate_data: dict[str, Any], requests: list[dict
 def _check_tables(checks: list[dict[str, Any]]) -> set[str]:
     tables: set[str] = set()
     for check in checks or []:
-        for ref in [check.get(key) for key in ("table", "source", "absent_table", "before", "after")] + list(check.get("chain") or []):
+        for ref in [check.get(key) for key in ("table", "source", "absent_table", "before", "after", "total", "parts")] + list(check.get("chain") or []):
             if isinstance(ref, str) and ref:
                 tables.add(ref.split(".", 1)[0])
     return tables
@@ -976,7 +976,7 @@ def _keep_starter_tables(candidate_data: dict[str, Any], tables: list[str]) -> d
     candidate_data["paths"] = paths
     checks = []
     for check in candidate_data.get("checks") or []:
-        refs = [check.get(key) for key in ("table", "source", "absent_table", "before", "after")] + list(check.get("chain") or [])
+        refs = [check.get(key) for key in ("table", "source", "absent_table", "before", "after", "total", "parts")] + list(check.get("chain") or [])
         if not any(ref in removed or references_removed(ref) for ref in refs):
             checks.append(check)
     candidate_data["checks"] = checks

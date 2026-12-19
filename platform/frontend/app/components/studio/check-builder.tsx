@@ -4,8 +4,8 @@ import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Spinner } from "~/components/ui/spinner";
 import {
-  OPERATORS, columnsOf, conditionWords, conditionsExpression, knownValues, rangeCheck, rangeWords,
-  rowsFromTransitions, transitionsFromRows, type Condition, type Operator,
+  OPERATORS, columnsOf, conditionWords, conditionsExpression, knownValues, numberColumns, partsFor, rangeCheck, rangeWords,
+  rowsFromTransitions, sumWords, transitionsFromRows, type Condition, type Operator,
 } from "~/lib/evaluations";
 import { checkProblem, describeCheck, suggestCheckName, type ScenarioCheck } from "~/lib/evaluations";
 import type { DocumentReview, ScenarioConfiguration } from "~/lib/studio-types";
@@ -21,6 +21,7 @@ const KINDS = [
   { id: "values", title: "A column only has certain values", example: "Status is active or inactive", badge: "A·B" },
   { id: "dates", title: "One date comes before another", example: "Date of birth is before coverage start", badge: "1→2" },
   { id: "range", title: "A number stays in a range", example: "Premium is between 50 and 2,000", badge: "5–9" },
+  { id: "sum", title: "A total adds up", example: "Order total is the sum of its items", badge: "Σ" },
   { id: "if", title: "If one thing is true, so is another", example: "If the plan is Gold, the premium is over 500", badge: "If" },
   { id: "status", title: "A status changes only in set ways", example: "Active can become inactive, never back", badge: "↻" },
   { id: "absent", title: "Some cases have no rows in a table", example: "Denied claims have no payment", badge: "∅" },
@@ -69,6 +70,8 @@ function KindForm({ scenario, kind, others, initial, onBuilt }: {
   // Keys are numbers too, but a range on an id is never what anyone means.
   const numberRefs = tables.flatMap((table) => columnsOf(scenario, table, ["integer", "float", "number", "decimal"])
     .filter((column) => !/(^|_)id$/i.test(column)).map((column) => `${table}.${column}`));
+  const totalRefs = tables.flatMap((table) => numberColumns(scenario, table).map((column) => `${table}.${column}`))
+    .filter((ref) => partsFor(scenario, ref).length > 0);
   const allRefs = tables.flatMap((table) => columnsOf(scenario, table).map((column) => `${table}.${column}`));
   const [state, setState] = useState(() => ({
     field: initial?.table && initial.field ? `${initial.table}.${initial.field}` : "",
@@ -82,6 +85,7 @@ function KindForm({ scenario, kind, others, initial, onBuilt }: {
     rows: rowsFromTransitions(initial?.transitions),
     source: initial?.source ?? "", sourceValue: initial?.value == null ? "" : String(initial.value), absent: initial?.absent_table ?? "",
     expression: initial?.expression ?? "",
+    total: initial?.total ?? "", parts: initial?.parts ?? "",
   }));
   const set = (change: Partial<typeof state>) => setState((current) => ({ ...current, ...change }));
 
@@ -121,6 +125,11 @@ function KindForm({ scenario, kind, others, initial, onBuilt }: {
         if (!state.source || !state.absent || !state.sourceValue.trim()) return undefined;
         const check = named({ name: "", kind: "absence_by_value", source: state.source, value: state.sourceValue.trim(), absent_table: state.absent });
         return { check, meaning: `When ${state.source.replace(".", " ").replaceAll("_", " ")} is ${state.sourceValue.trim()}, there are no ${state.absent} rows` };
+      }
+      case "sum": {
+        if (!state.total || !state.parts) return undefined;
+        const check = named({ name: "", kind: "sum_matches", total: state.total, parts: state.parts });
+        return { check, meaning: sumWords(state.total, state.parts) };
       }
       case "formula": {
         if (!state.table || !state.expression.trim()) return undefined;
@@ -165,6 +174,12 @@ function KindForm({ scenario, kind, others, initial, onBuilt }: {
         <label className="flex flex-col gap-1">At most<Input className="w-28" inputMode="decimal" onChange={(event) => set({ max: event.target.value })} value={state.max} /></label>
       </div>
       <p className="text-xs text-muted-foreground">Leave one side empty for "at least" or "at most".</p>
+    </>}
+    {kind === "sum" && <>
+      <Select label="Total" onChange={(total) => set({ total, parts: partsFor(scenario, total).includes(state.parts) ? state.parts : "" })} options={totalRefs} value={state.total} />
+      <Select label="Is the sum of" onChange={(parts) => set({ parts })} options={state.total ? partsFor(scenario, state.total) : []} placeholder={state.total ? "Choose…" : "Pick the total first"} value={state.parts} />
+      {!totalRefs.length && <p className="text-xs text-muted-foreground">This needs two linked tables with number columns, such as orders and their items.</p>}
+      <p className="text-xs text-muted-foreground">New runs make the total match its rows. A total set by a path stays, and its rows are adjusted instead.</p>
     </>}
     {(kind === "if" || kind === "formula") && <Select label="Table" onChange={(table) => set({ table })} options={tables} value={state.table} />}
     {kind === "if" && state.table && <>
@@ -216,6 +231,7 @@ function kindOf(check: ScenarioCheck): KindId {
     case "semantic_invariant": return check.condition ? "if" : "formula";
     case "state_machine": case "state_transition": return "status";
     case "absence_by_value": return "absent";
+    case "sum_matches": return "sum";
     default: return "formula";
   }
 }

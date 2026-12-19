@@ -126,7 +126,7 @@ export function evaluationScope(scenario: ScenarioConfiguration, key: string): s
 
 // --- Your own checks --------------------------------------------------------
 
-export type CheckKind = "allowed_values" | "temporal_order" | "absence_by_value" | "state_machine" | "state_transition" | "semantic_invariant" | "custom_rule";
+export type CheckKind = "allowed_values" | "temporal_order" | "absence_by_value" | "state_machine" | "state_transition" | "semantic_invariant" | "custom_rule" | "sum_matches";
 
 export interface ScenarioCheck {
   name: string;
@@ -145,6 +145,8 @@ export interface ScenarioCheck {
   condition?: string | null;
   assertion?: string | null;
   expression?: string | null;
+  total?: string | null;
+  parts?: string | null;
   [other: string]: unknown;
 }
 
@@ -155,6 +157,7 @@ export const CHECK_KINDS: { kind: CheckKind; label: string; hint: string }[] = [
   { kind: "absence_by_value", label: "No row when…", hint: "A table has no row when a column has a given value." },
   { kind: "state_machine", label: "Status changes", hint: "A status only moves to the next statuses you allow." },
   { kind: "semantic_invariant", label: "If … then …", hint: "When a condition holds, something else must hold too." },
+  { kind: "sum_matches", label: "Total adds up", hint: "A total equals the sum of the rows linked to it." },
   { kind: "custom_rule", label: "Custom expression", hint: "An expression every row must satisfy." },
 ];
 
@@ -182,6 +185,8 @@ export function describeCheck(check: ScenarioCheck): string {
         : `In ${check.table}, ${humanizeExpression(check.expression ?? "")}`;
     case "custom_rule":
       return `In ${check.table}, ${humanizeExpression(check.expression ?? "")}`;
+    case "sum_matches":
+      return `${check.total} is the sum of ${check.parts} over its ${check.parts?.split(".")[0]} rows`;
     default:
       return check.name;
   }
@@ -209,6 +214,8 @@ export function checkProblem(check: ScenarioCheck, others: ScenarioCheck[] = [])
         ? undefined : "Pick a table and write the condition and what must hold.";
     case "custom_rule":
       return check.table && check.expression ? undefined : "Pick a table and write the expression.";
+    case "sum_matches":
+      return isRef(check.total) && isRef(check.parts) ? undefined : "Pick the total and the column it adds up.";
     default:
       return "Pick a kind of check.";
   }
@@ -450,6 +457,50 @@ export function knownValues(scenario: ScenarioConfiguration, table: string, colu
   return [...values];
 }
 
+const NUMBERS = ["integer", "int", "float", "number", "decimal", "numeric"];
+const WORDS_OF_A_TOTAL = /^(total|amount|amt|sum|grand|overall|line|item|unit|number|of)$/;
+
+/** The tables a table links to: its declared foreign keys. */
+function parentsOf(scenario: ScenarioConfiguration, table: string): string[] {
+  const schema = ((scenario.schemas ?? {})[table] ?? {}) as Record<string, unknown>;
+  const declared = Object.values((schema.__foreign_keys__ ?? {}) as Record<string, unknown>);
+  const inline = Object.values(schema).map((field) => (field as { references?: unknown } | null)?.references);
+  const names = [...declared, ...inline].map((target) => Array.isArray(target) ? String(target[0])
+    : typeof target === "string" ? target.split(".")[0]
+      : target && typeof target === "object" ? String((target as { schema?: unknown }).schema ?? "") : "");
+  return [...new Set(names)].filter((name) => name && name !== table && (scenario.schemas ?? {})[name]);
+}
+
+/** Number columns that a total of a linked table could add up: "ClaimLine.billed_amount" for "Claim.total_billed". */
+export function partsFor(scenario: ScenarioConfiguration, total: string): string[] {
+  const [parent] = total.split(".");
+  return Object.keys(scenario.schemas ?? {})
+    .filter((table) => !((scenario.schemas ?? {})[table] as Record<string, unknown>)?.__template__ && parentsOf(scenario, table).includes(parent))
+    .flatMap((table) => numberColumns(scenario, table).map((column) => `${table}.${column}`));
+}
+
+/** Number columns that aren't keys. */
+export function numberColumns(scenario: ScenarioConfiguration, table: string): string[] {
+  const links = Object.keys((((scenario.schemas ?? {})[table] ?? {}) as { __foreign_keys__?: object }).__foreign_keys__ ?? {});
+  return columnsOf(scenario, table, NUMBERS).filter((column) => !/(^|_)id$/i.test(column) && !links.includes(column));
+}
+
+/** Totals a table's own name suggests: total_billed over ClaimLine.billed_amount, order total over item line_total. */
+function suggestedSums(scenario: ScenarioConfiguration, parent: string): [string, string][] {
+  const words = (column: string) => column.toLowerCase().split("_").filter((word) => !WORDS_OF_A_TOTAL.test(word));
+  const details = (table: string) => new RegExp(`^${parent.replace(/s$/i, "")}s?_?(line|item|lineitem|line_item|detail|entry|entrie)s?$`, "i").test(table);
+  return numberColumns(scenario, parent).filter((column) => /(^|_)(sub)?total(_|$)/i.test(column) && !/(count|qty|quantity)/i.test(column)).flatMap((column) => {
+    const parts = partsFor(scenario, `${parent}.${column}`).filter((ref) => details(ref.split(".")[0]));
+    const wanted = words(column);
+    const match = parts.filter((ref) => {
+      const name = ref.split(".")[1];
+      const has = words(name);
+      return /(amount|total|amt|billed|allowed|paid|charge)/i.test(name) && has.length === wanted.length && wanted.every((word) => has.includes(word));
+    });
+    return match.length === 1 ? [[`${parent}.${column}`, match[0]] as [string, string]] : [];
+  });
+}
+
 const PAIRS: [RegExp, RegExp][] = [
   [/start/, /end/], [/from/, /to$/], [/admi(t|ssion)/, /discharge/], [/created/, /updated/],
   [/issue/, /due/], [/order/, /ship/], [/ship/, /deliver/], [/submit/, /(decision|approv|review)/], [/birth|dob/, /death/],
@@ -460,14 +511,20 @@ export interface Suggestion { check: ScenarioCheck; meaning: string }
 /** A few checks the scenario's own tables suggest, without any AI. */
 export function suggestChecks(scenario: ScenarioConfiguration, limit = 3): Suggestion[] {
   const checks = (scenario.checks ?? []) as ScenarioCheck[];
-  const taken = new Set(checks.map((check) => JSON.stringify([check.kind, check.table, check.field, check.before, check.after])));
+  const keyOf = (check: ScenarioCheck) => JSON.stringify([check.kind, check.table, check.field, check.before, check.after, check.total]);
+  const taken = new Set(checks.map(keyOf));
   const suggestions: Suggestion[] = [];
   const add = (check: ScenarioCheck, meaning: string) => {
-    const key = JSON.stringify([check.kind, check.table, check.field, check.before, check.after]);
+    const key = keyOf(check);
     if (taken.has(key)) return;
     taken.add(key);
     suggestions.push({ check: { ...check, name: suggestCheckName(check, [...checks, ...suggestions.map((item) => item.check)]) }, meaning });
   };
+  for (const table of Object.keys(scenario.schemas ?? {})) {
+    for (const [total, parts] of suggestedSums(scenario, table)) {
+      add({ name: "", kind: "sum_matches", total, parts }, sumWords(total, parts));
+    }
+  }
   for (const table of Object.keys(scenario.schemas ?? {})) {
     if ((scenario.schemas?.[table] as Record<string, unknown>)?.__template__) continue;
     const dates = columnsOf(scenario, table, ["date", "datetime"]);
@@ -488,6 +545,11 @@ export function suggestChecks(scenario: ScenarioConfiguration, limit = 3): Sugge
     }
   }
   return suggestions.slice(0, limit);
+}
+
+/** "Claim total billed is the sum of its ClaimLine billed amount". */
+export function sumWords(total: string, parts: string): string {
+  return `${total.replace(".", " ").replaceAll("_", " ")} is the sum of its ${parts.replace(".", " ").replaceAll("_", " ")}`;
 }
 
 /** Add a check with its meaning in words and its must-pass choice. */
@@ -525,6 +587,7 @@ export function checkFormula(check: ScenarioCheck): string {
       return `${check.table}.${check.field}: ${Object.entries(check.transitions ?? {}).map(([from, to]) => `${from} -> ${to.join(" | ") || "(final)"}`).join("; ")}`;
     case "semantic_invariant": return check.condition && check.assertion ? `${check.table}: if ${check.condition}: ${check.assertion}` : `${check.table}: ${check.expression}`;
     case "custom_rule": return `${check.table}: ${check.expression}`;
+    case "sum_matches": return `${check.total} == sum(${check.parts})`;
     default: return JSON.stringify(check);
   }
 }

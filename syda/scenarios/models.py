@@ -14,6 +14,7 @@ from ._utils import (
     _split_reference,
     _validate_field_reference,
 )
+from ._sums import sum_rule
 
 _SCENARIO_MODEL_CONFIG = ConfigDict(
     extra="forbid",
@@ -186,6 +187,8 @@ class ScenarioCheck(BaseModel):
         state_transition: Validates legal state transitions across rows or fields.
         semantic_invariant: Conditional business constraint (e.g. status == 'paid' => amount > 0).
         custom_rule: Custom expression evaluated against records.
+        sum_matches: A total equals the sum of a field over the rows linked to it
+                     (total="Claim.total_billed", parts="ClaimLine.billed_amount").
     """
 
     name: str = Field(min_length=1)
@@ -197,6 +200,7 @@ class ScenarioCheck(BaseModel):
         "state_machine",
         "semantic_invariant",
         "custom_rule",
+        "sum_matches",
     ]
     table: Optional[str] = None
     field: Optional[str] = None
@@ -216,6 +220,8 @@ class ScenarioCheck(BaseModel):
     condition: Optional[str] = None
     assertion: Optional[str] = None
     expression: Optional[str] = None
+    total: Optional[str] = None
+    parts: Optional[str] = None
 
     model_config = _SCENARIO_MODEL_CONFIG
 
@@ -275,6 +281,9 @@ class ScenarioCheck(BaseModel):
         elif self.kind == "custom_rule":
             if not self.table or not self.expression:
                 raise ValueError("custom_rule checks require table and expression.")
+        elif self.kind == "sum_matches":
+            if not self.total or "." not in self.total or not self.parts or "." not in self.parts:
+                raise ValueError("sum_matches checks require total and parts as Table.field.")
         return self
 
     def describe(self) -> str:
@@ -295,11 +304,13 @@ class ScenarioCheck(BaseModel):
             return f"{self.table}.{self.field} changes only: {moves}"
         if self.kind == "semantic_invariant" and self.condition and self.assertion:
             return f"In {self.table}, if {self.condition} then {self.assertion}"
+        if self.kind == "sum_matches":
+            return f"{self.total} is the sum of {self.parts} over its {(self.parts or '').split('.', 1)[0]} rows"
         return f"In {self.table}, every row satisfies {self.expression}"
 
     def tables(self) -> Set[str]:
         """Tables this check reads."""
-        references = [self.before, self.after, self.source, *(self.chain or [])]
+        references = [self.before, self.after, self.source, self.total, self.parts, *(self.chain or [])]
         named = {reference.split(".", 1)[0] for reference in references if reference and "." in reference}
         return named | {table for table in (self.table, self.absent_table) if table}
 
@@ -363,6 +374,8 @@ class ScenarioCheck(BaseModel):
                     from .engine import check_rule_expression
 
                     check_rule_expression(expression, schemas)
+        elif self.kind == "sum_matches":
+            sum_rule(self, schemas)
 
 
 class ScenarioDefinition(BaseModel):

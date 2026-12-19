@@ -255,13 +255,19 @@ def _scenario_prompt(
             definition.secondary_metric.get("value"),
         ) if value
     )
+    shares = [
+        f" Give each {table} row its share of the linked {check.total}, so the {check.parts} of one "
+        f"{(check.total or '').split('.', 1)[0]} add up to it."
+        for check in definition.checks
+        if check.kind == "sum_matches" and (check.parts or "").split(".", 1)[0] == table
+    ]
     rule_context = f" Business rules: {rules}." if rules else ""
     check_context = f" Every row must pass these checks: {checks}." if checks else ""
     metric_context = f" Target metric: {metric}." if metric else ""
     return (
         f"Generate realistic synthetic data for the '{table}' step of the "
         f"'{definition.name}' business scenario. Scenario: {summary}. "
-        f"{metric_context}{rule_context}{check_context} "
+        f"{metric_context}{rule_context}{check_context}{''.join(shares)} "
         f"The deterministic scenario ledger uses these paths: {distribution}. "
         "Focus on realistic descriptive values; structural identifiers, foreign "
         "keys, path overrides, and workflow timestamps are preserved by the ledger. "

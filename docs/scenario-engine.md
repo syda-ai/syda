@@ -193,6 +193,19 @@ paths and overrides when you need specific branch outcomes and rates.
   `custom_rule` checks an expression. Expressions use a restricted interpreter,
   not Python `eval`. Evaluation errors are violations, not successful checks.
 
+- `sum_matches` checks that a number equals the sum of a field over the rows linked
+  to it: `ScenarioCheck(name="billed_adds_up", kind="sum_matches",
+  total="Claim.total_billed", parts="ClaimLine.billed_amount")`. The `parts` table
+  must have a foreign key to the `total` table. Generation makes it true: each total
+  is set to the sum of its rows as soon as those rows exist, and numbers that a rule
+  calculates from it follow (`balance == total_billed - paid`). Where the total is
+  fixed (a path value) or the new one breaks another check or its `min`/`max`, the
+  rows are scaled to add up to the total instead. Totals of totals work too. A row
+  with nothing linked to it passes and keeps its total.
+
+Expressions compare decimal numbers with a tolerance of one millionth, so
+`total == subtotal + tax` isn't broken by float rounding.
+
 Malformed non-null timestamps are violations. Temporal comparisons skip null timestamps. When a timestamp must be present,
 declare an additional custom rule such as `not is_none(submitted_at)`. Missing
 tables or columns in declared checks are reported as violations. A table omitted
