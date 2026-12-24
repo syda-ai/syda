@@ -109,7 +109,10 @@ def _ready_made_rule() -> str:
         "(city, state, ZIP and county agree, weighted by population), people (names by US frequency, email from "
         "the name, phone with an area code of the row's state), NPI numbers, ICD-10-CM diagnoses, test card "
         "numbers, IBANs and routing numbers. Name one inside the field: {\"city\": {\"type\": \"text\", "
-        "\"generator\": \"us_address.city\"}}. Use them for address, person, email, phone, NPI, diagnosis-code, "
+        "\"generator\": \"us_address.city\"}}. For places outside the US, or in several countries, use address.* "
+        "(country, city, region, postcode, ...) and put the wanted countries as an enum on the address.country field "
+        "(US, CA, GB, AU, NZ, DE, FR, ES, IT, NL, IN, MX, BR, JP); person.* then follows each row's country. "
+        "Use them for address, person, email, phone, NPI, diagnosis-code, "
         "card, IBAN and routing-number columns unless the user wants a fixed list of values; a fixed list stays "
         "an enum. Columns of one group in a table describe one entity per row. Available: " + names + "."
     )

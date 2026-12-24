@@ -709,6 +709,18 @@ Member:
 
 Columns of one group describe one thing per row: city, state, ZIP and county are one real US place (picked in proportion to population), the email is made from the name, and the phone has an area code of that state (with a fictional `555-01XX` number; emails use reserved `example.*` domains). Also available: `npi.number` (valid check digit), `icd10.code` / `icd10.description`, `payment_card.*` (published test numbers only), `iban.number` and `us_routing_number.number`. `syda.ready_made.catalog()` lists them all, and `syda.ready_made.generator("us_address.city", seed=7)` gives one as a custom generator (give columns that must agree the same seed). Each run draws new values. In scenarios the model still writes the other columns and sees each row's ready-made values, except where its text is reused across many rows. An `enum` on a state column limits the places to those states.
 
+For places outside the US use `address.*` (country, city, region, postcode, county, street_address, full_address, latitude, longitude): a real place in one of 14 countries (US, CA, GB, AU, NZ, DE, FR, ES, IT, NL, IN, MX, BR, JP), and `person.*` columns in the same table then get names and phone formats from each row's country. An `enum` on the `address.country` column picks the countries (`["DE", "FR"]` or `["Germany", "France"]`):
+
+```yaml
+Customer:
+  country:  {type: text, generator: address.country, constraints: {enum: [DE, FR, IT]}}
+  city:     {type: text, generator: address.city}
+  postcode: {type: text, generator: address.postcode}
+  name:     {type: text, generator: person.full_name}
+```
+
+The reference data is rebuilt every year by a scheduled workflow (`scripts/build_ready_made_data.py --download`), which opens a pull request when it changed.
+
 Data: postal codes from [GeoNames](https://www.geonames.org/) (CC BY 4.0) and US Census Bureau population estimates and name lists (public domain). `python scripts/build_ready_made_data.py --download` rebuilds the files from the latest sources; only the US is bundled today, and other countries can be added the same way from GeoNames' per-country files.
 
 ## Works with Your Existing SQLAlchemy Models

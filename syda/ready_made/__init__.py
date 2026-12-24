@@ -16,9 +16,12 @@ a custom generator in code::
                                     "state": generator("us_address.state", seed=7)}}
 
 Columns of the same group with the same seed describe the same entity per row.
-``catalog()`` lists every generator. Data: GeoNames postal codes (CC BY 4.0,
-https://www.geonames.org/) and US Census Bureau population estimates and name
-lists (public domain); see ``scripts/build_ready_made_data.py`` to update them.
+``address.*`` is a real place in one of ``COUNTRIES`` (an ``enum`` on the
+``address.country`` column picks which); ``person.*`` then follows each row's
+country. ``catalog()`` lists every generator. Data: GeoNames postal codes and
+places (CC BY 4.0, https://www.geonames.org/), US Census Bureau population
+estimates and name lists (public domain) and Faker's name lists (MIT); a yearly
+job reruns ``scripts/build_ready_made_data.py`` to update them.
 """
 from __future__ import annotations
 
@@ -35,7 +38,7 @@ import numpy as np
 
 _DATA = Path(__file__).with_name("data")
 
-__all__ = ["ReadyMade", "catalog", "fill", "generator", "is_ready_made", "label", "lookup", "low_variety", "suggest", "UnknownGenerator"]
+__all__ = ["COUNTRIES", "ReadyMade", "catalog", "country_code", "fill", "generator", "is_ready_made", "label", "lookup", "low_variety", "suggest", "UnknownGenerator"]
 
 
 class UnknownGenerator(ValueError):
@@ -73,7 +76,19 @@ _CATALOG: Tuple[ReadyMade, ...] = (
         Field("longitude", "float", "Longitude", ("longitude", "lon", "lng")),
         Field("full_address", "text", "Full address", ("address", "full_address", "mailing_address")),
     )),
-    ReadyMade("person", "Person", "A person per row: names by US frequency, email made from the name at a reserved example.* domain, phone with an area code of the row's state and a fictional 555-01XX number.", (
+    ReadyMade("address", "Address (any country)", "A real place per row in one of 14 countries (weighted by population): country, city, region and postcode agree. An allowed-values list on the country column picks the countries.", (
+        Field("country", "text", "Country (2 letters)", ("country", "country_code", "country_iso")),
+        Field("country_name", "text", "Country name", ("country_name",)),
+        Field("street_address", "text", "Street", ()),
+        Field("city", "text", "City", ()),
+        Field("region", "text", "Region / state", ("region", "province", "prefecture", "state_province")),
+        Field("postcode", "text", "Postcode", ()),
+        Field("county", "text", "District / county", ("district",)),
+        Field("latitude", "float", "Latitude", ()),
+        Field("longitude", "float", "Longitude", ()),
+        Field("full_address", "text", "Full address", ()),
+    )),
+    ReadyMade("person", "Person", "A person per row: names common in the row's country (the US unless an any-country address says otherwise), email made from the name at a reserved example.* domain, phone in that country's format from a range kept for fiction where the country has one.", (
         Field("first_name", "text", "First name", ("first_name", "firstname", "given_name")),
         Field("last_name", "text", "Last name", ("last_name", "lastname", "surname", "family_name")),
         Field("full_name", "text", "Full name", ("full_name", "member_name", "patient_name", "customer_name", "subscriber_name")),
@@ -187,25 +202,50 @@ def _read(name: str) -> List[Dict[str, str]]:
         return list(csv.DictReader(handle))
 
 
-@lru_cache(maxsize=1)
-def _places() -> Dict[str, Any]:
-    rows = _read("us_places.csv.gz")
+COUNTRIES = ("US", "CA", "GB", "AU", "NZ", "DE", "FR", "ES", "IT", "NL", "IN", "MX", "BR", "JP")
+_COUNTRY_NAMES = {
+    "US": "United States", "CA": "Canada", "GB": "United Kingdom", "AU": "Australia", "NZ": "New Zealand",
+    "DE": "Germany", "FR": "France", "ES": "Spain", "IT": "Italy", "NL": "Netherlands", "IN": "India",
+    "MX": "Mexico", "BR": "Brazil", "JP": "Japan",
+}
+_COUNTRY_ALIASES = {
+    **{name.lower(): code for code, name in _COUNTRY_NAMES.items()},
+    "usa": "US", "united states of america": "US", "uk": "GB", "great britain": "GB", "england": "GB",
+    "deutschland": "DE", "españa": "ES", "espana": "ES", "italia": "IT", "holland": "NL", "the netherlands": "NL",
+    "méxico": "MX", "brasil": "BR", "nippon": "JP",
+}
+
+
+def country_code(value: Any) -> Optional[str]:
+    """ "DE", "de", "Germany" → "DE"; None for a country without bundled data."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    code = _COUNTRY_ALIASES.get(text.lower()) or text.upper()
+    return code if code in _COUNTRY_NAMES else None
+
+
+@lru_cache(maxsize=None)
+def _places(country: str = "US") -> Dict[str, Any]:
+    rows = _read(f"places_{country.lower()}.csv.gz")
     weights = np.array([float(r["weight"]) for r in rows])
-    by_state: Dict[str, np.ndarray] = {}
-    states = np.array([r["state"] for r in rows])
-    for state in np.unique(states):
-        by_state[str(state)] = np.flatnonzero(states == state)
-    return {"rows": rows, "weights": weights, "by_state": by_state}
+    by_region: Dict[str, np.ndarray] = {}
+    regions = np.array([r["region"] for r in rows])
+    for region in np.unique(regions):
+        by_region[str(region)] = np.flatnonzero(regions == region)
+    return {"rows": rows, "weights": weights, "by_state": by_region}
 
 
-@lru_cache(maxsize=1)
-def _names() -> Dict[str, Any]:
-    first = _read("us_first_names.csv.gz")
-    last = _read("us_last_names.csv.gz")
+@lru_cache(maxsize=None)
+def _names(country: str = "US") -> Dict[str, Any]:
+    rows = _read(f"names_{country.lower()}.csv.gz")
+    first = [r for r in rows if r["kind"] == "first"]
+    last = [r for r in rows if r["kind"] == "last"]
     return {
-        "first": [r["name"] for r in first], "sex": [r["sex"] for r in first],
-        "first_w": np.array([float(r["weight"]) for r in first]),
-        "last": [r["name"] for r in last], "last_w": np.array([float(r["weight"]) for r in last]),
+        "first": [r["name"] for r in first], "first_latin": [r["latin"] or r["name"] for r in first],
+        "sex": [r["sex"] for r in first], "first_w": np.array([float(r["weight"]) for r in first]),
+        "last": [r["name"] for r in last], "last_latin": [r["latin"] or r["name"] for r in last],
+        "last_w": np.array([float(r["weight"]) for r in last]),
     }
 
 
@@ -219,6 +259,26 @@ _STREETS = (
 )
 _SUFFIXES = ("St", "Ave", "Rd", "Dr", "Ln", "Blvd", "Ct", "Way", "Pl", "Cir")
 _SUFFIX_WEIGHTS = np.array([30, 22, 16, 12, 6, 4, 4, 3, 2, 1], dtype=float)
+# Common street names, for countries whose streets aren't "<number> <name> <suffix>".
+_LOCAL_STREETS = {
+    "DE": ("{name} {n}", ("Hauptstraße", "Bahnhofstraße", "Gartenstraße", "Schulstraße", "Dorfstraße", "Bergstraße", "Lindenstraße", "Kirchstraße", "Waldstraße", "Ringstraße")),
+    "NL": ("{name} {n}", ("Kerkstraat", "Dorpsstraat", "Schoolstraat", "Molenstraat", "Stationsweg", "Julianastraat", "Beatrixstraat", "Wilhelminastraat", "Kastanjelaan", "Eikenlaan")),
+    "FR": ("{n} {name}", ("rue de la République", "rue Victor Hugo", "avenue Jean Jaurès", "rue Pasteur", "rue de la Gare", "place de l'Église", "rue du Moulin", "boulevard Gambetta", "rue des Écoles", "chemin des Vignes")),
+    "ES": ("{name}, {n}", ("Calle Mayor", "Calle Real", "Avenida de la Constitución", "Plaza de España", "Calle Nueva", "Calle del Sol", "Calle Iglesia", "Avenida de Andalucía", "Calle San José", "Paseo del Prado")),
+    "IT": ("{name}, {n}", ("Via Roma", "Via Garibaldi", "Via Mazzini", "Corso Italia", "Via Cavour", "Piazza della Repubblica", "Via Dante", "Via Verdi", "Via Marconi", "Viale Europa")),
+    "MX": ("{name} {n}", ("Av. Juárez", "Calle Hidalgo", "Calle Morelos", "Av. Reforma", "Calle Allende", "Av. Insurgentes", "Calle Zaragoza", "Calle Madero", "Av. Revolución", "Calle Independencia")),
+    "BR": ("{name}, {n}", ("Rua das Flores", "Rua São José", "Avenida Brasil", "Rua Sete de Setembro", "Rua XV de Novembro", "Avenida Getúlio Vargas", "Rua Tiradentes", "Rua da Paz", "Rua Santos Dumont", "Rua Dom Pedro II")),
+    "GB": ("{n} {name}", ("High Street", "Station Road", "Church Lane", "Victoria Road", "Mill Lane", "Park Road", "London Road", "Green Lane", "Queen Street", "Manor Road")),
+    "IN": ("{n}, {name}", ("MG Road", "Station Road", "Main Road", "Gandhi Road", "Nehru Road", "Park Street", "Temple Street", "Church Road", "Market Road", "Lake View Road")),
+}
+# Phone numbers kept for fiction: NANP 555-0100..0199, Ofcom's drama ranges, ACMA's fictitious ranges.
+_CA_AREA_CODES = {
+    "ON": "416 647 905 289 613 343 519 226 705 249 807", "QC": "514 438 450 418 581 819 873", "BC": "604 778 250 236",
+    "AB": "403 587 780 825", "MB": "204 431", "SK": "306 639", "NS": "902 782", "PE": "902 782", "NB": "506",
+    "NL": "709", "YT": "867", "NT": "867", "NU": "867",
+}
+_AU_FICTION = {"NSW": "02 5550", "ACT": "02 5550", "VIC": "03 7010", "TAS": "03 7010", "QLD": "07 5550", "SA": "08 7010", "WA": "08 7010", "NT": "08 7010"}
+_CALLING_CODES = {"NZ": "64", "DE": "49", "FR": "33", "ES": "34", "IT": "39", "NL": "31", "IN": "91", "MX": "52", "BR": "55", "JP": "81"}
 _DOMAINS = ("example.com", "example.net", "example.org")  # reserved (RFC 2606): never anyone's real address
 
 # Area codes in use in each state (a subset for the larger states).
@@ -322,54 +382,150 @@ def _pick(rng: np.random.Generator, weights: np.ndarray, count: int, among: Opti
     return rng.choice(len(weights), size=count, p=weights / weights.sum())
 
 
+def _street(rng: np.random.Generator, country: str) -> str:
+    number = int(rng.integers(1, 9999 if country in ("US", "CA", "AU", "NZ") else 200))
+    if country == "JP":
+        return f"{int(rng.integers(1, 6))}-{int(rng.integers(1, 30))}-{int(rng.integers(1, 20))}"
+    if country in _LOCAL_STREETS:
+        pattern, names = _LOCAL_STREETS[country]
+        return pattern.format(n=number, name=names[int(rng.integers(0, len(names)))])
+    suffix = _SUFFIXES[int(rng.choice(len(_SUFFIXES), p=_SUFFIX_WEIGHTS / _SUFFIX_WEIGHTS.sum()))]
+    return f"{number} {_STREETS[int(rng.integers(0, len(_STREETS)))]} {suffix}"
+
+
+def _full_address(country: str, street: str, place: Mapping[str, str]) -> str:
+    city, region, postcode = place["city"], place["region"], place["postcode"]
+    if country in ("US", "CA", "AU"):
+        return f"{street}, {city}, {region} {postcode}"
+    if country in ("GB", "NZ"):
+        return f"{street}, {city} {postcode}"
+    if country == "JP":
+        return f"〒{postcode} {region} {city} {street}"
+    if country == "IN":
+        return f"{street}, {city}, {region} {postcode}"
+    if country == "BR":
+        return f"{street}, {city} - {region}, {postcode}"
+    return f"{street}, {postcode} {city}"
+
+
+def _place(rng: np.random.Generator, country: str, region: Optional[str], allowed: Optional[Sequence[str]]) -> Dict[str, str]:
+    data = _places(country)
+    rows, weights, by_region = data["rows"], data["weights"], data["by_state"]
+    pool = None
+    if region and region in by_region:
+        pool = by_region[region]
+    elif allowed:
+        usable = [by_region[r] for r in allowed if r in by_region]
+        pool = np.concatenate(usable) if usable else None
+    return rows[_pick(rng, weights, 1, pool)[0]]
+
+
 def _addresses(rng: np.random.Generator, count: int, states: List[Optional[str]], allowed: Optional[Sequence[str]]) -> List[Dict[str, Any]]:
-    data = _places()
+    """US places (the us_address group)."""
+    data = _places("US")
     rows, weights, by_state = data["rows"], data["weights"], data["by_state"]
     pool = None
     if allowed:
         usable = [by_state[s] for s in allowed if s in by_state]
         pool = np.concatenate(usable) if usable else None
     chosen = _pick(rng, weights, count, pool)
-    numbers = rng.integers(1, 9999, size=count)
-    streets = rng.integers(0, len(_STREETS), size=count)
-    suffixes = rng.choice(len(_SUFFIXES), size=count, p=_SUFFIX_WEIGHTS / _SUFFIX_WEIGHTS.sum())
     out = []
     for i in range(count):
         wanted = states[i]
         index = chosen[i]
-        if wanted and wanted in by_state and rows[index]["state"] != wanted:
+        if wanted and wanted in by_state and rows[index]["region"] != wanted:
             index = _pick(rng, weights, 1, by_state[wanted])[0]
         place = rows[index]
-        street = f"{numbers[i]} {_STREETS[streets[i]]} {_SUFFIXES[suffixes[i]]}"
+        street = _street(rng, "US")
         out.append({
-            "street_address": street, "city": place["city"], "state": place["state"],
-            "state_name": place["state_name"], "zip": place["zip"], "county": place["county"],
+            "street_address": street, "city": place["city"], "state": place["region"],
+            "state_name": place["region_name"], "zip": place["postcode"], "county": place["county"],
             "latitude": float(place["latitude"]), "longitude": float(place["longitude"]),
-            "full_address": f"{street}, {place['city']}, {place['state']} {place['zip']}",
+            "full_address": _full_address("US", street, place),
         })
     return out
 
 
-def _people(rng: np.random.Generator, count: int, states: List[Optional[str]], sexes: List[Optional[str]]) -> List[Dict[str, Any]]:
-    names = _names()
-    first_idx = _pick(rng, names["first_w"], count)
-    last_idx = _pick(rng, names["last_w"], count)
-    female = np.array([s == "F" for s in names["sex"]])
+def _groups(keys: Sequence[Any]) -> Dict[Any, List[int]]:
+    found: Dict[Any, List[int]] = {}
+    for i, key in enumerate(keys):
+        found.setdefault(key, []).append(i)
+    return found
+
+
+def _world_addresses(
+    rng: np.random.Generator, count: int, countries: List[Optional[str]], allowed: Optional[Sequence[Any]], regions: List[Optional[str]],
+) -> List[Dict[str, Any]]:
+    """Places in any bundled country (the address group); ``allowed`` limits the countries."""
+    pool = [c for c in (country_code(a) for a in (allowed or ())) if c] or list(COUNTRIES)
+    picks = rng.integers(0, len(pool), size=count)
+    chosen = [c if c in _COUNTRY_NAMES else pool[picks[i]] for i, c in enumerate(countries)]
+    places: List[Dict[str, str]] = [{}] * count
+    for (country, region), rows in _groups(list(zip(chosen, regions))).items():
+        data = _places(country)
+        among = data["by_state"].get(region) if region else None
+        for i, index in zip(rows, _pick(rng, data["weights"], len(rows), among)):
+            places[i] = data["rows"][index]
+    out = []
+    for country, place in zip(chosen, places):
+        street = _street(rng, country)
+        out.append({
+            "country": country, "country_name": _COUNTRY_NAMES[country], "street_address": street,
+            "city": place["city"], "region": place["region"], "postcode": place["postcode"], "county": place["county"],
+            "latitude": float(place["latitude"]), "longitude": float(place["longitude"]),
+            "full_address": _full_address(country, street, place),
+        })
+    return out
+
+
+def _phone(rng: np.random.Generator, country: str, region: Optional[str]) -> str:
+    tail = f"{int(rng.integers(0, 100)):02d}"
+    if country == "US":
+        codes = _AREA_CODES.get(region or "") or _AREA_CODES[str(rng.choice(sorted(_AREA_CODES)))]
+        return f"({rng.choice(codes.split())}) 555-01{tail}"
+    if country == "CA":
+        codes = _CA_AREA_CODES.get(region or "") or _CA_AREA_CODES[str(rng.choice(sorted(_CA_AREA_CODES)))]
+        return f"({rng.choice(codes.split())}) 555-01{tail}"
+    if country == "GB":
+        return f"07700 900{int(rng.integers(0, 1000)):03d}"
+    if country == "AU":
+        prefix = _AU_FICTION.get(region or "") or str(rng.choice(sorted(set(_AU_FICTION.values()))))
+        return f"{prefix} {int(rng.integers(0, 10000)):04d}"
+    # No published fiction range: the country code, then 555 01XX, which reads as made up.
+    return f"+{_CALLING_CODES.get(country, '1')} 555 01{tail}"
+
+
+def _people(
+    rng: np.random.Generator, count: int, states: List[Optional[str]], sexes: List[Optional[str]],
+    countries: Optional[List[Optional[str]]] = None,
+) -> List[Dict[str, Any]]:
+    """People per row; ``states`` holds each row's region (US state for US rows)."""
+    countries = [c if c in _COUNTRY_NAMES else "US" for c in (countries or ["US"] * count)]
+    firsts = np.zeros(count, dtype=int)
+    lasts = np.zeros(count, dtype=int)
+    for (country, wanted), rows in _groups([(c, (s or "").upper()[:1]) for c, s in zip(countries, sexes)]).items():
+        names = _names(country)
+        among = None
+        if wanted in ("F", "M"):
+            matching = np.flatnonzero(np.array([s == wanted for s in names["sex"]]))
+            among = matching if len(matching) else None
+        firsts[rows] = _pick(rng, names["first_w"], len(rows), among)
+        lasts[rows] = _pick(rng, names["last_w"], len(rows))
+    styles = rng.integers(0, 4, size=count)
     out = []
     for i in range(count):
-        f = first_idx[i]
-        wanted = (sexes[i] or "").upper()[:1]
-        if wanted in ("F", "M") and names["sex"][f] != wanted:
-            f = _pick(rng, names["first_w"], 1, np.flatnonzero(female if wanted == "F" else ~female))[0]
-        first, last = names["first"][f], names["last"][last_idx[i]]
-        style = rng.integers(0, 4)
-        local = {0: f"{first}.{last}", 1: f"{first[0]}{last}", 2: f"{first}{last[0]}", 3: f"{first}.{last}{rng.integers(1, 99)}"}[int(style)]
-        codes = _AREA_CODES.get(states[i] or "") or _AREA_CODES[str(rng.choice(sorted(_AREA_CODES)))]
-        area = str(rng.choice(codes.split()))
+        country, names = countries[i], _names(countries[i])
+        f, l = firsts[i], lasts[i]
+        first, last = names["first"][f], names["last"][l]
+        first_latin, last_latin = names["first_latin"][f], names["last_latin"][l]
+        local = {0: f"{first_latin}.{last_latin}", 1: f"{first_latin[:1]}{last_latin}", 2: f"{first_latin}{last_latin[:1]}",
+                 3: f"{first_latin}.{last_latin}{rng.integers(1, 99)}"}[int(styles[i])]
+        local = "".join(ch for ch in local.lower() if ch.isascii() and (ch.isalnum() or ch == "."))
         out.append({
-            "first_name": first, "last_name": last, "full_name": f"{first} {last}", "sex": names["sex"][f],
-            "email": f"{local.lower().replace(' ', '').replace(chr(39), '')}@{_DOMAINS[int(rng.integers(0, 3))]}",
-            "phone": f"({area}) 555-01{int(rng.integers(0, 100)):02d}",
+            "first_name": first, "last_name": last, "full_name": f"{last}{first}" if country == "JP" else f"{first} {last}",
+            "sex": names["sex"][f],
+            "email": f"{local.strip('.') or 'user'}@{_DOMAINS[int(rng.integers(0, 3))]}",
+            "phone": _phone(rng, country, states[i]),
         })
     return out
 
@@ -478,7 +634,8 @@ def fill(
         groups.setdefault(item.group, {})[f.name] = column
     out: Dict[str, List[Any]] = {}
     address_states: List[Optional[str]] = [None] * rows
-    for group in sorted(groups, key=lambda g: g != "us_address"):  # addresses first: people use their state
+    address_countries: Optional[List[Optional[str]]] = None
+    for group in sorted(groups, key=lambda g: g not in ("us_address", "address")):  # addresses first: people live there
         fields = groups[group]
         rng = np.random.default_rng(_seed_for(seed, salt, group))
         if group == "us_address":
@@ -486,9 +643,17 @@ def fill(
             allowed = (constraints.get(state_column) or {}).get("enum") if state_column else None
             made = _addresses(rng, rows, _known(known, state_column, rows), allowed)
             address_states = [m["state"] for m in made]
+        elif group == "address":
+            country_column = fields.get("country") or fields.get("country_name")
+            allowed = (constraints.get(country_column) or {}).get("enum") if country_column else None
+            made = _world_addresses(rng, rows, [country_code(v) for v in _known(known, country_column, rows)], allowed,
+                                    _known(known, fields.get("region"), rows))
+            address_states = [m["region"] for m in made]
+            address_countries = [m["country"] for m in made]
         elif group == "person":
-            made = _people(rng, rows, address_states if "us_address" in groups else [None] * rows,
-                           _known(known, fields.get("sex"), rows))
+            has_place = "us_address" in groups or "address" in groups
+            made = _people(rng, rows, address_states if has_place else [None] * rows,
+                           _known(known, fields.get("sex"), rows), address_countries)
         else:
             made = _MAKERS[group](rng, rows)
         for name, column in fields.items():
@@ -517,25 +682,29 @@ def _unique(values: List[Any]) -> List[Any]:
 
 # ── As a custom generator: fn(row, column) ──────────────────────────────────
 
-def generator(spec: str, seed: Optional[int] = None) -> Callable[[Any, str], Any]:
+def generator(spec: str, seed: Optional[int] = None, countries: Optional[Sequence[str]] = None) -> Callable[[Any, str], Any]:
     """A custom generator (``fn(row, col_name)``) for one ready-made field.
 
     The value depends on ``seed`` and the row's index only, so generators of the
     same group and seed agree on each row (city, state and ZIP of one place).
     Without a seed each generator draws its own, so give columns that must agree
-    the same seed.
+    the same seed. ``countries`` limits ``address.*`` to those countries; a
+    ``person.*`` generator follows the row's ``country`` column when it has one.
     """
     item, f = lookup(spec)
     if seed is None:  # still one draw per generator, so its rows agree with each other
         seed = secrets.randbits(63)
 
+    allowed = tuple(c for c in (country_code(c) for c in countries or ()) if c)
+
     def generate(row: Any, col_name: str) -> Any:
         index = getattr(row, "name", 0)
-        state = None
+        state = country = None
         if item.group == "person" and hasattr(row, "get"):
-            value = row.get("state")
-            state = value if isinstance(value, str) and value in _AREA_CODES else None
-        return _one(item.group, seed, str(index), state)[f.name]
+            country = country_code(row.get("country"))
+            value = row.get("state") if country in (None, "US") else row.get("region")
+            state = value if isinstance(value, str) else None
+        return _one(item.group, seed, str(index), state, country, allowed)[f.name]
 
     generate.__name__ = f"ready_made_{item.group}_{f.name}"
     return generate
@@ -545,10 +714,13 @@ _MAKERS = {"npi": _npis, "icd10": _icd10, "payment_card": _cards, "iban": _ibans
 
 
 @lru_cache(maxsize=65536)
-def _one(group: str, seed: Optional[int], index: str, state: Optional[str] = None) -> Dict[str, Any]:
+def _one(group: str, seed: Optional[int], index: str, state: Optional[str] = None,
+         country: Optional[str] = None, allowed: Tuple[str, ...] = ()) -> Dict[str, Any]:
     rng = np.random.default_rng(_seed_for(seed, "row", group, index))
     if group == "person":
-        return _people(rng, 1, [state], [None])[0]
+        return _people(rng, 1, [state], [None], [country])[0]
     if group == "us_address":
         return _addresses(rng, 1, [None], None)[0]
+    if group == "address":
+        return _world_addresses(rng, 1, [None], allowed, [None])[0]
     return _MAKERS[group](rng, 1)[0]

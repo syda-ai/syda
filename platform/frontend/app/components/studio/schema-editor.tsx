@@ -321,7 +321,7 @@ export function SchemaEditor({
                       <TableCell>
                         {(() => {
                           const generator = fieldGenerator(definition);
-                          const suggested = generator ? undefined : suggestedGenerator(readyGroups, name);
+                          const suggested = generator ? undefined : suggestedGenerator(readyGroups, name, table as Record<string, unknown>);
                           const locked = Boolean(constraints.primary_key || foreignKeys[name]);
                           if (locked) return <span className="text-muted-foreground">—</span>;
                           return (

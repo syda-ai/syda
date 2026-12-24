@@ -18,8 +18,8 @@ DATA = Path(ready_made.__file__).with_name("data")
 
 
 def _places():
-    with gzip.open(DATA / "us_places.csv.gz", "rt") as handle:
-        return {row["zip"]: row for row in csv.DictReader(handle)}
+    with gzip.open(DATA / "places_us.csv.gz", "rt") as handle:
+        return {row["postcode"]: row for row in csv.DictReader(handle)}
 
 
 def test_the_catalog_lists_every_field_and_unknown_names_say_what_exists():
@@ -38,7 +38,7 @@ def test_city_state_zip_and_county_are_one_real_place_and_many_places_appear():
     places = _places()
     for city, state, zip_code, county, address in list(zip(out["c"], out["s"], out["z"], out["k"], out["a"]))[:2000]:
         place = places[zip_code]
-        assert (place["city"], place["state"], place["county"]) == (city, state, county)
+        assert (place["city"], place["region"], place["county"]) == (city, state, county)
         assert address.endswith(f", {city}, {state} {zip_code}")
     assert len(set(out["c"])) > 2000 and len(set(out["s"])) >= 45  # not a dozen cities
     # Weighted by population: California is the most common state.
@@ -49,7 +49,7 @@ def test_an_enum_on_state_and_known_values_are_respected():
     known = [{"s": "TX"}] + [{}] * 499
     out = ready_made.fill({"s": "us_address.state", "z": "us_address.zip"}, 500, seed=2,
                           constraints={"s": {"enum": ["CA", "NY"]}}, known=known)
-    assert out["s"][0] == "TX" and _places()[out["z"][0]]["state"] == "TX"
+    assert out["s"][0] == "TX" and _places()[out["z"][0]]["region"] == "TX"
     assert set(out["s"][1:]) == {"CA", "NY"}
 
 
@@ -134,7 +134,7 @@ def test_scenarios_fill_ready_made_fields_and_ask_the_model_only_for_the_rest():
     asked = [call["schemas"]["Member"] for call in generator.calls if "Member" in call["schemas"]]
     assert asked and all("city" not in schema and "full_name" not in schema and "note" in schema for schema in asked)
     places = _places()
-    assert all(places[z]["city"] == c and places[z]["state"] == s
+    assert all(places[z]["city"] == c and places[z]["region"] == s
                for c, s, z in zip(members["city"], members["state"], members["zip_code"]))
     assert members["email"].is_unique and members["note"].notna().all()
     # The model sees each row's ready-made values, so its text can mention them.
@@ -228,3 +228,62 @@ def test_each_run_draws_new_values_unless_a_seed_is_given():
     columns = {"z": "us_address.zip", "n": "person.full_name"}
     assert ready_made.fill(columns, 50) != ready_made.fill(columns, 50)
     assert ready_made.fill(columns, 50, seed=5) == ready_made.fill(columns, 50, seed=5)
+
+
+def _rows(name):
+    with gzip.open(DATA / name, "rt", encoding="utf-8") as handle:
+        return list(csv.DictReader(handle))
+
+
+@pytest.mark.parametrize("country", ready_made.COUNTRIES)
+def test_every_country_has_places_and_names(country):
+    places = _rows(f"places_{country.lower()}.csv.gz")
+    names = _rows(f"names_{country.lower()}.csv.gz")
+    assert len(places) > 1000 and all(p["postcode"] and p["city"] and p["region"] and float(p["weight"]) > 0 for p in places)
+    assert {"F", "M"} <= {n["sex"] for n in names if n["kind"] == "first"}
+    assert sum(n["kind"] == "last" for n in names) >= 40
+
+
+def test_addresses_in_any_country_are_real_places_and_people_live_there():
+    out = ready_made.fill(
+        {"country": "address.country", "city": "address.city", "region": "address.region", "zip": "address.postcode",
+         "address": "address.full_address", "name": "person.full_name", "email": "person.email", "phone": "person.phone"},
+        3000, seed=4)
+    assert set(out["country"]) == set(ready_made.COUNTRIES)
+    places = {cc: {(p["postcode"], p["city"], p["region"]) for p in _rows(f"places_{cc.lower()}.csv.gz")} for cc in ready_made.COUNTRIES}
+    for i in range(3000):
+        country = out["country"][i]
+        assert (out["zip"][i], out["city"][i], out["region"][i]) in places[country]
+        assert out["zip"][i] in out["address"][i] and out["city"][i] in out["address"][i]
+        assert out["email"][i].isascii() and out["email"][i].split("@")[1] in ("example.com", "example.net", "example.org")
+        phone = out["phone"][i]
+        if country in ("US", "CA"):
+            assert phone[6:12] == "555-01"
+        elif country == "GB":
+            assert phone.startswith("07700 900")
+        elif country == "AU":
+            assert phone[:7] in ("02 5550", "03 7010", "07 5550", "08 7010")
+        else:
+            assert " 555 01" in phone
+    japanese = [n for n, c in zip(out["name"], out["country"]) if c == "JP"]
+    assert japanese and all(" " not in n and not n.isascii() for n in japanese)
+
+
+def test_an_enum_or_known_value_on_country_picks_the_countries():
+    out = ready_made.fill({"c": "address.country", "city": "address.city"}, 500, seed=1,
+                          constraints={"c": {"enum": ["Germany", "fr"]}})
+    assert set(out["c"]) == {"DE", "FR"}
+    kept = ready_made.fill({"c": "address.country", "r": "address.region"}, 3, seed=1,
+                           known=[{"c": "JP"}, {"c": "Canada", "r": "QC"}, {}], constraints={"c": {"enum": ["NL"]}})
+    assert kept["c"][:2] == ["JP", "Canada"] and kept["r"][1] == "QC" and kept["c"][2] == "NL"
+    assert ready_made.country_code("uk") == "GB" and ready_made.country_code("Atlantis") is None
+
+
+def test_custom_generators_follow_the_rows_country():
+    name = ready_made.generator("person.full_name", seed=2)
+    frame = pd.DataFrame({"country": ["JP", "US"]})
+    japanese, american = frame.apply(lambda row: name(row, "n"), axis=1)
+    assert not japanese.isascii() and american.isascii()
+    city = ready_made.generator("address.city", seed=2, countries=["IT"])
+    italian = {p["city"] for p in _rows("places_it.csv.gz")}
+    assert all(c in italian for c in pd.DataFrame({"x": range(20)}).apply(lambda row: city(row, "c"), axis=1))
