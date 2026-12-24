@@ -814,6 +814,34 @@ def _definition_problems(error: Exception) -> list[dict[str, str]]:
     return [{"tab": _problem_tab(str(error)), "severity": "error", "message": str(error)}]
 
 
+def _short_list_warnings(schemas: dict) -> list[dict[str, str]]:
+    """Fields a ready-made generator could fill, left to the AI in a big run."""
+    from syda.ready_made import label, suggest
+
+    found = []
+    for table, schema in schemas.items():
+        for name, definition in (schema or {}).items():
+            spec = None if name.startswith("__") else suggest(name)
+            if not spec:
+                continue
+            if isinstance(definition, dict) and (
+                    definition.get("generator") or (definition.get("constraints") or {}).get("enum")):
+                continue
+            found.append({"tab": "schema", "severity": "warning", "message": (
+                f"{table}.{name}: in big runs the AI repeats a few values here. "
+                f"Choose the ready-made \"{label(spec)}\" for it in Schema."
+            )})
+    return found
+
+
+@router.get("/ready-made")
+def list_ready_made():
+    """Ready-made generators a field can name (``"generator": "us_address.city"``)."""
+    from syda.ready_made import catalog
+
+    return {"generators": catalog()}
+
+
 @router.post("/validate")
 async def validate_scenario(req: GenerateRequest):
     """
@@ -857,6 +885,9 @@ async def validate_scenario(req: GenerateRequest):
             schema_errors.append(f"Scenario workflow: {scenario_validation_message(error)}")
             if not not_tables:
                 problems.extend(_definition_problems(error))
+
+    if scenario.schemas and scenario.record_count >= 1000:
+        problems.extend(_short_list_warnings(scenario.schemas))
 
     conflicts = find_conflicts(scenario.model_dump(by_alias=True))
     problems.extend({"tab": "evaluations", "severity": "warning", "message": conflict["message"]} for conflict in conflicts)

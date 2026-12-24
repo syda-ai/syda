@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Add01Icon, Delete02Icon, FileAddIcon, Key01Icon } from "@hugeicons/core-free-icons";
 
@@ -11,13 +12,15 @@ import {
   SelectContent,
   SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "~/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "~/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/components/ui/tabs";
 import { Textarea } from "~/components/ui/textarea";
-import type { ScenarioConfiguration, SchemaTable } from "~/lib/studio-types";
+import type { ReadyMadeGroup, ScenarioConfiguration, SchemaTable } from "~/lib/studio-types";
+import { suggestedGenerator, withGenerator } from "~/lib/ready-made";
 import { DocumentBuilderDialog, FORMAT_LABELS, UPLOADED_LABELS, documentSettings, useDocumentTypes, type DocumentSettings } from "~/components/studio/document-builder";
 import { StatusMessage } from "~/components/studio/status";
 
@@ -42,6 +45,26 @@ function fieldConstraints(field: unknown): Record<string, string | number | bool
     return field.constraints as Record<string, string | number | boolean>;
   }
   return {};
+}
+
+const AI_WRITES = "ai";
+
+function fieldGenerator(field: unknown): string | undefined {
+  if (field && typeof field === "object" && "generator" in field && typeof field.generator === "string") return field.generator;
+  return undefined;
+}
+
+/** Ready-made generators (real places, matching names and emails, valid codes) a field can name. */
+function useReadyMade() {
+  return useQuery<ReadyMadeGroup[], Error>({
+    queryKey: ["ready-made"],
+    staleTime: Infinity,
+    queryFn: async ({ signal }) => {
+      const response = await fetch("/api/ready-made", { signal });
+      if (!response.ok) throw new Error(`Ready-made generators are unavailable (${response.status}).`);
+      return ((await response.json()) as { generators: ReadyMadeGroup[] }).generators;
+    },
+  });
 }
 
 function starterTemplate(tableName: string, fieldNames: string[]): string {
@@ -175,11 +198,22 @@ export function SchemaEditor({
   const updateFieldType = (tableName: string, fieldName: string, type: string) => {
     const table = schemas[tableName];
     const current = table[fieldName];
-    const constraints = fieldConstraints(current);
-    updateTable(tableName, {
-      ...table,
-      [fieldName]: Object.keys(constraints).length ? { type, constraints } : type,
-    });
+    // Keep the field's description, constraints and ready-made generator.
+    const next = current && typeof current === "object" ? { ...(current as Record<string, unknown>), type } : type;
+    updateTable(tableName, { ...table, [fieldName]: next } as SchemaTable);
+  };
+
+  const readyMade = useReadyMade();
+  const readyGroups = readyMade.data ?? [];
+  const readyFields = new Map(readyGroups.flatMap((group) => group.fields.map((field) => [field.name, { ...field, group: group.label }] as const)));
+  const readyLabel = (name: string) => {
+    const field = readyFields.get(name);
+    return field ? `${field.group} · ${field.description}` : name;
+  };
+  const updateFieldGenerator = (tableName: string, fieldName: string, generator: string | undefined) => {
+    const table = schemas[tableName];
+    const type = generator ? readyFields.get(generator)?.type : undefined;
+    updateTable(tableName, { ...table, [fieldName]: withGenerator(table[fieldName], generator, type) } as SchemaTable);
   };
 
   const addField = (tableName: string) => {
@@ -248,6 +282,7 @@ export function SchemaEditor({
                 <TableRow>
                   <TableHead>Field</TableHead>
                   <TableHead>Type</TableHead>
+                  <TableHead>Values from</TableHead>
                   <TableHead>Constraints</TableHead>
                   <TableHead className="w-10"><span className="sr-only">Actions</span></TableHead>
                 </TableRow>
@@ -282,6 +317,45 @@ export function SchemaEditor({
                             </SelectGroup>
                           </SelectContent>
                         </Select>
+                      </TableCell>
+                      <TableCell>
+                        {(() => {
+                          const generator = fieldGenerator(definition);
+                          const suggested = generator ? undefined : suggestedGenerator(readyGroups, name);
+                          const locked = Boolean(constraints.primary_key || foreignKeys[name]);
+                          if (locked) return <span className="text-muted-foreground">—</span>;
+                          return (
+                            <div className="flex flex-col items-start gap-1">
+                              <Select
+                                items={{ [AI_WRITES]: "AI writes it", ...Object.fromEntries([...readyFields.keys()].map((key) => [key, readyLabel(key)])) }}
+                                onValueChange={(value) => updateFieldGenerator(tableName, name, !value || value === AI_WRITES ? undefined : String(value))}
+                                value={generator ?? AI_WRITES}
+                              >
+                                <SelectTrigger aria-label={`Values for ${name}`} className="w-52">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectGroup>
+                                    <SelectItem value={AI_WRITES}>AI writes it</SelectItem>
+                                  </SelectGroup>
+                                  {readyGroups.map((group) => (
+                                    <SelectGroup key={group.group}>
+                                      <SelectLabel>{group.label}</SelectLabel>
+                                      {group.fields.map((field) => (
+                                        <SelectItem key={field.name} value={field.name}>{field.description}</SelectItem>
+                                      ))}
+                                    </SelectGroup>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                              {suggested && (
+                                <Button className="h-auto px-1 py-0 text-xs" onClick={() => updateFieldGenerator(tableName, name, suggested)} size="sm" type="button" variant="link">
+                                  Use ready-made {readyLabel(suggested)}
+                                </Button>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </TableCell>
                       <TableCell>
                         <div className="flex flex-wrap gap-1">

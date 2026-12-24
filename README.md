@@ -692,6 +692,25 @@ print("✅ Generated data with custom business logic!")
 > - **Implement complex business rules** (pricing logic, inventory rules)
 > - **Generate structured data** (arrays, nested objects, JSON)
 
+### 5. Ready-made generators: real places, people and codes
+
+Asked for 50,000 addresses, a model tends to reuse a dozen cities and invent ZIP codes that don't belong to them. Name a ready-made generator for a column and Syda fills it from real reference data instead, without asking the model:
+
+```yaml
+Member:
+  member_id: {type: integer, primary_key: true}
+  full_name: {type: text, generator: person.full_name}
+  email:     {type: text, generator: person.email, unique: true}
+  phone:     {type: text, generator: person.phone}
+  city:      {type: text, generator: us_address.city}
+  state:     {type: text, generator: us_address.state}
+  zip_code:  {type: text, generator: us_address.zip}
+```
+
+Columns of one group describe one thing per row: city, state, ZIP and county are one real US place (picked in proportion to population), the email is made from the name, and the phone has an area code of that state (with a fictional `555-01XX` number; emails use reserved `example.*` domains). Also available: `npi.number` (valid check digit), `icd10.code` / `icd10.description`, `payment_card.*` (published test numbers only), `iban.number` and `us_routing_number.number`. `syda.ready_made.catalog()` lists them all, and `syda.ready_made.generator("us_address.city", seed=7)` gives one as a custom generator. In scenarios the model still writes the other columns, seeing each row's ready-made values. An `enum` on a state column limits the places to those states.
+
+Data: postal codes from [GeoNames](https://www.geonames.org/) (CC BY 4.0) and US Census Bureau population estimates and name lists (public domain). `python scripts/build_ready_made_data.py --download` rebuilds the files from the latest sources; only the US is bundled today, and other countries can be added the same way from GeoNames' per-country files.
+
 ## Works with Your Existing SQLAlchemy Models
 
 Already using **SQLAlchemy**? Syda works directly with your existing models - no schema conversion needed!

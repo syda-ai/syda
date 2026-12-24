@@ -106,6 +106,18 @@ export interface JobStats {
   codeColumns?: Record<string, string[]>;
   /** When the evaluations were last run again on the saved files. */
   retestedAt?: string | null;
+  /** Columns that look like a ready-made field (city, ZIP, name...) but repeat a few values. */
+  varietyWarnings?: VarietyWarning[];
+}
+
+export interface VarietyWarning { table: string; column: string; distinct: number; rows: number; generator: string; label: string }
+
+/** A ready-made generator a field can name: { "type": "text", "generator": "us_address.city" }. */
+export interface ReadyMadeGroup {
+  group: string;
+  label: string;
+  description: string;
+  fields: { name: string; field: string; type: string; description: string; hints: string[] }[];
 }
 
 export interface GenerationJob {

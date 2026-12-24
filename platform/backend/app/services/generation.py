@@ -4,6 +4,7 @@ import math
 import time
 import random
 import logging
+from syda.ready_made import low_variety
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, localcontext, ROUND_CEILING, ROUND_FLOOR
@@ -1081,6 +1082,7 @@ def retest_saved_dataset(
         "violations": [record.model_dump(by_alias=True) if hasattr(record, "model_dump") else record for record in violation_records],
         "filesKept": True,
         "retestedAt": datetime.now(timezone.utc).isoformat(),
+        "varietyWarnings": low_variety(dfs, schemas),
     })
     return stats, evaluation_stage(metrics, evaluation_result, done="Re-tested: nothing failed")
 
@@ -1204,6 +1206,7 @@ def run_generation(
         flaggedRecords=total_violations,
         durationSeconds=elapsed,
         tableRowCounts=table_row_counts,
+        varietyWarnings=low_variety(dfs, schemas),
         pathCounts=path_counts,
         pathCoverage=path_coverage,
         evaluationMetrics=metrics,

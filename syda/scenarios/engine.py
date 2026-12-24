@@ -32,6 +32,7 @@ import re
 import pandas as pd
 
 from ..codegen_sandbox import CodegenRunnerUnavailable
+from .. import ready_made
 from ..output import save_dataframes
 from ._utils import (
     _ROW_KEY_FIELD,
@@ -921,6 +922,10 @@ class ScenarioEngine:
         """
         assert self.generator is not None
         step = definition.steps[step_index]
+        full_schema = schema
+        schema = {name: value for name, value in schema.items() if name not in _ready_made_fields(schema)}
+        if not _schema_fields(schema):
+            return
         batch_size = _request_rows(schema, batch_size)
         done = {item.table for item in definition.steps[: step_index + 1]} | set(definition.catalog_tables())
         instance_field = definition.instance_id_field
@@ -983,8 +988,11 @@ class ScenarioEngine:
             fresh[_ROW_KEY_FIELD] = fresh[_ROW_KEY_FIELD].astype(str)
             generated[_ROW_KEY_FIELD] = generated[_ROW_KEY_FIELD].astype(str)
             kept = generated[~generated[_ROW_KEY_FIELD].isin(set(fresh[_ROW_KEY_FIELD]))]
+            missing = [column for column in kept.columns if column not in fresh.columns]
+            if missing:  # ready-made fields keep their values
+                fresh = fresh.merge(generated[[_ROW_KEY_FIELD, *missing]], on=_ROW_KEY_FIELD, how="left")
             generated = pd.concat([kept, fresh[kept.columns]], ignore_index=True)
-            tables[step.table] = self._merge_enrichment_table(definition, step.table, ledger, schema, row_keys, generated)
+            tables[step.table] = self._merge_enrichment_table(definition, step.table, ledger, full_schema, row_keys, generated)
             failing = self._failing_rows(definition, tables, step.table, done, generated_fields)
         if first:
             instances = [str(value) for value in tables[step.table][instance_field].tolist()]
@@ -2340,6 +2348,51 @@ class ScenarioEngine:
         part.insert(0, _ROW_KEY_FIELD, [str(item["rowKey"]) for item in contexts])
         return part, {name: value for name, value in schema.items() if name not in accepted}
 
+    def _enrich_with_ready_made(
+        self,
+        table: str,
+        schema: Mapping[str, Any],
+        ready: Dict[str, str],
+        contexts: List[Dict[str, Any]],
+        base_prompt: str,
+        kwargs: Mapping[str, Any],
+        batch_size: Optional[int],
+        advance: Callable[[int, str], None],
+        code_columns: Dict[str, List[str]],
+        *,
+        shared: bool,
+        shown: Optional[Set[str]],
+    ) -> pd.DataFrame:
+        """Fill the fields that name a ready-made generator, then the rest as usual.
+
+        The ready-made values join each row's context, so the code and the model
+        write the other fields to match them (a note about the member's city).
+        """
+        known = [dict(item.get("currentRow") or {}) for item in contexts]
+        constraints = {
+            name: dict(schema[name].get("constraints") or {}) for name in ready if isinstance(schema[name], Mapping)
+        }
+        values = ready_made.fill(ready, len(contexts), constraints=constraints, known=known, salt=table)
+        part = pd.DataFrame({_ROW_KEY_FIELD: [str(item["rowKey"]) for item in contexts], **values})
+        print(f"[syda] '{table}': {', '.join(ready)} filled by ready-made generators, {len(contexts):,} rows")
+        rest = {name: value for name, value in schema.items() if name not in ready}
+        if not _schema_fields(rest):
+            advance(len(contexts), table)
+            return part
+        visible = [name for name in ready if shown is None or name in shown]
+        enriched_contexts = [
+            {**item, "currentRow": {**(item.get("currentRow") or {}),
+                                     **{name: _json_safe(values[name][i]) for name in visible}}}
+            for i, item in enumerate(contexts)
+        ]
+        others = self._enrich_rows(
+            table, rest, enriched_contexts, base_prompt, kwargs, batch_size, advance, code_columns,
+            shared=shared, shown=shown,
+        )
+        others = others.copy()
+        others[_ROW_KEY_FIELD] = others[_ROW_KEY_FIELD].astype(str)
+        return part.merge(others, on=_ROW_KEY_FIELD, how="left")
+
     def _enrich_rows(
         self,
         table: str,
@@ -2362,6 +2415,12 @@ class ScenarioEngine:
         (only the fields in ``shown``, when given: a wide row in full would
         make each request many times larger).
         """
+        ready = _ready_made_fields(schema)
+        if ready and contexts:
+            return self._enrich_with_ready_made(
+                table, schema, ready, contexts, base_prompt, kwargs, batch_size, advance, code_columns,
+                shared=shared, shown=shown,
+            )
         code_part: Optional[pd.DataFrame] = None
         model_schema: Dict[str, Any] = dict(schema)
         everything = contexts
@@ -3040,6 +3099,15 @@ def _distinct(values: Sequence[Any], spec: Any) -> List[Any]:
         taken.add(fresh)
         result.append(fresh)
     return result
+
+
+def _ready_made_fields(schema: Mapping[str, Any]) -> Dict[str, str]:
+    """field -> ready-made generator, for the fields that name one."""
+    return {
+        name: str(value["generator"])
+        for name, value in _schema_fields(schema).items()
+        if isinstance(value, Mapping) and value.get("generator")
+    }
 
 
 def _rows_to_reuse(frame: pd.DataFrame, seed: str) -> Tuple[List[int], List[int]]:

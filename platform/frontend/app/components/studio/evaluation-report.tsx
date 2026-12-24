@@ -165,6 +165,19 @@ export function EvaluationReport({ stats, jobId }: { stats?: JobStats; jobId?: s
           <div className="border-l pl-3"><dt className="text-xs text-muted-foreground">Referential integrity</dt><dd className="mt-1 text-lg font-semibold tabular-nums">{stats.referentialIntegrity}</dd></div>
           <div className="border-l pl-3"><dt className="text-xs text-muted-foreground">Total violations</dt><dd className="mt-1 text-lg font-semibold tabular-nums">{stats.flaggedRecords}</dd></div>
         </dl>
+        {!!stats.varietyWarnings?.length && (
+          <div className="flex flex-col gap-1 rounded-xl border border-dashed p-3" role="note">
+            <h3 className="text-sm font-medium">Few different values</h3>
+            <ul className="flex list-disc flex-col gap-1 pl-4 text-xs text-muted-foreground">
+              {stats.varietyWarnings.map((warning) => (
+                <li key={`${warning.table}.${warning.column}`}>
+                  {warning.table}.{warning.column}: {warning.distinct.toLocaleString()} different values in {warning.rows.toLocaleString()} rows.
+                  {" "}Choose the ready-made “{warning.label}” for it in Schema.
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         <div className="flex items-center justify-between gap-3">
           <h3 className="text-sm font-medium">Evaluations</h3>
           <span className="text-xs text-muted-foreground">A failed must-pass evaluation marks the run Failed</span>

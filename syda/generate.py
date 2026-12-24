@@ -714,6 +714,17 @@ class SyntheticDataGenerator:
 
         table_report = TableReport(mode=_eff_mode, schema_hash=schema_hash)
 
+        # Columns with a ready-made generator aren't asked of the model (unless the
+        # table is streamed straight to disk, which skips post-processing).
+        ready = {
+            col: meta["generator"] for col, meta in metadata.items()
+            if isinstance(meta, dict) and meta.get("generator")
+            and col in llm_schema and col not in custom_generators.get(schema_name, {})
+        }
+        full_schema = llm_schema
+        if ready and not stream_path and len(ready) < len(llm_schema):
+            llm_schema = {col: kind for col, kind in llm_schema.items() if col not in ready}
+
         print(f"\nGenerating data for {schema_name} with {len(llm_schema)} columns")
         print(f"Description: {model_description}")
         print(f"Creating data for {schema_name} with schema: {llm_schema}")
@@ -752,6 +763,17 @@ class SyntheticDataGenerator:
 
         table_report.duration_s = time.time() - _tbl_start
         table_report.row_count = len(df)
+
+        if ready and not is_streamed and len(df):
+            from .ready_made import fill as ready_made_fill
+            values = ready_made_fill(
+                ready, len(df), salt=schema_name,
+                constraints={col: (metadata[col].get("constraints") or {}) for col in ready},
+            )
+            for col, column_values in values.items():
+                df[col] = column_values
+            df = df[[col for col in full_schema if col in df.columns] + [c for c in df.columns if c not in full_schema]]
+            print(f"[syda] {schema_name}: {', '.join(ready)} filled by ready-made generators")
 
         schema_custom_generators = custom_generators.get(schema_name, {})
         print(f"Applying custom generators for schema {schema_name}")

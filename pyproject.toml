@@ -154,7 +154,7 @@ include = ["syda*"]
 exclude = ["tests*", "docs*", "examples*"]
 
 [tool.setuptools.package-data]
-syda = ["schema_versions/*.json", "schema_versions/*.yaml", "schema_versions/*.yml"]
+syda = ["schema_versions/*.json", "schema_versions/*.yaml", "schema_versions/*.yml", "ready_made/data/*.csv.gz"]
 
 # Black configuration
 [tool.black]

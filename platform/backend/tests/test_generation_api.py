@@ -1560,3 +1560,21 @@ def test_estimate_grows_with_instances_and_wide_contexts(monkeypatch, tmp_path):
     # Ten times the rows: about ten times the requests and row contexts, not the same input.
     assert 8 * small["estimatedInputTokens"] < large["estimatedInputTokens"] < 12 * small["estimatedInputTokens"]
     assert large["estimatedOutputTokens"] == 10 * small["estimatedOutputTokens"]
+
+
+def test_ready_made_catalog_and_big_run_warnings(monkeypatch, tmp_path):
+    client = _client(monkeypatch, tmp_path)
+    catalog = client.get("/api/ready-made").json()["generators"]
+    assert any(f["name"] == "us_address.city" for item in catalog for f in item["fields"])
+
+    def validate(city):
+        scenario = _scenario(record_count=5000)
+        scenario["schemas"]["Parent"]["city"] = city
+        return client.post("/api/validate", json={"scenario": scenario}).json()
+
+    plain = validate("text")
+    assert any("Parent.city" in p["message"] and "US address · City" in p["message"] for p in plain["problems"])
+    chosen = validate({"type": "text", "generator": "us_address.city"})
+    assert chosen["valid"] and not any("Parent.city" in p["message"] for p in chosen["problems"])
+    wrong = validate({"type": "text", "generator": "us_address.town"})
+    assert not wrong["valid"] and any("us_address.town" in p["message"] for p in wrong["problems"])

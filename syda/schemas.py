@@ -287,6 +287,8 @@ class SchemaField(BaseModel):
     """A field in a schema with its type and metadata"""
     type: str
     description: Optional[str] = None
+    # A ready-made generator ("us_address.city"; see syda.ready_made.catalog()).
+    generator: Optional[str] = None
     constraints: Optional[Union[
         NumericConstraint,
         StringConstraint,
@@ -393,6 +395,17 @@ class Schema(BaseModel):
         return self
 
 
+def _check_ready_made(schema_dict: Dict) -> None:
+    from .ready_made import UnknownGenerator, lookup
+
+    for name, value in schema_dict.items():
+        if isinstance(value, dict) and value.get("generator"):
+            try:
+                lookup(value["generator"])
+            except UnknownGenerator as error:
+                raise ValueError(f"Field '{name}': {error}") from None
+
+
 def validate_schema(schema_dict: Dict) -> Dict:
     """
     Validate a schema dictionary using Pydantic models
@@ -417,6 +430,7 @@ def validate_schema(schema_dict: Dict) -> Dict:
             
         # Validate with pydantic
         schema = Schema.model_validate(validation_copy)
+        _check_ready_made(schema_dict)
         
         # Important: Return the original schema_dict, not the validated one
         # This preserves the original structure

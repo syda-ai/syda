@@ -174,6 +174,12 @@ class SchemaLoader:
                         if len(parts) == 2:
                             foreign_keys[field_name] = (parts[0], parts[1])
                 
+                # generator: "us_address.city" → filled by a ready-made generator, not the model
+                if field_info.get("generator"):
+                    from .ready_made import lookup
+                    lookup(field_info["generator"])  # unknown names fail here, with the list of known ones
+                    field_metadata["generator"] = field_info["generator"]
+
                 # force_llm: true → always treat column as semantic (LLM-generated) in code-gen mode
                 if field_info.get("force_llm"):
                     field_metadata["force_llm"] = True

@@ -317,6 +317,9 @@ class JobStats(BaseModel):
     code_columns: Dict[str, List[str]] = Field(default_factory=dict, alias="codeColumns")
     # Set when the evaluations were run again on the saved files (ISO time).
     retested_at: Optional[str] = Field(default=None, alias="retestedAt")
+    # Columns that look like a ready-made field (city, ZIP, name...) but repeat a few values:
+    # {table, column, distinct, rows, generator, label}.
+    variety_warnings: List[Dict[str, Any]] = Field(default_factory=list, alias="varietyWarnings")
 
     model_config = ConfigDict(
         populate_by_name=True,

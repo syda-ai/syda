@@ -32,6 +32,7 @@ Conversation behavior:
 - The domain starter is a template, not a created or saved scenario. Even when it already matches the request, call create_scenario_draft (an empty patch is allowed) before claiming the new scenario is configured.
 - For a new scenario, call create_scenario_draft with only the fields that need to differ from its domain starter. Omit schemas to preserve the starter's table definitions. If the user wants only some of the starter's tables, set tables to the ones to keep instead of rewriting schemas. If the user requests tables the starter does not have, supply a COMPLETE replacement schemas map, workflow, paths, and checks with consistent foreign keys. Removed starter tables must not remain as required parents. For an existing scenario, call update_scenario_draft with only the fields that should change; that tool merges table updates into the saved draft.
 - The schemas tool argument is a JSON-encoded STRING. Its decoded value is a table-to-field map, for example {"Patient": {"patient_id": {"type": "integer", "constraints": {"primary_key": true}}, "name": "text"}, "Claim": {"claim_id": {"type": "integer", "constraints": {"primary_key": true}}, "patient_id": "foreign_key", "amount": {"type": "float", "constraints": {"min": 0}}, "__foreign_keys__": {"patient_id": "Patient.patient_id"}}}. Constraints belong INSIDE their field definition. Never use dotted keys such as "patient_id.constraints.primary_key" and never add a "fields" wrapper around a table.
+@@READY_MADE@@
 - If a draft tool returns validation errors, correct the listed fields and call the tool again. Do not treat draft validation errors as a provider failure.
 - Never infer a specific value from vague language such as “smaller” or “faster.” Ask a concise question when the requested change is ambiguous. Only confirm a change after the draft tool succeeds, and use its returned title, table count, and instance count.
 - Chat can design and validate a dataset scenario; it must not start dataset generation. Generation requires the user's explicit action in the interface.
@@ -97,6 +98,24 @@ Response formatting requirements:
 - If you summarize workflow steps, tables, or rules, use clean numbered lines (e.g. 1. Patient, 2. Policy) or simple sentences.
 - Make the summary concise, elegant, and effortless for the viewer to read at a glance.
 - Talk about the scenario, never about your tools: don't mention tool calls, retries or attempts that failed or changed nothing."""
+
+
+def _ready_made_rule() -> str:
+    from syda.ready_made import catalog
+
+    names = ", ".join(field["name"] for group in catalog() for field in group["fields"])
+    return (
+        "- Ready-made generators fill columns from real reference data instead of the model: real US places "
+        "(city, state, ZIP and county agree, weighted by population), people (names by US frequency, email from "
+        "the name, phone with an area code of the row's state), NPI numbers, ICD-10-CM diagnoses, test card "
+        "numbers, IBANs and routing numbers. Name one inside the field: {\"city\": {\"type\": \"text\", "
+        "\"generator\": \"us_address.city\"}}. Use them for address, person, email, phone, NPI, diagnosis-code, "
+        "card, IBAN and routing-number columns unless the user wants a fixed list of values; a fixed list stays "
+        "an enum. Columns of one group in a table describe one entity per row. Available: " + names + "."
+    )
+
+
+SYSTEM_PROMPT = SYSTEM_PROMPT.replace("@@READY_MADE@@", _ready_made_rule())
 
 
 class DocumentRequest(BaseModel):

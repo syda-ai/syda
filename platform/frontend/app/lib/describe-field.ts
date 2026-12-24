@@ -14,6 +14,7 @@ export function describeField(definition: unknown): string {
   else if (rules.min !== undefined) parts.push(`at least ${rules.min}`);
   else if (rules.max !== undefined) parts.push(`at most ${rules.max}`);
   if (rules.decimals !== undefined) parts.push(`${rules.decimals} decimals`);
+  if (typeof field.generator === "string" && field.generator) parts.push(`ready-made ${field.generator}`);
   if (typeof field.description === "string" && field.description) parts.push(field.description);
   return parts.join(" · ");
 }

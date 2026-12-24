@@ -67,7 +67,7 @@ ROUTES = {
     ("PUT", "/api/settings/connection/{provider}"),
     ("GET", "/api/auth/me"), ("POST", "/api/auth/cookie/logout"),
     # Stateless: the catalog and the builder read nothing a user owns.
-    ("GET", "/api/document-templates"), ("POST", "/api/document-templates/build"),
+    ("GET", "/api/document-templates"), ("POST", "/api/document-templates/build"), ("GET", "/api/ready-made"),
     ("POST", "/api/document-templates/preview"),
     # Stores an uploaded form under the uploader's own folder; see test_template_import.
     ("POST", "/api/document-templates/import"),

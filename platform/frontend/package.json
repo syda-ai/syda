@@ -11,6 +11,7 @@
     "typecheck": "react-router typegen && tsc",
     "test:auth": "node --experimental-strip-types --test tests/auth-errors.test.mjs",
     "test:fields": "node --experimental-strip-types --test tests/describe-field.test.mjs",
+    "test:ready-made": "node --experimental-strip-types --test tests/ready-made.test.mjs",
     "test:frames": "node --experimental-strip-types --test tests/frame-guard.test.mjs",
     "test:proxy": "node --experimental-strip-types --test tests/backend-proxy.test.mjs",
     "test:words": "node --experimental-strip-types --test tests/scenario-words.test.mjs",
