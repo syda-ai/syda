@@ -240,6 +240,8 @@ def test_every_country_has_places_and_names(country):
     places = _rows(f"places_{country.lower()}.csv.gz")
     names = _rows(f"names_{country.lower()}.csv.gz")
     assert len(places) > 1000 and all(p["postcode"] and p["city"] and p["region"] and float(p["weight"]) > 0 for p in places)
+    if country == "FR":  # no business-only CEDEX postcodes
+        assert not any("cedex" in f"{p['postcode']} {p['city']}".lower() for p in places)
     assert {"F", "M"} <= {n["sex"] for n in names if n["kind"] == "first"}
     assert sum(n["kind"] == "last" for n in names) >= 40
 

@@ -178,7 +178,7 @@ def build_places(folder: Path, code: str, populations: dict) -> list[dict]:
         if code == "JP":
             city = _JP_SUFFIX.sub("", city.strip())
         if code == "FR":
-            if "cedex" in city.lower():  # business-only postcodes
+            if "cedex" in f"{p[1]} {city}".lower():  # business-only postcodes
                 continue
             city = re.sub(r"\s+\d{1,2}(er|e)?$", "", city)  # "Paris 01" is Paris
         region = p[3] if config.get("region") == "name" or not re.fullmatch(r"[A-Z]{2,3}", p[4] or "") else p[4]
