@@ -63,42 +63,42 @@ class ReadyMade:
 
 _CATALOG: Tuple[ReadyMade, ...] = (
     ReadyMade("us_address", "US address", "A real US place per row (weighted by population): city, state, ZIP and county agree.", (
-        Field("street_address", "text", "House number and street", ("street", "street_address", "address_line1", "address1", "address_line_1", "street_line")),
+        Field("street_address", "text", "Street", ("street", "street_address", "address_line1", "address1", "address_line_1", "street_line")),
         Field("city", "text", "City", ("city", "town", "city_name")),
-        Field("state", "text", "Two-letter state code", ("state", "state_code", "st")),
+        Field("state", "text", "State (2 letters)", ("state", "state_code", "st")),
         Field("state_name", "text", "State name", ("state_name",)),
-        Field("zip", "text", "Five-digit ZIP code", ("zip", "zip_code", "zipcode", "postal_code", "postcode")),
+        Field("zip", "text", "ZIP code", ("zip", "zip_code", "zipcode", "postal_code", "postcode")),
         Field("county", "text", "County", ("county", "county_name")),
-        Field("latitude", "float", "Latitude of the ZIP", ("latitude", "lat")),
-        Field("longitude", "float", "Longitude of the ZIP", ("longitude", "lon", "lng")),
-        Field("full_address", "text", "Street, city, state and ZIP on one line", ("address", "full_address", "mailing_address")),
+        Field("latitude", "float", "Latitude", ("latitude", "lat")),
+        Field("longitude", "float", "Longitude", ("longitude", "lon", "lng")),
+        Field("full_address", "text", "Full address", ("address", "full_address", "mailing_address")),
     )),
-    ReadyMade("person", "Person", "A person per row: first and last name by US frequency, email made from the name, phone with an area code of the row's state.", (
+    ReadyMade("person", "Person", "A person per row: names by US frequency, email made from the name at a reserved example.* domain, phone with an area code of the row's state and a fictional 555-01XX number.", (
         Field("first_name", "text", "First name", ("first_name", "firstname", "given_name")),
         Field("last_name", "text", "Last name", ("last_name", "lastname", "surname", "family_name")),
-        Field("full_name", "text", "First and last name", ("full_name", "member_name", "patient_name", "customer_name", "subscriber_name")),
-        Field("sex", "text", "F or M, matching the first name", ("sex", "gender")),
-        Field("email", "text", "Email made from the name, at a reserved example domain", ("email", "email_address")),
-        Field("phone", "text", "US phone, (AAA) 555-01XX: real area code, fictional number", ("phone", "phone_number", "telephone", "mobile")),
+        Field("full_name", "text", "Full name", ("full_name", "member_name", "patient_name", "customer_name", "subscriber_name")),
+        Field("sex", "text", "Sex (F/M)", ("sex", "gender")),
+        Field("email", "text", "Email", ("email", "email_address")),
+        Field("phone", "text", "Phone", ("phone", "phone_number", "telephone", "mobile")),
     )),
     ReadyMade("npi", "NPI", "US National Provider Identifier: 10 digits with a valid check digit.", (
-        Field("number", "text", "NPI", ("npi", "provider_npi", "npi_number", "rendering_npi", "billing_npi")),
+        Field("number", "text", "Number", ("npi", "provider_npi", "npi_number", "rendering_npi", "billing_npi")),
     )),
     ReadyMade("icd10", "ICD-10-CM diagnosis", "A common ICD-10-CM diagnosis per row; code and description agree.", (
-        Field("code", "text", "ICD-10-CM code", ("icd10", "icd10_code", "icd_code", "diagnosis_code", "dx_code", "primary_diagnosis")),
-        Field("description", "text", "Diagnosis description", ("diagnosis", "diagnosis_description", "dx_description")),
+        Field("code", "text", "Code", ("icd10", "icd10_code", "icd_code", "diagnosis_code", "dx_code", "primary_diagnosis")),
+        Field("description", "text", "Description", ("diagnosis", "diagnosis_description", "dx_description")),
     )),
     ReadyMade("payment_card", "Payment card (test)", "Published test card numbers only (they can't be charged); brand, last four and expiry agree.", (
-        Field("number", "text", "Card number", ("card_number", "pan", "credit_card_number")),
-        Field("brand", "text", "Card brand", ("card_brand", "card_type")),
-        Field("last4", "text", "Last four digits", ("last4", "card_last4", "last_four")),
-        Field("expiry", "text", "Expiry MM/YY, in the future", ("expiry", "expiration", "card_expiry", "exp_date")),
+        Field("number", "text", "Number", ("card_number", "pan", "credit_card_number")),
+        Field("brand", "text", "Brand", ("card_brand", "card_type")),
+        Field("last4", "text", "Last four", ("last4", "card_last4", "last_four")),
+        Field("expiry", "text", "Expiry (MM/YY)", ("expiry", "expiration", "card_expiry", "exp_date")),
     )),
     ReadyMade("iban", "IBAN", "An IBAN with valid check digits (DE, GB, FR, NL, ES).", (
-        Field("number", "text", "IBAN", ("iban",)),
+        Field("number", "text", "Number", ("iban",)),
     )),
     ReadyMade("us_routing_number", "US bank routing number", "Nine digits with a valid ABA checksum.", (
-        Field("number", "text", "Routing number", ("routing_number", "aba", "aba_number", "routing")),
+        Field("number", "text", "Number", ("routing_number", "aba", "aba_number", "routing")),
     )),
 )
 _BY_GROUP = {item.group: item for item in _CATALOG}
