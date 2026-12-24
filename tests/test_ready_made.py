@@ -207,3 +207,18 @@ def test_low_variety_flags_short_lists_but_not_chosen_values():
     assert [(f["column"], f["distinct"], f["generator"]) for f in found] == [("city", 15, "us_address.city")]
     assert found[0]["label"] == "US address · City"
     assert ready_made.low_variety({"Member": frames["Member"].head(100)}, schemas) == []
+
+
+def test_text_reused_for_many_rows_is_not_written_for_one_rows_place():
+    """Free text written for 200 rows and reused for the rest mustn't name a row's city."""
+    generator = CodeGenerator(threshold=10)
+    result = ScenarioEngine(generator).generate(_members_definition(), instance_count=450)
+    members = result.tables["Member"]
+    assert members["note"].notna().all()
+    asked = "".join(generator.prompts.get("Member", "") for _ in [0])
+    shown_cities = [city for city in set(members["city"]) if f'"city": "{city}"' in asked]
+    assert shown_cities == [] and "places" in asked
+    # Small tables still show each row's values, so its text can mention them.
+    small = CodeGenerator(threshold=10)
+    few = ScenarioEngine(small).generate(_members_definition(), instance_count=30).tables["Member"]
+    assert any(f'"city": "{city}"' in small.prompts["Member"] for city in few["city"])

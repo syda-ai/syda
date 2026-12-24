@@ -512,7 +512,7 @@ _MODEL_ROWS_PER_CODE_TABLE = 200
 _REUSE_GROUPS = 40
 _REUSE_NOTE = (
     "\n\nEach row's text is reused for other rows with the same path and status, so keep it true "
-    "for all of them: don't mention exact names, ids, amounts or dates."
+    "for all of them: don't mention exact names, places, ids, amounts or dates."
 )
 
 
@@ -2387,7 +2387,7 @@ class ScenarioEngine:
         ]
         others = self._enrich_rows(
             table, rest, enriched_contexts, base_prompt, kwargs, batch_size, advance, code_columns,
-            shared=shared, shown=shown,
+            shared=shared, shown=shown, row_specific=set(ready),
         )
         others = others.copy()
         others[_ROW_KEY_FIELD] = others[_ROW_KEY_FIELD].astype(str)
@@ -2406,6 +2406,7 @@ class ScenarioEngine:
         *,
         shared: bool = False,
         shown: Optional[Set[str]] = None,
+        row_specific: Optional[Set[str]] = None,
     ) -> pd.DataFrame:
         """The row key and ``schema``'s fields for each row context.
 
@@ -2439,6 +2440,11 @@ class ScenarioEngine:
                 known = _code_context_frame(contexts, list(_schema_fields(schema)))
                 chosen, donors = _rows_to_reuse(pd.concat([known, values.reset_index(drop=True)], axis=1), table)
                 contexts = [contexts[position] for position in chosen]
+                if row_specific:  # text reused for other rows mustn't name this row's place or person
+                    contexts = [
+                        {**item, "currentRow": {k: v for k, v in (item.get("currentRow") or {}).items() if k not in row_specific}}
+                        for item in contexts
+                    ]
                 base_prompt += _REUSE_NOTE
                 print(
                     f"[syda] '{table}': the model writes {', '.join(_schema_fields(model_schema))} for "
