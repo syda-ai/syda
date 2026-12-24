@@ -222,3 +222,9 @@ def test_text_reused_for_many_rows_is_not_written_for_one_rows_place():
     small = CodeGenerator(threshold=10)
     few = ScenarioEngine(small).generate(_members_definition(), instance_count=30).tables["Member"]
     assert any(f'"city": "{city}"' in small.prompts["Member"] for city in few["city"])
+
+
+def test_each_run_draws_new_values_unless_a_seed_is_given():
+    columns = {"z": "us_address.zip", "n": "person.full_name"}
+    assert ready_made.fill(columns, 50) != ready_made.fill(columns, 50)
+    assert ready_made.fill(columns, 50, seed=5) == ready_made.fill(columns, 50, seed=5)

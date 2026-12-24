@@ -25,6 +25,7 @@ from __future__ import annotations
 import csv
 import gzip
 import hashlib
+import secrets
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -465,9 +466,12 @@ def fill(
     row) holds values already fixed for the row, such as a path's state: they are
     kept, and the rest of the group is made to agree with them. An ``enum`` on a
     state column limits the places to those states; ``unique`` columns get no
-    repeats where the generator can avoid them.
+    repeats where the generator can avoid them. Without ``seed`` each call
+    draws new values; with one, the same call gives the same values.
     """
     constraints = constraints or {}
+    if seed is None:  # a new draw each run; pass a seed to repeat one
+        seed = secrets.randbits(63)
     groups: Dict[str, Dict[str, str]] = {}
     for column, spec in columns.items():
         item, f = lookup(spec)
@@ -518,8 +522,12 @@ def generator(spec: str, seed: Optional[int] = None) -> Callable[[Any, str], Any
 
     The value depends on ``seed`` and the row's index only, so generators of the
     same group and seed agree on each row (city, state and ZIP of one place).
+    Without a seed each generator draws its own, so give columns that must agree
+    the same seed.
     """
     item, f = lookup(spec)
+    if seed is None:  # still one draw per generator, so its rows agree with each other
+        seed = secrets.randbits(63)
 
     def generate(row: Any, col_name: str) -> Any:
         index = getattr(row, "name", 0)
