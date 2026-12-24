@@ -20,7 +20,10 @@ Where the code runs
   ``SYDA_CODEGEN_RUNNER_MAX_REQUEST_BYTES``), several at a time
   (``SYDA_CODEGEN_RUNNER_CONCURRENCY``); a chunk the runner reports as too large
   (HTTP 413) is split and retried. ``SYDA_CODEGEN_RUNNER_TOKEN`` is sent as a
-  bearer token.
+  bearer token. A runner that is starting up (connection refused, missing
+  socket, HTTP 502/503/504, for example a serverless runner waking from idle)
+  is retried for up to ``SYDA_CODEGEN_RUNNER_WAIT_SECONDS`` (default 180)
+  before the run fails.
 
 Policy (``SYDA_CODEGEN_POLICY``)
 --------------------------------
@@ -47,6 +50,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -86,6 +90,14 @@ class CodegenRunnerUnavailable(RuntimeError):
 
 class _TooLarge(Exception):
     pass
+
+
+class _NotReady(CodegenRunnerUnavailable):
+    """The runner isn't answering yet (starting up or waking); worth waiting for."""
+
+    def __init__(self, message: str, retry_after: float = 0.0):
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 def sandbox_enabled(configured: bool = False) -> bool:
@@ -218,7 +230,7 @@ class _UnixHTTPConnection(http.client.HTTPConnection):
         self.sock.connect(self._path)
 
 
-def _post_to_runner(url: str, request: Dict[str, Any], timeout: float) -> Dict[str, Any]:
+def _post_once(url: str, body: bytes, timeout: float) -> Dict[str, Any]:
     parts = urlsplit(url)
     if parts.scheme == "unix":
         connection: http.client.HTTPConnection = _UnixHTTPConnection(parts.path, timeout)
@@ -234,17 +246,29 @@ def _post_to_runner(url: str, request: Dict[str, Any], timeout: float) -> Dict[s
     token = os.getenv("SYDA_CODEGEN_RUNNER_TOKEN", "").strip()
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    body = json.dumps({"protocol": PROTOCOL, **request}).encode()
     try:
         connection.request("POST", path, body=body, headers=headers)
         response = connection.getresponse()
         payload = response.read()
+    except (ConnectionRefusedError, FileNotFoundError, ConnectionResetError) as error:
+        # Nothing listening yet (a runner container or service starting up).
+        raise _NotReady(f"code-gen runner unreachable ({error})") from None
     except (OSError, http.client.HTTPException) as error:
+        # Timeouts included: the code may have run, so don't send it again.
         raise CodegenRunnerUnavailable(f"code-gen runner unreachable ({error})") from None
     finally:
         connection.close()
     if response.status == 413:
         raise _TooLarge()
+    if response.status in (502, 503, 504):
+        try:
+            retry_after = float(response.getheader("Retry-After") or 0)
+        except ValueError:
+            retry_after = 0.0
+        raise _NotReady(
+            f"code-gen runner returned HTTP {response.status}: {payload[:300].decode(errors='replace')}",
+            retry_after=retry_after,
+        )
     if response.status != 200:
         raise CodegenRunnerUnavailable(f"code-gen runner returned HTTP {response.status}: {payload[:300].decode(errors='replace')}")
     try:
@@ -254,6 +278,37 @@ def _post_to_runner(url: str, request: Dict[str, Any], timeout: float) -> Dict[s
     if not isinstance(reply, dict):
         raise CodegenRunnerUnavailable("code-gen runner returned unreadable JSON")
     return reply
+
+
+def _runner_wait_seconds() -> float:
+    try:
+        return max(0.0, float(os.getenv("SYDA_CODEGEN_RUNNER_WAIT_SECONDS", "180")))
+    except ValueError:
+        return 180.0
+
+
+def _post_to_runner(url: str, request: Dict[str, Any], timeout: float) -> Dict[str, Any]:
+    """POST one chunk, waiting (up to SYDA_CODEGEN_RUNNER_WAIT_SECONDS) while the
+    runner is starting up. A runner error that isn't about readiness (HTTP 502
+    from a crashed run, say) is tried at most three times."""
+    body = json.dumps({"protocol": PROTOCOL, **request}).encode()
+    wait = _runner_wait_seconds()
+    deadline = time.monotonic() + wait
+    delay, errors_502, announced = 1.0, 0, False
+    while True:
+        try:
+            return _post_once(url, body, timeout)
+        except _NotReady as error:
+            errors_502 += "HTTP 502" in str(error)
+            left = deadline - time.monotonic()
+            if left <= 0 or errors_502 >= 3:
+                waited = f" after waiting {wait:.0f}s" if wait else ""
+                raise CodegenRunnerUnavailable(f"{error}{waited}") from None
+            if not announced:
+                print(f"[syda] Code-gen runner not ready ({error}); waiting up to {wait:.0f}s for it")
+                announced = True
+            time.sleep(min(left, max(delay, error.retry_after)))
+            delay = min(delay * 2, 10.0)
 
 
 def _remote_run(request: Dict[str, Any], rows: int, url: str, timeout: float) -> List[Dict[str, Any]]:

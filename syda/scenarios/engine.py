@@ -31,6 +31,7 @@ import random
 import re
 import pandas as pd
 
+from ..codegen_sandbox import CodegenRunnerUnavailable
 from ..output import save_dataframes
 from ._utils import (
     _ROW_KEY_FIELD,
@@ -2311,6 +2312,17 @@ class ScenarioEngine:
             frame, left, _ = self.generator.generate_columns_with_code(  # type: ignore[union-attr]
                 table, dict(schema), rows, prompt=base_prompt,
             )
+        except CodegenRunnerUnavailable as error:
+            # The code runner itself is down: not the model's fault. Small tables
+            # can still be written row by row; large ones fail with the real reason.
+            if len(contexts) > _MODEL_ROWS_PER_CODE_TABLE:
+                raise CodeGenerationFailed(
+                    f"Syda's code runner wasn't available, so the code for '{table}' couldn't run "
+                    f"({error}). This isn't a problem with the AI model. Run it again in a minute; "
+                    "if it keeps happening, check that the code runner service is up."
+                ) from None
+            print(f"[syda] Code runner unavailable for '{table}' ({error}); the model fills it row by row.")
+            return None, dict(schema)
         except Exception as error:  # the model or the sandbox failed: fall back to the model
             print(f"[syda] Code-gen for '{table}' failed ({error}); the model fills it row by row.")
             return None, dict(schema)

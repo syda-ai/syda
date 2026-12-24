@@ -254,6 +254,22 @@ def test_big_table_without_working_code_stops_instead_of_going_row_by_row():
     assert generator.calls == []
 
 
+def test_a_down_code_runner_says_so_instead_of_blaming_the_model():
+    from syda.codegen_sandbox import CodegenRunnerUnavailable
+    from syda.scenarios.engine import CodeGenerationFailed
+
+    class RunnerDown(CodeGenerator):
+        def generate_columns_with_code(self, *args, **kwargs):
+            raise CodegenRunnerUnavailable("code-gen runner returned HTTP 503: waking up after waiting 180s")
+
+    generator = RunnerDown(threshold=500)
+    with pytest.raises(CodeGenerationFailed, match="code runner wasn't available") as failure:
+        ScenarioEngine(generator).generate(_claims_definition(), instance_count=600)
+    assert "couldn't write working code" not in str(failure.value)
+    assert "after waiting 180s" in str(failure.value)
+    assert generator.calls == []
+
+
 def test_many_failing_rows_get_new_code_not_row_requests():
     from syda.scenarios import ScenarioCheck
 
