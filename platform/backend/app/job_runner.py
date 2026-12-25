@@ -1,5 +1,6 @@
 """One task per job. All state changes are fenced by the execution attempt."""
 import logging
+import traceback
 from threading import Event, Thread
 from . import database, extensions
 from .job_queue import DATA_DIR, LEASE_SECONDS, LostLease, claim_job, update_attempt, fail_attempt
@@ -65,11 +66,21 @@ def execute_job(job_id, claimed=None):
         logger.info("Generation attempt no longer owns job %s", job_id)
     except Exception as error:
         fail_attempt(job_id, token, error)
-        logger.warning("Generation attempt failed for %s (%s)", job_id, type(error).__name__)
+        logger.warning("Generation attempt failed for %s (%s) at %s", job_id, type(error).__name__, _where(error))
     finally:
         stop.set()
         thread.join(timeout=5)
     _announce_if_finished(job_id, token, user_id)
+
+
+def _where(error: BaseException) -> str:
+    """Where an error was raised (file:line function, innermost last), without its message,
+    which may quote a provider response."""
+    frames = traceback.extract_tb(error.__traceback__)[-8:]
+    return " <- ".join(
+        f"{frame.filename.rsplit('/site-packages/', 1)[-1].rsplit('/app/', 1)[-1]}:{frame.lineno} {frame.name}"
+        for frame in reversed(frames)
+    ) or "unknown"
 
 
 def _announce_if_finished(job_id, token, user_id):

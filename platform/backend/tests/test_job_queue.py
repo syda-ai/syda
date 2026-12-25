@@ -275,3 +275,17 @@ def test_a_refused_key_points_to_connections(queue_db):
     job_queue.fail_attempt(job_id, token, _provider_error(401, {'error': {'message': 'invalid x-api-key'}}))
     with queue_db() as db:
         assert 'Connections' in db.get(JobRecord, job_id).current_stage
+
+
+def test_a_failed_attempt_logs_where_it_failed_but_not_the_message():
+    from app.job_runner import _where
+
+    def inner():
+        raise ValueError("provider said: key sk-ant-123 is wrong")
+
+    try:
+        inner()
+    except ValueError as error:
+        where = _where(error)
+    assert "inner" in where and "test_job_queue.py" in where
+    assert "sk-ant" not in where and "provider said" not in where
