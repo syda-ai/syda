@@ -721,7 +721,7 @@ Customer:
 
 The reference data is rebuilt every year by a scheduled workflow (`scripts/build_ready_made_data.py --download`), which opens a pull request when it changed.
 
-Data: postal codes from [GeoNames](https://www.geonames.org/) (CC BY 4.0) and US Census Bureau population estimates and name lists (public domain). `python scripts/build_ready_made_data.py --download` rebuilds the files from the latest sources; only the US is bundled today, and other countries can be added the same way from GeoNames' per-country files.
+Data: postal codes from [GeoNames](https://www.geonames.org/) (CC BY 4.0), US Census Bureau population estimates and name lists (public domain), and names for other countries from [Faker](https://github.com/joke2k/faker) (MIT). `python scripts/build_ready_made_data.py --download` rebuilds the files from the latest sources. More in the [ready-made generators guide](https://python.syda.ai/deep_dive/ready_made_generators/).
 
 ## Works with Your Existing SQLAlchemy Models
 

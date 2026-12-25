@@ -141,7 +141,11 @@ A catalog can link only to catalogs listed before it, such as products to catego
 
 ## Enrichment safety
 
-The provider receives a temporary row key with every row context and must return that key with the generated fields. The engine validates that every expected key appears exactly once and joins enrichment by key rather than response position. The temporary key is removed from final output.
+The provider receives a temporary row key with every row context and must return that key with the generated fields. The engine joins enrichment by key rather than response position, and every expected key must end up exactly once: a repeated or unknown key is dropped, and rows the model skipped are asked for again once. In a table whose text is reused across many rows (code-gen), rows still missing after that take another row's text; otherwise the request fails and is retried. The temporary key is removed from final output.
+
+## Ready-made columns
+
+A field that names a [ready-made generator](deep_dive/ready_made_generators.md) (`"generator": "person.email"`, `"us_address.city"`, `"address.postcode"`, `"npi.number"`) is filled from real reference data before the model is asked for the rest of the table, and the model sees each row's ready-made values in its context, so free text matches them. A value the ledger or a path sets for such a field (a path's state) is kept, and the rest of the group agrees with it. An `enum` on a state or country column limits the places drawn.
 
 Generation proceeds in workflow order. A later step can therefore use both deterministic ledger values and generated values from earlier steps as context. Context is split using the configured generation `batch_size` to keep requests bounded. Without one, a request asks for up to 50 rows and at most about 1,000 values, so a table of 100 fields gets 10 rows per request. Records from other tables in a row's context show at most 15 of their fields: keys, fields that checks and paths name, dates and coded values first.
 

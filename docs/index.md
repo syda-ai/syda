@@ -59,6 +59,18 @@ Syda seamlessly generate realistic synthetic test data - structured, unstructure
     * Register column- or type-specific functions for domain-specific data
     * Contextual generators that adapt to other fields (like ICD-10 codes based on demographics)
 
+- **Ready-made Generators**
+
+    * Real places in 14 countries: city, region and postcode agree, weighted by population
+    * People whose names fit the place, emails shaped the way people pick them, phones from ranges kept for fiction
+    * Valid NPI numbers, ICD-10-CM diagnoses, test card numbers, IBANs and routing numbers
+    * See [Ready-made Generators](deep_dive/ready_made_generators.md)
+
+- **Scenario Engine and Syda Studio**
+
+    * Multi-table business workflows with weighted outcomes, ordered timestamps and checks the data must pass: see [Scenario Engine](scenario-engine.md)
+    * [Syda Studio](studio.md): design scenarios in a chat, generate datasets and documents, read the evaluation report and export to your database; self-host with Docker Compose
+
 - **Large Dataset Generation**
 
     * Chunked direct mode: splits large row counts into `batch_size` LLM calls with exponential-backoff retry

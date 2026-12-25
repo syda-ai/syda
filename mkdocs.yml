@@ -74,12 +74,14 @@ nav:
       - Introduction: index.md
       - Quick Start: quickstart.md
       - Scenario Engine: scenario-engine.md
+      - Syda Studio: studio.md
       - MCP Server: mcp.md
   - Deep Dive:
       - Structured Data: 'deep_dive/structured_data.md'
       - Foreign Keys: 'deep_dive/foreign_keys.md'
       - Unstructured Documents: 'deep_dive/unstructured_documents.md'
       - Custom Generators: 'deep_dive/custom_generators.md'
+      - Ready-made Generators: 'deep_dive/ready_made_generators.md'
       - Combined Data: 'deep_dive/combined_data.md'
       - Large Datasets: 'deep_dive/large_dataset.md'
       - Model Configuration: 'deep_dive/model_configuration.md'
