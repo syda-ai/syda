@@ -2,6 +2,7 @@
 
 import gzip
 import csv
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -289,3 +290,25 @@ def test_custom_generators_follow_the_rows_country():
     city = ready_made.generator("address.city", seed=2, countries=["IT"])
     italian = {p["city"] for p in _rows("places_it.csv.gz")}
     assert all(c in italian for c in pd.DataFrame({"x": range(20)}).apply(lambda row: city(row, "c"), axis=1))
+
+
+def test_emails_are_shaped_like_peoples_own_and_never_repeat():
+    out = ready_made.fill({"st": "us_address.state", "f": "person.first_name", "l": "person.last_name", "e": "person.email"},
+                          20000, seed=8)
+    assert len(set(out["e"])) == 20000  # no unique constraint needed: two people never share an address
+    shapes = set()
+    for first, last, email in zip(out["f"], out["l"], out["e"]):
+        local = email.split("@")[0]
+        f, l = ready_made._ascii_parts(first, "US"), ready_made._ascii_parts(last, "US")
+        assert local[:1] in (f[0][:1], l[0][:1]) and (f[0][:3] in local or l[0][:3] in local), (first, last, email)
+        shapes.add(re.sub(r"[a-z]+", "a", re.sub(r"\d+", "9", local)))
+    assert {"a.a", "a", "a_a", "a9", "a.a9"} <= shapes  # first.last, firstlast/flast, first_last, a birth year, ...
+    digits = sum(any(ch.isdigit() for ch in e.split("@")[0]) for e in out["e"]) / 20000
+    assert 0.25 < digits < 0.6  # many, not all, have a year or digits
+
+
+def test_email_names_lose_accents_the_way_people_type_them():
+    assert ready_made._ascii_parts("José-María", "ES") == ["jose", "maria"]
+    assert ready_made._ascii_parts("Müller", "DE") == ["mueller"]
+    assert ready_made._ascii_parts("Müller", "FR") == ["muller"]
+    assert ready_made._ascii_parts("Øster Straße", "NL") == ["oster", "strasse"]

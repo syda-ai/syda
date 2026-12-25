@@ -4,7 +4,7 @@ A model asked for 50,000 addresses writes code with a dozen cities; asked for
 ZIP codes it invents ones that don't belong to the city. Ready-made generators
 fill such columns from real reference data instead, and fill related columns
 together so they agree: a row's city, state, ZIP and county are one real
-place, its email is made from its name, its phone has an area code of its
+place, its email is made from its name the way people pick one, its phone has an area code of its
 state.
 
 Name a generator for a column with ``"generator": "<group>.<field>"`` in the
@@ -29,6 +29,7 @@ import csv
 import gzip
 import hashlib
 import secrets
+import unicodedata
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -88,7 +89,7 @@ _CATALOG: Tuple[ReadyMade, ...] = (
         Field("longitude", "float", "Longitude", ()),
         Field("full_address", "text", "Full address", ()),
     )),
-    ReadyMade("person", "Person", "A person per row: names common in the row's country (the US unless an any-country address says otherwise), email made from the name at a reserved example.* domain, phone in that country's format from a range kept for fiction where the country has one.", (
+    ReadyMade("person", "Person", "A person per row: names common in the row's country (the US unless an any-country address says otherwise), an email made from the name the way people pick one (first.last, initials, a birth year or birthday, a few digits), no two alike, at a reserved example.* domain, phone in that country's format from a range kept for fiction where the country has one.", (
         Field("first_name", "text", "First name", ("first_name", "firstname", "given_name")),
         Field("last_name", "text", "Last name", ("last_name", "lastname", "surname", "family_name")),
         Field("full_name", "text", "Full name", ("full_name", "member_name", "patient_name", "customer_name", "subscriber_name")),
@@ -511,23 +512,80 @@ def _people(
             among = matching if len(matching) else None
         firsts[rows] = _pick(rng, names["first_w"], len(rows), among)
         lasts[rows] = _pick(rng, names["last_w"], len(rows))
-    styles = rng.integers(0, 4, size=count)
     out = []
+    taken: set = set()
     for i in range(count):
         country, names = countries[i], _names(countries[i])
         f, l = firsts[i], lasts[i]
         first, last = names["first"][f], names["last"][l]
-        first_latin, last_latin = names["first_latin"][f], names["last_latin"][l]
-        local = {0: f"{first_latin}.{last_latin}", 1: f"{first_latin[:1]}{last_latin}", 2: f"{first_latin}{last_latin[:1]}",
-                 3: f"{first_latin}.{last_latin}{rng.integers(1, 99)}"}[int(styles[i])]
-        local = "".join(ch for ch in local.lower() if ch.isascii() and (ch.isalnum() or ch == "."))
         out.append({
             "first_name": first, "last_name": last, "full_name": f"{last}{first}" if country == "JP" else f"{first} {last}",
             "sex": names["sex"][f],
-            "email": f"{local.strip('.') or 'user'}@{_DOMAINS[int(rng.integers(0, 3))]}",
+            "email": _email(rng, names["first_latin"][f], names["last_latin"][l], country, taken),
             "phone": _phone(rng, country, states[i]),
         })
     return out
+
+
+# How people pick an email address, roughly as common as each is: the name in
+# some shape, often with a birth year, a birthday or a few digits when the
+# plain name is taken. (weight, pattern); f = first name, l = last name, n = a
+# short form of a long first name, y/yy = birth year, dm = birthday, d = digits.
+_EMAIL_PATTERNS = (
+    (16, "{f}.{l}"), (11, "{f}{l}"), (8, "{fi}{l}"), (5, "{f}_{l}"), (4, "{f}{li}"), (3, "{l}.{f}"),
+    (3, "{l}{fi}"), (2, "{f}.{li}"), (9, "{f}{y}"), (7, "{f}{yy}"), (5, "{f}{dm}"), (5, "{f}.{l}{yy}"),
+    (4, "{f}{l}{yy}"), (4, "{n}{l}"), (3, "{n}{dm}"), (4, "{f}{d}"), (3, "{fi}{l}{d}"), (2, "{f}.{l}.{d}"),
+)
+_EMAIL_WEIGHTS = np.array([w for w, _ in _EMAIL_PATTERNS], dtype=float) / sum(w for w, _ in _EMAIL_PATTERNS)
+_EMAIL_CUMULATIVE = np.cumsum(_EMAIL_WEIGHTS)
+_GERMAN = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue"})
+_LETTERS = str.maketrans({"ß": "ss", "æ": "ae", "ø": "o", "œ": "oe", "ł": "l", "đ": "d", "ð": "d", "þ": "th", "ı": "i"})
+
+
+def _ascii_parts(name: str, country: str) -> List[str]:
+    """A name as lowercase ASCII words: "José-María" -> ["jose", "maria"]."""
+    text = name.lower()
+    if country in ("DE", "AT", "CH"):
+        text = text.translate(_GERMAN)
+    text = unicodedata.normalize("NFKD", text.translate(_LETTERS))
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))  # é -> e, not e + a stray mark
+    words = "".join(ch if ch.isascii() and ch.isalnum() else " " for ch in text).split()
+    return words or ["user"]
+
+
+def _email(rng: np.random.Generator, first: str, last: str, country: str, taken: set) -> str:
+    """An address made from the name the way a person picks one, not yet in ``taken``.
+
+    Each person gets a birth date (used only for the address) and tries the
+    patterns in an order drawn by how common each is; when every shape of the
+    name is taken, more digits are added, as people do.
+    """
+    fw, lw = _ascii_parts(first, country), _ascii_parts(last, country)
+    r = rng.random(9)  # one draw per person: numpy is slow called many times for one value each
+    # People with two given names or surnames often use just the first one.
+    f = fw[0] if len(fw) > 1 and r[0] < 0.6 else "".join(fw)
+    l = lw[0] if len(lw) > 1 and r[1] < 0.6 else "".join(lw)
+    year, month, day = 1950 + int(r[2] * 56), 1 + int(r[3] * 12), 1 + int(r[4] * 28)
+    parts = {
+        "f": f, "l": l, "fi": f[:1], "li": l[:1], "n": f[:3 + int(r[5] * 2)] if len(f) >= 6 else f,
+        "y": str(year), "yy": f"{year % 100:02d}", "d": str(10 + int(r[6] * 990)),
+        "dm": f"{month:02d}{day:02d}" if country in ("US", "CA") else f"{day:02d}{month:02d}",
+    }
+    domain = _DOMAINS[int(r[7] * len(_DOMAINS))]
+    first_pick = min(int(np.searchsorted(_EMAIL_CUMULATIVE, r[8], side="right")), len(_EMAIL_PATTERNS) - 1)
+    address = f"{_EMAIL_PATTERNS[first_pick][1].format(**parts)}@{domain}"
+    if address in taken:  # taken: try the other shapes, the common ones first
+        order = rng.choice(len(_EMAIL_PATTERNS), size=len(_EMAIL_PATTERNS), replace=False, p=_EMAIL_WEIGHTS)
+        for k in order:
+            address = f"{_EMAIL_PATTERNS[k][1].format(**parts)}@{domain}"
+            if address not in taken:
+                break
+        else:
+            base = _EMAIL_PATTERNS[first_pick][1].format(**{**parts, "d": ""}).rstrip("._")
+            while address in taken:
+                address = f"{base}{int(rng.integers(10, 10000))}@{domain}"
+    taken.add(address)
+    return address
 
 
 def _luhn_digit(digits: str) -> str:
