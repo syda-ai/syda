@@ -370,3 +370,52 @@ def test_code_knows_each_rows_number_within_its_parent():
     assert "record_number is the row's position" in call["prompt"]
     patients = next(call for call in generator.code_calls if call["table"] == "Patient")
     assert "record_number" not in patients["rows"].columns
+
+
+class _SlipperyModel(CodeGenerator):
+    """Repeats the first row key in place of the last one (or gets a lone key wrong), ``slips`` times."""
+
+    def __init__(self, slips, **kwargs):
+        super().__init__(**kwargs)
+        self.slips = slips
+
+    def generate_for_schemas(self, schemas, prompts=None, sample_sizes=None, **kwargs):
+        out = super().generate_for_schemas(schemas, prompts=prompts, sample_sizes=sample_sizes, **kwargs)
+        for table, frame in out.items():
+            if self.slips and len(frame) and "syda_scenario_row_key" in frame.columns:
+                wrong = frame["syda_scenario_row_key"].iloc[0] if len(frame) > 1 else "member:nope"
+                frame.loc[frame.index[-1], "syda_scenario_row_key"] = wrong
+                self.slips -= 1
+        return out
+
+
+def _noted_members():
+    return ScenarioDefinition(
+        name="Members",
+        schemas={"Member": {
+            "member_id": {"type": "integer", "constraints": {"primary_key": True}},
+            "age": {"type": "integer", "constraints": {"min": 18, "max": 90}},
+            "note": {"type": "text", "description": "Why they joined"},
+        }},
+        steps=[ScenarioStep(name="join", table="Member")],
+        paths=[ScenarioPath(name="joined", steps=["join"])],
+    )
+
+
+def test_a_repeated_row_key_is_asked_for_again_instead_of_failing_the_run():
+    generator = _SlipperyModel(slips=1, threshold=10_000)
+    members = ScenarioEngine(generator).generate(_noted_members(), instance_count=12).tables["Member"]
+    assert len(members) == 12 and members["note"].notna().all()
+    assert len(generator.calls) == 2  # the chunk, then the one missing row
+
+
+def test_text_reused_for_many_rows_fills_a_row_the_model_keeps_skipping():
+    generator = _SlipperyModel(slips=10**6, threshold=10)
+    members = ScenarioEngine(generator).generate(_noted_members(), instance_count=400).tables["Member"]
+    assert len(members) == 400 and members["note"].notna().all() and members["age"].eq(40).all()
+
+
+def test_rows_written_one_by_one_still_fail_when_the_model_keeps_skipping_one():
+    generator = _SlipperyModel(slips=10**6, threshold=10_000)
+    with pytest.raises(ValueError, match="row keys"):
+        ScenarioEngine(generator).generate(_noted_members(), instance_count=12)

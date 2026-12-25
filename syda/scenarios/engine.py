@@ -2495,7 +2495,10 @@ class ScenarioEngine:
             if table not in enriched:
                 kind = "shared table" if shared else "scenario table"
                 raise ValueError(f"Generator did not return {kind} '{table}'.")
-            part = enriched[table]
+            part = self._settle_chunk(
+                table, model_schema, chunk_contexts, enriched[table], base_prompt, request_kwargs,
+                reused=code_part is not None and donors is not None,
+            )
             self._validate_enrichment_chunk(table, model_schema, chunk_keys, part)
             parts.append(part)
             if label_field:
@@ -2541,6 +2544,70 @@ class ScenarioEngine:
                     known.setdefault(target[0], []).append(shown(target[0], found))
             contexts.append({"rowKey": row_key, "currentTable": table, "currentRow": current, "knownRecords": known})
         return contexts
+
+    def _settle_chunk(
+        self,
+        table: str,
+        schema: Mapping[str, Any],
+        chunk_contexts: List[Dict[str, Any]],
+        part: pd.DataFrame,
+        base_prompt: str,
+        request_kwargs: Mapping[str, Any],
+        *,
+        reused: bool,
+    ) -> pd.DataFrame:
+        """The model's rows for a chunk, one per row key, as far as they can be had.
+
+        Models sometimes repeat a row key or skip one, most often when the rows look
+        alike. Repeats and keys that weren't asked for are dropped and the missing
+        rows asked for once more. Text that is reused for many rows anyway (``reused``)
+        fills a row still missing from another row of the chunk. Anything else left
+        over leaves the first answer for ``_validate_enrichment_chunk`` to report.
+        """
+        expected = [str(item["rowKey"]) for item in chunk_contexts]
+        if _ROW_KEY_FIELD not in part.columns or not set(_schema_fields(schema)) <= set(part.columns):
+            return part
+
+        def clean(frame: pd.DataFrame) -> pd.DataFrame:
+            frame = frame.copy()
+            frame[_ROW_KEY_FIELD] = frame[_ROW_KEY_FIELD].astype(str)
+            frame = frame[frame[_ROW_KEY_FIELD].isin(set(expected))]
+            return frame.drop_duplicates(subset=[_ROW_KEY_FIELD], keep="first")
+
+        original = part
+        part = clean(part)
+        missing = [key for key in expected if key not in set(part[_ROW_KEY_FIELD])]
+        if missing:
+            again = [item for item in chunk_contexts if str(item["rowKey"]) in set(missing)]
+            request_schema = {
+                _ROW_KEY_FIELD: {
+                    "type": "text",
+                    "description": "Copy the rowKey from the matching context exactly.",
+                    "constraints": {"enum": missing},
+                },
+                **schema,
+            }
+            try:
+                retry = self.generator.generate_for_schemas(  # type: ignore[union-attr]
+                    schemas={table: request_schema},
+                    prompts={table: _scenario_enrichment_prompt(base_prompt, again)},
+                    sample_sizes={table: len(again)},
+                    **self._row_request_kwargs(dict(request_kwargs), len(again)),
+                ).get(table)
+            except Exception:  # the first answer still stands; what's missing is handled below
+                retry = None
+            if retry is not None and _ROW_KEY_FIELD in retry.columns and set(_schema_fields(schema)) <= set(retry.columns):
+                part = clean(pd.concat([part, retry[[c for c in part.columns if c in retry.columns]]], ignore_index=True))
+            missing = [key for key in expected if key not in set(part[_ROW_KEY_FIELD])]
+        if missing and reused and len(part):
+            copies = part.iloc[[i % len(part) for i in range(len(missing))]].copy()
+            copies[_ROW_KEY_FIELD] = missing
+            part = pd.concat([part, copies], ignore_index=True)
+            print(f"[syda] '{table}': the model skipped {len(missing)} row(s); they reuse another row's text.")
+        elif missing:
+            return original  # its own words say what went wrong
+        order = {key: position for position, key in enumerate(expected)}
+        return part.sort_values(_ROW_KEY_FIELD, key=lambda keys: keys.map(order)).reset_index(drop=True)
 
     @staticmethod
     def _validate_enrichment_chunk(
