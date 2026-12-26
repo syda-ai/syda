@@ -1,3 +1,4 @@
+import { statusHint } from "./http-errors.ts";
 /** Keep proxy error pages out of chat messages. Successful SSE bodies pass through. */
 export function createChatFetch(fetchImpl: typeof fetch = fetch): typeof fetch {
   return async (input, init) => {
@@ -26,6 +27,6 @@ export function createChatFetch(fetchImpl: typeof fetch = fetch): typeof fetch {
     if (response.status === 429) {
       throw new Error("Too many chat requests. Wait a moment before trying again.");
     }
-    throw new Error(`Syda could not process the chat request (HTTP ${response.status}).`);
+    throw new Error(`Syda could not process the chat request. ${statusHint(response.status)}`);
   };
 }

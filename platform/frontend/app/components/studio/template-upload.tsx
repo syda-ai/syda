@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Spinner } from "~/components/ui/spinner";
 import type { DocumentImport, ScenarioConfiguration, SchemaTable } from "~/lib/studio-types";
 import { StatusMessage } from "~/components/studio/status";
+import { statusHint } from "~/lib/http-errors";
 
 const TABLE_NAME = /^[A-Za-z0-9_-]+$/;
 const ACCEPT = ".pdf,.png,.jpg,.jpeg,.webp,.docx,.html,.htm,application/pdf,image/png,image/jpeg,image/webp";
@@ -114,7 +115,7 @@ export function TemplateUpload({
         throw new Error(
           typeof payload?.detail === "string" ? payload.detail
             : response.status === 429 ? "Too many requests. Wait a minute and try again."
-            : `Could not read the template (${response.status}).`,
+            : `Could not read the template. ${statusHint(response.status)}`,
         );
       }
       setResult(payload);

@@ -12,6 +12,7 @@ import { Spinner } from "~/components/ui/spinner";
 import { TemplateUpload } from "~/components/studio/template-upload";
 import type { DocumentBuild, DocumentCandidate, DocumentTypeInfo, ScenarioConfiguration, SchemaTable } from "~/lib/studio-types";
 import { StatusMessage } from "~/components/studio/status";
+import { statusHint } from "~/lib/http-errors";
 
 const TABLE_NAME = /^[A-Za-z0-9_-]+$/;
 export const FORMAT_LABELS = { pdf: "PDF", html: "HTML" };
@@ -35,7 +36,7 @@ export function useDocumentTypes(enabled = true) {
     staleTime: Infinity,
     queryFn: async ({ signal }) => {
       const response = await fetch("/api/document-templates", { signal });
-      if (!response.ok) throw new Error(`Document types are unavailable (${response.status}).`);
+      if (!response.ok) throw new Error(`Document types are unavailable. ${statusHint(response.status)}`);
       return ((await response.json()) as { types: DocumentTypeInfo[] }).types;
     },
   });
@@ -136,7 +137,7 @@ export function DocumentBuilderDialog({
           signal: controller.signal,
         });
         const body = await response.json().catch(() => undefined) as (DocumentBuild & { detail?: unknown }) | undefined;
-        if (!response.ok || !body) throw new Error(typeof body?.detail === "string" ? body.detail : `Could not build the document (${response.status}).`);
+        if (!response.ok || !body) throw new Error(typeof body?.detail === "string" ? body.detail : `Could not build the document. ${statusHint(response.status)}`);
         setBuild(body);
         setError(undefined);
       } catch (buildError) {

@@ -9,6 +9,7 @@ import {
 } from "~/lib/evaluations";
 import { checkProblem, describeCheck, suggestCheckName, type ScenarioCheck } from "~/lib/evaluations";
 import type { DocumentReview, ScenarioConfiguration } from "~/lib/studio-types";
+import { statusHint } from "~/lib/http-errors";
 
 const selectClass = "h-10 w-full min-w-0 rounded-xl border bg-background px-3 text-sm";
 
@@ -326,7 +327,7 @@ export function InWords({ scenario, tryRun, onAdd, onAddReview }: {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scenario, text: words }),
       });
       const body = await response.json().catch(() => undefined) as (Drafted & { detail?: string }) | undefined;
-      if (!response.ok || !body) throw new Error(typeof body?.detail === "string" ? body.detail : `Could not turn that into a check (${response.status}).`);
+      if (!response.ok || !body) throw new Error(typeof body?.detail === "string" ? body.detail : `Could not turn that into a check. ${statusHint(response.status)}`);
       setDrafted(body);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not turn that into a check.");

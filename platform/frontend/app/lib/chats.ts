@@ -1,3 +1,4 @@
+import { statusHint } from "./http-errors.ts";
 /** The server caps chat names at this length. */
 export const CHAT_NAME_MAX = 160;
 
@@ -10,7 +11,7 @@ export async function renameChat(id: string, title: string) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ title }),
   });
-  if (!response.ok) throw new Error(response.status === 404 ? "This chat no longer exists." : `Could not rename chat (${response.status}).`);
+  if (!response.ok) throw new Error(response.status === 404 ? "This chat no longer exists." : `Could not rename chat. ${statusHint(response.status)}`);
   window.dispatchEvent(new CustomEvent(CHANGED, { detail: { id, title } }));
 }
 

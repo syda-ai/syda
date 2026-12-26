@@ -8,6 +8,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "~/components/u
 import { Spinner } from "~/components/ui/spinner";
 import { instanceNoun } from "~/lib/scenario-words";
 import type { GenerationJob } from "~/lib/studio-types";
+import { statusHint } from "~/lib/http-errors";
 
 const LIMIT = 100;
 
@@ -19,7 +20,7 @@ export function ScenarioRuns({ scenarioId }: { scenarioId: string }) {
   const refresh = useCallback(async () => {
     try {
       const response = await fetch(`/api/jobs?limit=${LIMIT}&scenarioId=${encodeURIComponent(scenarioId)}`);
-      if (!response.ok) throw new Error(`Could not load this scenario's runs (${response.status}).`);
+      if (!response.ok) throw new Error(`Could not load this scenario's runs. ${statusHint(response.status)}`);
       setJobs(await response.json());
       setError(undefined);
     } catch (fetchError) {

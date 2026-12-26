@@ -6,6 +6,7 @@ import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import type { GenerationJob, SchemaTable } from "~/lib/studio-types";
 import { StatusMessage } from "~/components/studio/status";
+import { statusHint } from "~/lib/http-errors";
 
 const PAGE_SIZE = 50;
 // ponytail: syda's default instance_id_field; scenarios can't override it yet. Violations name rows by it.
@@ -23,7 +24,7 @@ async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(url, { signal });
   if (!response.ok) {
     const body = await response.json().catch(() => undefined) as { detail?: unknown } | undefined;
-    throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (${response.status})`);
+    throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed. ${statusHint(response.status)}`);
   }
   return response.json() as Promise<T>;
 }

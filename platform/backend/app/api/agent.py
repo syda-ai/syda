@@ -453,7 +453,8 @@ async def complete_chat(
         )
         return response
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        from ..user_errors import unexpected
+        raise HTTPException(status_code=500, detail=unexpected("drafting the scenario", e, logger)) from None
 
 
 class DraftCheckRequest(BaseModel):

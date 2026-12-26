@@ -13,6 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "~
 import { chatStarted, onChatRenamed } from "~/lib/chats";
 import type { GenerationJob } from "~/lib/studio-types";
 import { StatusMessage } from "~/components/studio/status";
+import { statusHint } from "~/lib/http-errors";
 
 export function meta({}: Route.MetaArgs) { return [{ title: "All runs — Syda" }]; }
 
@@ -27,7 +28,7 @@ export default function GenerationHistory() {
   const refresh = useCallback(async () => {
     try {
       const response = await fetch("/api/jobs?limit=100");
-      if (!response.ok) throw new Error(`Could not load runs (${response.status}).`);
+      if (!response.ok) throw new Error(`Could not load runs. ${statusHint(response.status)}`);
       setJobs(await response.json());
       setError(undefined);
     } catch (fetchError) {

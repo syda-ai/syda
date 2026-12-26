@@ -24,6 +24,7 @@ import {
   type ScenarioCheck,
 } from "~/lib/evaluations";
 import type { ScenarioConfiguration } from "~/lib/studio-types";
+import { statusHint } from "~/lib/http-errors";
 
 function Toggle({ checked, disabled, label, onChange }: { checked: boolean; disabled?: boolean; label: string; onChange: (next: boolean) => void }) {
   return <label className="flex cursor-pointer items-center gap-2 text-xs font-medium has-disabled:cursor-default has-disabled:opacity-60">
@@ -99,7 +100,7 @@ export function EvaluationsEditor({ scenario, onChange, scenarioId }: { scenario
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ checks: tried }),
     });
     const body = await response.json().catch(() => undefined) as { checks?: { name: string; tested: number; failing: number; examples: string[] }[]; detail?: string } | undefined;
-    if (!response.ok) throw new Error(typeof body?.detail === "string" ? body.detail : `Could not try it (${response.status}).`);
+    if (!response.ok) throw new Error(typeof body?.detail === "string" ? body.detail : `Could not try it. ${statusHint(response.status)}`);
     return body?.checks ?? [];
   } : undefined;
   const save = (index: number | null) => (built: BuiltCheck, mustPass: boolean) => {

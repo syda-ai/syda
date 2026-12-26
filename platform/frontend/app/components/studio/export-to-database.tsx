@@ -5,6 +5,7 @@ import { Input } from "~/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "~/components/ui/dialog";
 import { useLiveProfiles } from "./live-connections";
 import { StatusMessage } from "~/components/studio/status";
+import { statusHint } from "~/lib/http-errors";
 
 type ExportResult = { tablesExported: string[]; totalRows: number };
 
@@ -26,7 +27,7 @@ export function ExportToDatabase({ jobId }: { jobId: string }) {
     try {
       const response = await fetch("/api/connections/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...profile, port: Number(profile.port), password, profileId: profile.id, jobId, ifExists }), signal: AbortSignal.timeout(300000) });
       const body = await response.json().catch(() => ({ detail: "The export service is unavailable. Check that the backend is running, then retry." }));
-      if (!response.ok) throw new Error(typeof body.detail === "string" ? body.detail : `Export failed (${response.status}).`);
+      if (!response.ok) throw new Error(typeof body.detail === "string" ? body.detail : `Export failed. ${statusHint(response.status)}`);
       setResult(body);
     } catch (cause) {
       setError(cause instanceof Error && cause.name === "TimeoutError" ? "The export timed out. Some tables may have been written; check the database before retrying." : cause instanceof Error ? cause.message : "Export failed. Please retry.");

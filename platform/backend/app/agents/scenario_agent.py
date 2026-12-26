@@ -1719,10 +1719,9 @@ async def compile_scenario_agent(
             response = getattr(e, "response", None)
             status_code = getattr(e, "status_code", None) or getattr(response, "status_code", None)
             logger.warning(
-                "Pydantic AI agent call failed (error_type=%s, status_code=%s): %s",
+                "Pydantic AI agent call failed (error_type=%s, status_code=%s)",
                 type(e).__name__,
                 status_code,
-                e,
             )
             error_str = str(e).lower()
             provider_name = provider.get("name") or provider.get("id") or "AI provider"
@@ -1740,34 +1739,32 @@ async def compile_scenario_agent(
                     spend_msg = " Google AI Studio reports that your project has exceeded its monthly spending cap (visit https://ai.studio/spend to adjust)."
                 return ChatResponse(
                     message=(
-                        f"The {provider_name} API returned a quota limit error (429 RESOURCE_EXHAUSTED). "
-                        f"Your API key or project has exceeded its quota or monthly spending cap.{spend_msg} "
-                        "Please update your spending limit in the provider console or choose a different provider or key in Connections."
+                        f"{provider_name} turned the request away: your key or project has reached its rate limit, quota or spending cap.{spend_msg} "
+                        "Wait a minute and try again, raise the limit in the provider's console, or choose another model in the model menu."
                     ),
                     scenario=current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
                 )
             if status_code in (401, 403):
                 return ChatResponse(
                     message=(
-                        f"The {provider_name} API returned an authentication error ({status_code}). "
-                        "Please verify or re-enter your API key in Connections."
+                        f"{provider_name} didn't accept the saved key. "
+                        "Check it, or enter it again, under Connections → AI models."
                     ),
                     scenario=current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
                 )
             if status_code == 404:
                 return ChatResponse(
                     message=(
-                        f"The {provider_name} API returned a 404 Not Found error for model '{provider.get('model')}'. "
-                        "This model may be restricted or deprecated for new projects (use gemini-3.5-flash). "
-                        "Please choose a different model from the model menu in the chat box."
+                        f"{provider_name} doesn't offer the model '{provider.get('model')}' to this key; it may be retired or restricted. "
+                        "Choose another model from the model menu in the chat box."
                     ),
                     scenario=current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
                 )
             if status_code == 503:
                 return ChatResponse(
                     message=(
-                        f"The {provider_name} API is currently experiencing a temporary high demand spike (503 UNAVAILABLE) on model '{provider.get('model')}'. "
-                        "Please retry in a moment."
+                        f"{provider_name} is busy right now with model '{provider.get('model')}'. "
+                        "Try again in a moment."
                     ),
                     scenario=current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
                 )
@@ -1779,11 +1776,12 @@ async def compile_scenario_agent(
                     ),
                     scenario=current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
                 )
-            clean_err = re.sub(r"https?://\S+", "", str(e)).strip()
+            from ..user_errors import log_failure
+            reference = log_failure("a scenario chat reply", e, logger)
             return ChatResponse(
                 message=(
-                    f"I couldn’t {'change the scenario' if current_scenario else 'create a scenario'} because the scenario agent encountered an error ({type(e).__name__}): {clean_err}. "
-                    "Please check your input or model settings and try again."
+                    f"I couldn’t {'change the scenario' if current_scenario else 'create a scenario'} because something went wrong while talking to the AI model. "
+                    f"Try sending your message again; if it keeps happening, choose another model in the model menu (reference {reference})."
                 ),
                 scenario=current_scenario if current_scenario and _scenario_is_useful(current_scenario) else None,
             )

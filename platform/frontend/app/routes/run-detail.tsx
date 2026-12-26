@@ -19,6 +19,7 @@ import { Progress, ProgressLabel, ProgressValue } from "~/components/ui/progress
 import { Spinner } from "~/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/components/ui/tabs";
 import type { GenerationJob, ScenarioConfiguration } from "~/lib/studio-types";
+import { statusHint } from "~/lib/http-errors";
 
 export function meta({}: Route.MetaArgs) { return [{ title: "Generation run — Syda" }]; }
 
@@ -36,7 +37,7 @@ export default function RunDetail() {
   const refresh = useCallback(async () => {
     try {
       const response = await fetch(`/api/jobs/${jobId}`);
-      if (!response.ok) throw new Error(response.status === 404 ? "Run not found." : `Could not load run (${response.status}).`);
+      if (!response.ok) throw new Error(response.status === 404 ? "Run not found." : `Could not load run. ${statusHint(response.status)}`);
       setJob(await response.json());
       setError(undefined);
     } catch (fetchError) {
@@ -69,7 +70,7 @@ export default function RunDetail() {
       const response = await fetch(`/api/jobs/${job.jobId}/cancel`, { method: "POST" });
       if (!response.ok) {
         const body = await response.json().catch(() => undefined) as { detail?: string } | undefined;
-        throw new Error(body?.detail || `Could not cancel generation (${response.status}).`);
+        throw new Error(body?.detail || `Could not cancel generation. ${statusHint(response.status)}`);
       }
       await refresh();
     } catch (cancelErr) {
@@ -83,7 +84,7 @@ export default function RunDetail() {
     setActionError(undefined);
     try {
       const response = await fetch(`/api/scenarios?jobId=${encodeURIComponent(job.jobId)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(job.scenario) });
-      if (!response.ok) throw new Error(`Could not save scenario (${response.status}).`);
+      if (!response.ok) throw new Error(`Could not save scenario. ${statusHint(response.status)}`);
       const saved = await response.json() as { id: string };
       navigate(`/scenarios/${saved.id}`);
     } catch (saveError) {
@@ -121,6 +122,6 @@ export default function RunDetail() {
 /** The saved scenario's current version, whose tests a re-test runs. */
 async function savedScenario(scenarioId: string): Promise<ScenarioConfiguration> {
   const response = await fetch(`/api/scenarios/${encodeURIComponent(scenarioId)}`);
-  if (!response.ok) throw new Error(`Could not load the scenario (${response.status}).`);
+  if (!response.ok) throw new Error(`Could not load the scenario. ${statusHint(response.status)}`);
   return (await response.json() as { configuration: ScenarioConfiguration }).configuration;
 }

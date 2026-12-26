@@ -14,6 +14,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/components/ui/tabs";
 import { instanceNoun } from "~/lib/scenario-words";
 import type { CostEstimate, ReferenceAttachment, SavedScenario, ScenarioConfiguration, ScenarioProblem } from "~/lib/studio-types";
 import { cn } from "cn";
+import { statusHint } from "~/lib/http-errors";
 
 export function meta({}: Route.MetaArgs) {
   return [{ title: "Scenario editor — Syda" }];
@@ -60,7 +61,7 @@ export default function ScenarioEditor() {
     const controller = new AbortController();
     fetch(`/api/scenarios/${scenarioId}`, { signal: controller.signal })
       .then(async (response) => {
-        if (!response.ok) throw new Error(response.status === 404 ? "Scenario not found." : `Could not load scenario (${response.status}).`);
+        if (!response.ok) throw new Error(response.status === 404 ? "Scenario not found." : `Could not load scenario. ${statusHint(response.status)}`);
         return response.json() as Promise<SavedScenario>;
       })
       .then((record) => { setDraft(record.configuration); setDirty(false); })
@@ -95,7 +96,7 @@ export default function ScenarioEditor() {
     setError(undefined);
     try {
       const response = await fetch(`/api/scenarios/${scenarioId}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(draft) });
-      if (!response.ok) throw new Error(`Could not save scenario (${response.status}).`);
+      if (!response.ok) throw new Error(`Could not save scenario. ${statusHint(response.status)}`);
       setDirty(false);
       window.dispatchEvent(new Event("syda:scenarios-changed"));
     } catch (saveError) {
@@ -128,7 +129,7 @@ export default function ScenarioEditor() {
       });
       if (!response.ok) {
         const body = await response.json().catch(() => undefined) as { detail?: string } | undefined;
-        throw new Error(body?.detail ?? `Could not start generation (${response.status}).`);
+        throw new Error(body?.detail ?? `Could not start generation. ${statusHint(response.status)}`);
       }
       const job = await response.json() as { jobId: string };
       if (returnTo && returnMessageId && scenarioId) {

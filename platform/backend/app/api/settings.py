@@ -313,7 +313,9 @@ async def _test_model(connection: dict[str, Any]) -> None:
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from None
     except Exception as error:  # noqa: BLE001 - shown to the person configuring the model
-        raise HTTPException(status_code=422, detail=f"A test request to '{model}' failed ({type(error).__name__}).") from None
+        from ..user_errors import log_failure
+        reference = log_failure("a test request to a model", error)
+        raise HTTPException(status_code=422, detail=f"A test request to '{model}' didn't work. Check the model name and the connection's settings (reference {reference}).") from None
 
 
 async def _check_model(connection: dict[str, Any]) -> None:

@@ -62,7 +62,7 @@ def review_documents(job_dir: Path, reviews: List[DocumentReview], provider: Dic
                 ).output
             except Exception as error:  # A provider problem leaves the review unread, not the run failed.
                 logger.warning("Document review %s could not read a document (%s)", review.name, type(error).__name__)
-                entry["error"] = f"The model could not read the documents ({type(error).__name__})."
+                entry["error"] = "The AI model couldn't read the documents. Re-test the run to try again."
                 break
             entry["read"] += 1
             if not verdict.passed:

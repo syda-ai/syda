@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Progress } from "~/components/ui/progress";
 import { instanceNoun } from "~/lib/scenario-words";
 import type { GenerationJob, ScenarioConfiguration } from "~/lib/studio-types";
+import { statusHint } from "~/lib/http-errors";
 
 /** Instances in a preview run; the server uses the same number. */
 export const PREVIEW_INSTANCES = 5;
@@ -56,7 +57,7 @@ export function useScenarioPreview(scenario: ScenarioConfiguration | undefined, 
     const poll = async () => {
       try {
         const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
-        if (!response.ok) throw new Error(`Could not load the preview (${response.status}).`);
+        if (!response.ok) throw new Error(`Could not load the preview. ${statusHint(response.status)}`);
         const next = await response.json() as GenerationJob;
         if (cancelled) return;
         setJob(next);
@@ -82,7 +83,7 @@ export function useScenarioPreview(scenario: ScenarioConfiguration | undefined, 
       body: JSON.stringify({ scenario, scenarioId, preview: true }),
     }).then(async (response) => {
       const body = await response.json().catch(() => undefined) as { jobId?: string; detail?: unknown } | undefined;
-      if (!response.ok || !body?.jobId) throw new Error(typeof body?.detail === "string" ? body.detail : `Could not start the preview (${response.status}).`);
+      if (!response.ok || !body?.jobId) throw new Error(typeof body?.detail === "string" ? body.detail : `Could not start the preview. ${statusHint(response.status)}`);
       setJobId(body.jobId);
     }).catch((startError) => {
       setError(startError instanceof Error ? startError.message : "Could not start the preview.");

@@ -5,6 +5,7 @@ import { StatusBadge, StatusMessage } from "~/components/studio/status";
 import { Button } from "~/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "~/components/ui/card";
 import { Spinner } from "~/components/ui/spinner";
+import { statusHint } from "~/lib/http-errors";
 
 export type Provider = {
   id: string;
@@ -150,7 +151,7 @@ function ModelPicker({ label, models, listed, value, onChange }: { label: string
 async function send(url: string, method: string, body?: unknown) {
   const response = await fetch(url, { method, headers: body ? { "Content-Type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined });
   const payload = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(typeof payload.detail === "string" ? payload.detail : `Request failed (${response.status}).`);
+  if (!response.ok) throw new Error(typeof payload.detail === "string" ? payload.detail : `Request failed. ${statusHint(response.status)}`);
   return payload;
 }
 
@@ -184,7 +185,7 @@ export function AiProviders() {
     const controller = new AbortController();
     fetch("/api/settings", { signal: controller.signal })
       .then(async (response) => {
-        if (!response.ok) throw new Error(`Could not load AI providers (${response.status}).`);
+        if (!response.ok) throw new Error(`Could not load AI providers. ${statusHint(response.status)}`);
         return response.json();
       })
       .then(setSettings)

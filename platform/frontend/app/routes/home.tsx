@@ -79,6 +79,7 @@ import { DocumentViewer, documentTables } from "~/components/studio/document-vie
 import { databasePrompts, type PromptSuggestion } from "~/lib/database-prompts";
 import { instanceNoun } from "~/lib/scenario-words";
 import type { ChatRunReference, CostEstimate, GenerationJob, ReferenceAttachment, ReferenceData, SavedConversation, ScenarioConfiguration, ScenarioIdea } from "~/lib/studio-types";
+import { statusHint } from "~/lib/http-errors";
 
 export function meta({}: Route.MetaArgs) {
   return [
@@ -247,7 +248,7 @@ function createMigratedConversation(title: string) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ title }),
   }).then(async (response) => {
-    if (!response.ok) throw new Error(`Could not save the previous chat (${response.status}).`);
+    if (!response.ok) throw new Error(`Could not save the previous chat. ${statusHint(response.status)}`);
     return await response.json() as SavedConversation;
   }).finally(() => { legacyChatMigration = undefined; });
   return legacyChatMigration;
@@ -286,7 +287,7 @@ async function uploadTemplate(file: File): Promise<TemplateAttachment> {
   if (!response.ok || !payload?.id || !payload.url) {
     throw new Error(typeof payload?.detail === "string" ? payload.detail
       : response.status === 429 ? "Too many requests. Wait a minute and try again."
-      : `Could not attach ${file.name} (${response.status}).`);
+      : `Could not attach ${file.name}. ${statusHint(response.status)}`);
   }
   return { id: payload.id, filename: payload.filename ?? file.name, url: payload.url, mediaType: file.type || "application/octet-stream" };
 }
@@ -504,7 +505,7 @@ function ScenarioCard({
       });
       if (!response.ok) {
         const body = await response.json().catch(() => undefined) as { detail?: string } | undefined;
-        throw new Error(typeof body?.detail === "string" ? body.detail : `Could not estimate this run (${response.status}).`);
+        throw new Error(typeof body?.detail === "string" ? body.detail : `Could not estimate this run. ${statusHint(response.status)}`);
       }
       setEstimate(await response.json() as CostEstimate);
     } catch (error) {
@@ -690,7 +691,7 @@ function GenerationRunCard({ run, currentScenario }: { run: ChatRun; /** The sce
     const refresh = async () => {
       try {
         const response = await fetch(`/api/jobs/${run.jobId}`);
-        if (!response.ok) throw new Error(`Could not load run status (${response.status}).`);
+        if (!response.ok) throw new Error(`Could not load run status. ${statusHint(response.status)}`);
         const nextJob = await response.json() as GenerationJob;
         if (cancelled) return;
         setJob(nextJob);
@@ -948,7 +949,7 @@ export default function Home() {
     setSource(null);
     void fetch(`/api/conversations/${conversationId}`)
       .then(async (response) => {
-        if (!response.ok) throw new Error(response.status === 404 ? "Chat not found." : `Could not load chat (${response.status}).`);
+        if (!response.ok) throw new Error(response.status === 404 ? "Chat not found." : `Could not load chat. ${statusHint(response.status)}`);
         return await response.json() as SavedConversation;
       })
       .then((conversation) => {
@@ -1037,7 +1038,7 @@ export default function Home() {
           headers: { "Content-Type": "application/json" },
           body: snapshot,
         });
-        if (!response.ok) throw new Error(`Could not save chat history (${response.status}).`);
+        if (!response.ok) throw new Error(`Could not save chat history. ${statusHint(response.status)}`);
         persistedSnapshotRef.current = snapshot;
         setConversationError(undefined);
         window.dispatchEvent(new Event("syda:conversations-changed"));
@@ -1067,7 +1068,7 @@ export default function Home() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ title: titleForPrompt(text) }),
         });
-        if (!response.ok) throw new Error(`Could not save this chat (${response.status}).`);
+        if (!response.ok) throw new Error(`Could not save this chat. ${statusHint(response.status)}`);
         const conversation = await response.json() as SavedConversation;
         skipConversationLoadRef.current = conversation.id;
         conversationIdRef.current = conversation.id;
@@ -1162,7 +1163,7 @@ export default function Home() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(restored),
       });
-      if (!response.ok) throw new Error(`Could not undo the changes (${response.status}).`);
+      if (!response.ok) throw new Error(`Could not undo the changes. ${statusHint(response.status)}`);
     }
     setMessages((current) => withUndoneChanges(current, messageId, draftId, restored));
   };
@@ -1200,7 +1201,7 @@ export default function Home() {
       });
       if (!response.ok) {
         const body = await response.json().catch(() => undefined) as { detail?: string } | undefined;
-        throw new Error(body?.detail ?? `Could not start generation (${response.status}).`);
+        throw new Error(body?.detail ?? `Could not start generation. ${statusHint(response.status)}`);
       }
       const job = await response.json() as { jobId: string };
       setChatRuns((runs) => [...runs, { messageId, jobId: job.jobId, scenarioId, scenario, draftId }]);

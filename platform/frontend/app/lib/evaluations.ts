@@ -1,4 +1,5 @@
 import type { EvaluationSetting, GenerationJob, JobStats, ScenarioConfiguration } from "./studio-types";
+import { statusHint } from "./http-errors.ts";
 
 /** Runs from before must-pass evaluations withheld their files on any failed evaluation. */
 export function beforeMustPass(stats: Pick<JobStats, "evaluationMetrics">): boolean {
@@ -341,7 +342,7 @@ export async function retestRun(
   });
   if (!response.ok) {
     const body = await response.json().catch(() => undefined) as { detail?: unknown } | undefined;
-    throw new Error(typeof body?.detail === "string" ? body.detail : `Could not re-test this run (${response.status}).`);
+    throw new Error(typeof body?.detail === "string" ? body.detail : `Could not re-test this run. ${statusHint(response.status)}`);
   }
   return await response.json() as GenerationJob;
 }

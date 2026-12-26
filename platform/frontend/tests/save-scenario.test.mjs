@@ -41,7 +41,7 @@ test('a deleted saved scenario is recreated', async () => {
 
 test('other save failures surface as errors', async () => {
   const fetchImpl = async () => new Response('nope', { status: 500 });
-  await assert.rejects(saveScenario({ title: 'Claims' }, 'x', fetchImpl), /Could not save scenario \(500\)/);
+  await assert.rejects(saveScenario({ title: 'Claims' }, 'x', fetchImpl), /Could not save scenario\. Syda had a problem on its side/);
 });
 
 test('a chat links itself to the scenario it saves', async () => {

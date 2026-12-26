@@ -21,7 +21,8 @@
     "test:builder": "node --experimental-strip-types --test tests/check-builder.test.mjs",
     "test:prompts": "node --experimental-strip-types --test tests/database-prompts.test.mjs",
     "test:markdown": "node --experimental-strip-types --test tests/clean-markdown.test.mjs",
-    "test:generation": "node --experimental-strip-types --test tests/generation-settings.test.mjs"
+    "test:generation": "node --experimental-strip-types --test tests/generation-settings.test.mjs",
+    "test:http-errors": "node --experimental-strip-types --test tests/http-errors.test.mjs"
   },
   "dependencies": {
     "@ai-sdk/react": "^4.0.97",

@@ -23,6 +23,7 @@ import type { ReadyMadeGroup, ScenarioConfiguration, SchemaTable } from "~/lib/s
 import { suggestedGenerator, withGenerator } from "~/lib/ready-made";
 import { DocumentBuilderDialog, FORMAT_LABELS, UPLOADED_LABELS, documentSettings, useDocumentTypes, type DocumentSettings } from "~/components/studio/document-builder";
 import { StatusMessage } from "~/components/studio/status";
+import { statusHint } from "~/lib/http-errors";
 
 const fieldTypes = ["text", "integer", "float", "boolean", "date", "datetime", "email", "foreign_key"];
 
@@ -61,7 +62,7 @@ function useReadyMade() {
     staleTime: Infinity,
     queryFn: async ({ signal }) => {
       const response = await fetch("/api/ready-made", { signal });
-      if (!response.ok) throw new Error(`Ready-made generators are unavailable (${response.status}).`);
+      if (!response.ok) throw new Error(`Ready-made generators are unavailable. ${statusHint(response.status)}`);
       return ((await response.json()) as { generators: ReadyMadeGroup[] }).generators;
     },
   });
@@ -93,7 +94,7 @@ function useTemplatePreview(tableName: string, table: SchemaTable, schemas: Reco
         });
         const body = await response.json().catch(() => undefined) as { html?: string; detail?: unknown } | undefined;
         if (response.ok && body?.html !== undefined) setPreview({ html: body.html });
-        else setPreview((current) => ({ html: current.html, problem: typeof body?.detail === "string" ? body.detail : `Preview unavailable (${response.status}).` }));
+        else setPreview((current) => ({ html: current.html, problem: typeof body?.detail === "string" ? body.detail : `Preview unavailable. ${statusHint(response.status)}` }));
       } catch {
         if (!controller.signal.aborted) setPreview((current) => ({ html: current.html, problem: "Preview unavailable." }));
       }

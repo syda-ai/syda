@@ -14,6 +14,7 @@ import type { SavedScenario } from "~/lib/studio-types";
 import { JobStatusBadge, StatusBadge, StatusMessage } from "~/components/studio/status";
 import { chatStarted, onChatRenamed } from "~/lib/chats";
 import { groupScenarios } from "~/lib/scenario-groups";
+import { statusHint } from "~/lib/http-errors";
 
 export function meta({}: Route.MetaArgs) {
   return [{ title: "Scenarios — Syda" }];
@@ -31,7 +32,7 @@ function DeleteScenarioButton({ scenario, onDeleted }: { scenario: SavedScenario
       const response = await fetch(`/api/scenarios/${scenario.id}`, { method: "DELETE" });
       if (!response.ok && response.status !== 404) {
         const body = await response.json().catch(() => undefined) as { detail?: string } | undefined;
-        throw new Error(typeof body?.detail === "string" ? body.detail : `Could not delete scenario (${response.status}).`);
+        throw new Error(typeof body?.detail === "string" ? body.detail : `Could not delete scenario. ${statusHint(response.status)}`);
       }
       setOpen(false);
       onDeleted(scenario.id);
@@ -83,7 +84,7 @@ export default function Scenarios() {
   const refresh = useCallback(async () => {
     try {
       const response = await fetch("/api/scenarios?limit=100");
-      if (!response.ok) throw new Error(`Could not load scenarios (${response.status}).`);
+      if (!response.ok) throw new Error(`Could not load scenarios. ${statusHint(response.status)}`);
       setScenarios(await response.json());
       setError(undefined);
     } catch (fetchError) {

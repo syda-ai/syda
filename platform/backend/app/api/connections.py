@@ -249,7 +249,8 @@ def export_connection(
                                 if name not in declared_fields]
             data[table_name] = frame.drop(columns=internal_columns, errors="ignore")
         except Exception as e:
-            raise HTTPException(500, f"Failed to load table '{table_name}': {e}") from e
+            from ..user_errors import unexpected
+            raise HTTPException(500, unexpected(f"reading the {table_name} table of this run", e)) from None
 
     if not data:
         raise HTTPException(422, "No matching tables found to export")

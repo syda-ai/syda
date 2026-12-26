@@ -16,6 +16,7 @@ import {
   DropdownMenuTrigger,
 } from "~/components/ui/dropdown-menu";
 import { Spinner } from "~/components/ui/spinner";
+import { statusHint } from "~/lib/http-errors";
 
 const OFFLINE = "offline";
 type ModelList = { models: string[]; loading: boolean; failed?: boolean };
@@ -23,7 +24,7 @@ type ModelList = { models: string[]; loading: boolean; failed?: boolean };
 async function send(url: string, method: string, body?: unknown) {
   const response = await fetch(url, { method, headers: body ? { "Content-Type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined });
   const payload = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(typeof payload.detail === "string" ? payload.detail : `Request failed (${response.status}).`);
+  if (!response.ok) throw new Error(typeof payload.detail === "string" ? payload.detail : `Request failed. ${statusHint(response.status)}`);
   return payload;
 }
 

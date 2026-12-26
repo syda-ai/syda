@@ -972,8 +972,10 @@ def _render_documents(
                     try:
                         filled = fill_form(blank_form, form, data)
                     except Exception as error:
+                        from ..user_errors import log_failure
+                        reference = log_failure(f"filling the {name} form", error, logger)
                         raise DocumentRenderError(
-                            f"The {name} form could not be filled for document {number}: {type(error).__name__}"
+                            f"The {name} form could not be filled for document {number} (reference {reference})."
                         ) from None
                     (output_dir / f"document_{number}.pdf").write_bytes(filled)
                     continue
@@ -986,8 +988,11 @@ def _render_documents(
                 try:
                     processor._process_html_template(content, str(output_dir / f"document_{number}.{output_type}"), output_type)
                 except Exception as error:
+                    from ..user_errors import log_failure
+                    reference = log_failure(f"saving {name} document {number}", error, logger)
                     raise DocumentRenderError(
-                        f"{name} document {number} could not be saved as {output_type.upper()}: {error}"
+                        f"{name} document {number} could not be saved as {output_type.upper()}. "
+                        f"Check the template's layout and images (reference {reference})."
                     ) from None
 
 

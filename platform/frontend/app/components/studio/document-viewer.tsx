@@ -10,6 +10,7 @@ import { Skeleton } from "~/components/ui/skeleton";
 import { useDocumentTypes } from "~/components/studio/document-builder";
 import type { DatasetPreview, SchemaTable } from "~/lib/studio-types";
 import { StatusMessage } from "~/components/studio/status";
+import { statusHint } from "~/lib/http-errors";
 
 /** Document tables of a scenario, in schema order. */
 export function documentTables(schemas?: Record<string, SchemaTable> | null): string[] {
@@ -32,7 +33,7 @@ export function DocumentViewer({ jobId, schemas, compact = false }: { jobId: str
     staleTime: 60_000,
     queryFn: async ({ signal }) => {
       const response = await fetch(`/api/preview/${jobId}?limit=1`, { signal });
-      if (!response.ok) throw new Error(`Documents are unavailable (${response.status}).`);
+      if (!response.ok) throw new Error(`Documents are unavailable. ${statusHint(response.status)}`);
       return response.json() as Promise<DatasetPreview>;
     },
   });

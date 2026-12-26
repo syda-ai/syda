@@ -973,7 +973,9 @@ def _model_failure(error: Exception) -> TemplateImportError:
         return TemplateImportError("Your AI model is busy or out of quota. Try again in a minute.")
     if type(error).__name__ in ("UnexpectedModelBehavior", "ToolRetryError"):
         return TemplateImportError("The AI model couldn't produce a working template from this sample. Try a clearer scan or another page.")
-    return TemplateImportError(f"The AI model couldn't read this sample ({type(error).__name__}). Try again, or try a PDF.")
+    from .user_errors import log_failure
+    reference = log_failure("reading a template sample with the AI model", error, logger)
+    return TemplateImportError(f"The AI model couldn't read this sample. Try again, or try a PDF (reference {reference}).")
 
 
 async def _run_model(agent: Any, prompt: str, images: Sequence[bytes]) -> Any:

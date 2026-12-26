@@ -12,6 +12,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "~
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/components/ui/tabs";
 import type { DatasetPreview } from "~/lib/studio-types";
 import { StatusMessage } from "~/components/studio/status";
+import { statusHint } from "~/lib/http-errors";
 
 const PAGE_SIZE = 25;
 const COMPACT_PAGE_SIZE = 5;
@@ -27,7 +28,7 @@ export function DataPreview({ jobId, complete, showDownloads = true, compact = f
     queryFn: async ({ signal }) => {
       if (!jobId) throw new Error("Run ID is missing.");
       const response = await fetch(`/api/preview/${jobId}?limit=${pageSize}&offset=${offset}`, { signal });
-      if (!response.ok) throw new Error(`Preview failed (${response.status})`);
+      if (!response.ok) throw new Error(`Preview failed. ${statusHint(response.status)}`);
       return response.json() as Promise<DatasetPreview>;
     },
   });

@@ -34,6 +34,7 @@ import { extensionNav } from "~/lib/extensions";
 import { CHAT_NAME_MAX, chatStarted, renameChat } from "~/lib/chats";
 import type { SavedConversationSummary } from "~/lib/studio-types";
 import type { StudioAccount } from "~/routes/studio-layout";
+import { statusHint } from "~/lib/http-errors";
 
 function RecentChat({ conversation, active, onDeleted }: {
   conversation: SavedConversationSummary;
@@ -72,7 +73,7 @@ function RecentChat({ conversation, active, onDeleted }: {
     const response = await fetch(`/api/conversations/${conversation.id}`, { method: "DELETE" });
     if (!response.ok && response.status !== 404) {
       const body = await response.json().catch(() => undefined) as { detail?: string } | undefined;
-      throw new Error(typeof body?.detail === "string" ? body.detail : `Could not delete chat (${response.status}).`);
+      throw new Error(typeof body?.detail === "string" ? body.detail : `Could not delete chat. ${statusHint(response.status)}`);
     }
     onDeleted(conversation.id);
   }, "Could not delete chat. Please try again.");

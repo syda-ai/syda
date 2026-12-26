@@ -126,7 +126,7 @@ def evaluate_documents(
                 text = document_text(path)
             except Exception as error:  # An unreadable file is incomplete, not a crash.
                 incomplete += 1
-                problem(table, number, "documents.complete", f"{table} document {number} could not be read ({type(error).__name__}).")
+                problem(table, number, "documents.complete", f"{table} document {number} could not be read; the file may be damaged.")
                 continue
             flat = _normalize(text)
             # A long value can wrap at its hyphen ("ALPHA-\nORD-1"); also look in the text with those joined.

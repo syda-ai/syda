@@ -74,13 +74,9 @@ def execute_job(job_id, claimed=None):
 
 
 def _where(error: BaseException) -> str:
-    """Where an error was raised (file:line function, innermost last), without its message,
-    which may quote a provider response."""
-    frames = traceback.extract_tb(error.__traceback__)[-8:]
-    return " <- ".join(
-        f"{frame.filename.rsplit('/site-packages/', 1)[-1].rsplit('/app/', 1)[-1]}:{frame.lineno} {frame.name}"
-        for frame in reversed(frames)
-    ) or "unknown"
+    """Where an error was raised, without its message, which may quote a provider response."""
+    from .user_errors import where
+    return where(error)
 
 
 def _announce_if_finished(job_id, token, user_id):
