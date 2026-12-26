@@ -1,29 +1,33 @@
 # Syda - AI-Powered Synthetic Data Generation
 
 [![PyPI version](https://badge.fury.io/py/syda.svg?v=1)](https://badge.fury.io/py/syda)
-[![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Documentation](https://img.shields.io/badge/docs-python.syda.ai-brightgreen.svg)](https://python.syda.ai)
 [![GitHub stars](https://img.shields.io/github/stars/syda-ai/syda.svg)](https://github.com/syda-ai/syda/stargazers)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.17345575.svg)](https://doi.org/10.5281/zenodo.17345575)
 
 
-> **Generate high-quality synthetic data with AI while preserving referential integrity**
+> **Generate realistic synthetic data with AI, with foreign keys that always point at real rows**
 
-SYDA seamlessly generates realistic synthetic test
-  data—including structured, unstructured, PDF, and
-  HTML—using AI and large language models. It preserves
-  referential integrity, maintains privacy compliance, and
-  accelerates development workflows. SYDA enables both
-  highly regulated industries such as healthcare and
-  banking, as well as non-regulated environments like
-  software testing, research, and analytics, to safely
-  simulate diverse data scenarios without exposing sensitive
-  information.
+Syda generates realistic synthetic data with large language models: related
+tables (CSV or JSON) and documents (PDF or HTML) filled from those tables. You
+describe the tables as Python dicts, YAML or JSON files, SQLAlchemy models or an
+existing database. Syda works out the order to generate them in, keeps every
+foreign key pointing at a real parent row, and checks that after each run. Use
+it for test data, demos, research and analytics, in healthcare, banking or
+anywhere else, without copying real customer or patient records.
 
 ## Documentation
 
 **For detailed documentation, examples, and API reference, visit: [https://python.syda.ai/](https://python.syda.ai/)**
+
+## What's new in 1.0
+
+- **Scenarios**: `ScenarioEngine` generates whole business processes across tables, with weighted paths, exact row counts, ordered dates and checks every row must pass. [Scenarios guide](https://python.syda.ai/guides/scenarios/)
+- **Ready-made values**: fill addresses, people, NPIs, ICD-10 codes, IBANs and test card numbers from bundled reference data instead of asking the model. [Ready-made values guide](https://python.syda.ai/guides/ready-made-values/)
+- **MCP server**: `pip install "syda[mcp]"` adds `syda-mcp`, so Claude Desktop, Cursor, Windsurf and other MCP clients can design schemas and have Syda generate the data. [MCP server reference](https://python.syda.ai/reference/mcp-server/)
+- **Syda Studio**: a self-hosted web app, in the `platform/` folder of this repository, where you describe a dataset in a chat, review and edit the scenario, generate it and download the tables. Start it with Docker Compose: `cd platform`, `cp .env.example .env`, set `POSTGRES_PASSWORD` in `.env`, then `docker compose up -d --build` and open `http://localhost:3000`. See `platform/README.md` for details.
 
 ## Quick Start
 
@@ -31,7 +35,7 @@ SYDA seamlessly generates realistic synthetic test
 pip install syda
 ```
 
-Create `.env` file:
+Syda needs Python 3.10 or newer. Put the API key for your model provider in a `.env` file (the examples below load it with `load_dotenv()`):
 ```bash
 # .env
 ANTHROPIC_API_KEY=your_anthropic_api_key_here
@@ -45,8 +49,8 @@ GROK_API_KEY=your_grok_api_key_here
 
 ```python
 """
-Syda 30-Second Quick Start Example
-Demonstrates AI-powered synthetic data generation with perfect referential integrity
+Syda Quick Start Example
+Generates two related tables; every products.category_id points at a real categories.id
 """
 
 from syda import SyntheticDataGenerator, ModelConfig
@@ -111,7 +115,7 @@ schemas = {
     }
 }
 
-# Generate data with perfect referential integrity
+# Generate the data; tables are made in foreign-key order and checked afterwards
 print("📊 Generating categories and products...")
 results = generator.generate_for_schemas(
     schemas=schemas,
@@ -119,28 +123,28 @@ results = generator.generate_for_schemas(
     output_dir="data"
 )
 
-print("✅ Generated realistic data with perfect foreign key relationships!")
+print("✅ Done: every product's category_id points at a real category")
 print("📂 Check the 'data' folder for categories.csv and products.csv")
-# Check data/ folder for categories.csv and products.csv
 ```
+
+`results` maps each table name to a pandas DataFrame. The `data/` folder gets `categories.csv`, `products.csv` and an HTML run report (`run_report_<timestamp>.html`).
 
 
 ## Why Developers Love Syda
 
 | Feature | Benefit | Example |
 |---------|---------|---------|
-| **Multi-AI Provider** | No vendor lock-in | Claude, GPT, Gemini, Grok, Ollama, and any OpenAI-compatible API |
-| **Zero Orphaned Records** | Perfect referential integrity | `product.category_id` → `category.id` ✅ |
+| **Multi-AI Provider** | No vendor lock-in | Anthropic Claude, OpenAI, Azure OpenAI, Google Gemini, xAI Grok, and any OpenAI-compatible API (such as Ollama) |
+| **No Orphaned Records** | Foreign keys always point at real parent rows, checked after every run | `product.category_id` → `category.id` |
 | **SQLAlchemy Native** | Use existing models directly | `Customer`, `Contact` classes → CSV data |
 | **Multiple Schema Formats** | Flexible input options | SQLAlchemy, YAML, JSON, Dict |
-| **Document Generation** | AI-powered PDFs linked to data | Product catalogs, receipts, contracts |
-| **Custom Generators** | Complex business logic | Tax calculations, pricing rules, arrays |
-| **Large Dataset Support** | Thousands to millions of rows | Code-gen mode: 10,000 rows with ~3 LLM calls |
-| **Privacy-First** | Protect real user data | GDPR/CCPA compliant testing |
-| **Database Integration** | Any SQLAlchemy-compatible database | `DatabaseSchemaLoader("postgresql://...")` → generate → write back |
-| **CLI** | No Python required | `syda generate --schema patients.yaml --rows 1000 --large-dataset` |
-| **Cost Tracking** | Know what you're spending | Per-table & per-column cost breakdown in every run report |
-| **Developer Experience** | Just works | Type hints, great docs, HTML run reports |
+| **Document Generation** | PDF or HTML documents filled from your tables | Product catalogs, receipts, contracts |
+| **Custom Generators** | Your own Python for business rules | Totals, lookups in other tables, line items |
+| **Large Tables** | Chunked model calls, or model-written Python that fills simple columns locally | `syda generate --schema patients.yaml --rows 5000` |
+| **Ready-made Values** | Real places, people and codes without asking the model | `generator: us_address.city` |
+| **Database Integration** | Read an existing database's tables, generate, write back | `DatabaseSchemaLoader("postgresql://...")` → generate → write back |
+| **CLI** | No Python code needed | `syda generate --schema patients.yaml --rows 1000 --large-dataset` |
+| **Cost Tracking** | Know what you're spending | Model calls, tokens and estimated cost per table and column in the HTML run report |
 
 
 ## Retail Example
@@ -152,7 +156,6 @@ print("📂 Check the 'data' folder for categories.csv and products.csv")
 
 **category_schema.yml:**
 ```yaml
-__table_name__: Category
 __description__: Retail product categories
 
 id:
@@ -194,7 +197,6 @@ active:
 
 **product_schema.yml:**
 ```yaml
-__table_name__: Product
 __description__: Retail products
 __foreign_keys__:
   category_id: [Category, id]
@@ -259,6 +261,13 @@ is_featured:
 
 </details>
 
+A few rules these files rely on:
+
+- **Table names** come from the keys of the `schemas` dict you pass in step 2 (on the CLI, from the file names). `[Category, id]` points at the table you call `Category`.
+- **Foreign keys** can be written as `[Category, id]`, `"Category.id"` or `{table: Category, column: id}`, under `__foreign_keys__` or as `references:` on the column.
+- **Constraints** (`min`, `max`, `decimals`, `pattern`, `format`, `length`, `unique`, `enum`...) can go in a `constraints:` block, as here, or next to `type`, as in the catalog schema in step 3.
+- **Unique columns**: when the model repeats a value in a `unique` column, Syda keeps the first copy and adds a number to the repeats (`Laptops`, `Laptops_7`). This holds across the whole table, also when it is made in several batches. Primary keys that are numbers are numbered 1, 2, 3...
+
 
 
 ### 2. Generate structured data
@@ -269,12 +278,11 @@ is_featured:
 ```python
 from syda import SyntheticDataGenerator, ModelConfig
 from dotenv import load_dotenv
-import os
 
 # Load environment variables from .env file
 load_dotenv()
 
-# Configure your AI model  
+# Configure your AI model
 config = ModelConfig(
     provider="anthropic",
     model_name="claude-haiku-4-5-20251001"
@@ -283,16 +291,16 @@ config = ModelConfig(
 # Create generator
 generator = SyntheticDataGenerator(model_config=config)
 
-# Define your schemas (structured data only)
+# Table name -> schema file. The names are the ones the foreign keys use.
 schemas = {
-    "categories": "category_schema.yml",
-    "products": "product_schema.yml"
+    "Category": "category_schema.yml",
+    "Product": "product_schema.yml"
 }
 
-# Generate synthetic data with relationships intact
+# Categories are generated first, then products that point at them
 results = generator.generate_for_schemas(
     schemas=schemas,
-    sample_sizes={"categories": 5, "products": 20},
+    sample_sizes={"Category": 5, "Product": 20},
     output_dir="output",
     prompts = {
         "Category": "Generate retail product categories with hierarchical structure.",
@@ -300,22 +308,22 @@ results = generator.generate_for_schemas(
     }
 )
 
-# Perfect referential integrity guaranteed! 🎯
-print("✅ Generated realistic data with perfect foreign key relationships!")
+print("✅ Generated categories and products with valid category_id values")
 ```
 
 </details>
 
-**Output:**
+**Output** (file names are the table names in lower case):
 ```bash
 output/
-├── categories.csv    # 5 product categories with hierarchical structure
-└── products.csv      # 20 products, all with valid category_id references
+├── category.csv                    # 5 product categories with hierarchical structure
+├── product.csv                     # 20 products, all with valid category_id references
+└── run_report_<timestamp>.html     # model calls, tokens and estimated cost
 ```
 
 ### 3. Want to generate documents too? Add document templates!
 
-To generate **AI-powered documents** along with your structured data, simply add the product catalog schema and update your code:
+To generate **documents** along with your tables, add a template schema and a Jinja HTML template. Each row of the template table becomes one document; its columns fill the template's `{{ ... }}` placeholders.
 
 <details>
 <summary><strong>Click to view document schema</strong> (product_catalog_schema.yml)</summary>
@@ -324,7 +332,6 @@ To generate **AI-powered documents** along with your structured data, simply add
 ```yaml
 __template__: true
 __description__: Product catalog page template
-__name__: ProductCatalog
 __depends_on__: [Product, Category]
 __foreign_keys__:
   product_name: [Product, name]
@@ -377,6 +384,8 @@ availability_status:
   enum: ["In Stock", "Limited Stock", "Out of Stock", "Pre-Order"]
   description: Current availability status
 ```
+
+The three columns with foreign keys to `Product` take their values from one product row, so a page's name, SKU and price belong together. `category_name` is a separate foreign key to `Category`, so it is any category; step 4 ties it to the product. A relative `__template_source__` is read from the schema file's folder when the template is there, otherwise from the current folder.
 
 </details>
 
@@ -508,23 +517,20 @@ load_dotenv()
 config = ModelConfig(provider="anthropic", model_name="claude-haiku-4-5-20251001")
 generator = SyntheticDataGenerator(model_config=config)
 
-# Define your schemas (structured data)
 schemas = {
-    "categories": "category_schema.yml",
-    "products": "product_schema.yml",
-    # 🆕 Add document templates
-    "product_catalogs": "product_catalog_schema.yml"
+    "Category": "category_schema.yml",
+    "Product": "product_schema.yml",
+    # 🆕 Add the document template schema
+    "ProductCatalog": "product_catalog_schema.yml"
 }
 
-
-# Generate both structured data AND documents
+# Generate both tables AND documents (documents need output_dir)
 results = generator.generate_for_schemas(
     schemas=schemas,
-    templates=templates,  # 🆕 Add this line
     sample_sizes={
-      "categories": 5,
-      "products": 20,
-      "product_catalogs": 10 # 🆕 Add this line
+      "Category": 5,
+      "Product": 20,
+      "ProductCatalog": 10 # 🆕 Add this line
     },
     output_dir="output",
     prompts = {
@@ -534,29 +540,31 @@ results = generator.generate_for_schemas(
     }
 )
 
-print("✅ Generated structured data + AI-powered product catalogs!")
+print("✅ Generated tables + product catalog PDFs!")
 ```
 
 </details>
 
-**Enhanced Output:**
+**Output:**
 ```bash
 output/
-├── categories.csv           # 5 product categories with hierarchical structure
-├── products.csv             # 20 products, all with valid category_id references  
-└── product_catalogs/        # AI-generated marketing documents
-    ├── catalog_1.pdf           # Product names match products.csv
-    ├── catalog_2.pdf           # Prices match products.csv
-    ├── catalog_3.pdf           # Perfect data consistency!
+├── category.csv             # 5 product categories with hierarchical structure
+├── product.csv              # 20 products, all with valid category_id references
+├── run_report_<timestamp>.html
+└── ProductCatalog/          # one PDF per catalog row (the rows are not saved as CSV)
+    ├── document_1.pdf       # name, SKU and price come from one row of product.csv
+    ├── document_2.pdf
     ├── ...
-    └── catalog_10.pdf
+    └── document_10.pdf
 ```
 
 
 
 ## See It In Action
 
-### **Realistic Retail Data + AI-Generated Product Catalogs**
+### **Retail Data + Product Catalog PDFs**
+
+Example output; the model writes different values on every run.
 
 **Categories Table:**
 ```csv
@@ -578,100 +586,68 @@ id,name,category_id,sku,price,stock_quantity,is_featured
 5,Men's Cotton T-Shirt,5,PMC-33333,24.99,200,false
 ```
 
-**Generated Product Catalog PDF Content:**
+**Text of a generated catalog PDF (with the step 4 generators):**
 ```
-IPHONE 15 PRO
+iPhone 15 Pro
 Smartphones Category | SKU: PSM-12345
-
 $999.99
 
-Revolutionary Performance, Unmatched Design
+"Innovation that fits in your pocket"
 
-Experience the future of mobile technology with the iPhone 15 Pro. 
-Featuring the powerful A17 Pro chip, this device delivers unprecedented 
-performance for both work and play. The titanium design combines 
-durability with elegance, while the advanced camera system captures 
+Experience the future of mobile technology with the iPhone 15 Pro.
+Featuring the powerful A17 Pro chip, this device delivers unprecedented
+performance for both work and play. The titanium design combines
+durability with elegance, while the advanced camera system captures
 professional-quality photos and videos.
 
 KEY FEATURES:
-• A17 Pro chip with 6-core GPU
-• Pro camera system with 3x optical zoom  
-• Titanium design with Action Button
-• USB-C connectivity
-• All-day battery life
-
-"Innovation that fits in your pocket"
+• A17 Pro chip with 6-core GPU • Pro camera system with 3x optical zoom
+• Titanium design with Action Button • USB-C connectivity
 
 Availability: In Stock
 ```
 
-> 🎯 **Perfect Integration**: The PDF catalog contains **actual product names, SKUs, and prices** from the CSV data, plus **AI-generated marketing content** - zero inconsistencies!
+> 🎯 The product name, SKU and price on each page come from one row of `product.csv`; the tagline, description and features are written by the model.
 
 
 ### 4. Need custom business logic? Add custom generators!
 
-For advanced scenarios requiring **custom calculations** or **complex business rules**, you can add custom generator functions:
+A custom generator is a Python function that fills one column, row by row, after the model and the foreign keys have filled the rest. Here two generators make each catalog page agree with its product: the category becomes the product's own category, and the availability follows its stock.
 
 <details>
 <summary><strong>🔧 Click to view custom generators example</strong></summary>
 
 ```python
-# Define custom generator functions
-def calculate_tax(row, parent_dfs=None, **kwargs):
-    """Calculate tax amount based on subtotal and tax rate"""
-    subtotal = row.get('subtotal', 0)
-    tax_rate = row.get('tax_rate', 8.5)  # Default 8.5%
-    return round(subtotal * (tax_rate / 100), 2)
+# A generator is called as fn(row, col_name), or fn(row, col_name, parent_dfs)
+# when it takes three arguments. parent_dfs maps each table made so far to a
+# complete DataFrame, also when output_dir is set.
+def category_of_product(row, col_name, parent_dfs=None):
+    """The category of the product this page is about."""
+    products = parent_dfs["Product"]
+    categories = parent_dfs["Category"]
+    product = products[products["sku"] == row["product_sku"]].iloc[0]
+    return categories.loc[categories["id"] == product["category_id"], "name"].iloc[0]
 
-def calculate_total(row, parent_dfs=None, **kwargs):
-    """Calculate final total: subtotal + tax - discount"""
-    subtotal = row.get('subtotal', 0)
-    tax_amount = row.get('tax_amount', 0)
-    discount = row.get('discount_amount', 0)
-    return round(subtotal + tax_amount - discount, 2)
+def availability_from_stock(row, col_name, parent_dfs=None):
+    """In Stock, Limited Stock or Out of Stock, from the product's stock level."""
+    products = parent_dfs["Product"]
+    stock = products.loc[products["sku"] == row["product_sku"], "stock_quantity"].iloc[0]
+    if stock == 0:
+        return "Out of Stock"
+    return "Limited Stock" if stock < 10 else "In Stock"
 
-def generate_receipt_items(row, parent_dfs=None, **kwargs):
-    """Generate receipt items based on actual transactions"""
-    items = []
-    
-    if parent_dfs and 'Product' in parent_dfs and 'Transaction' in parent_dfs:
-        products_df = parent_dfs['Product']
-        transactions_df = parent_dfs['Transaction']
-        
-        # Get customer's transactions
-        customer_id = row.get('customer_id')
-        customer_transactions = transactions_df[
-            transactions_df['customer_id'] == customer_id
-        ]
-        
-        # Build receipt items from actual transaction data
-        for _, tx in customer_transactions.iterrows():
-            product = products_df[products_df['id'] == tx['product_id']].iloc[0]
-            
-            items.append({
-                "product_name": product['name'],
-                "sku": product['sku'],
-                "quantity": int(tx['quantity']),
-                "unit_price": float(product['price']),
-                "item_total": round(tx['quantity'] * product['price'], 2)
-            })
-    
-    return items
-
-# Add custom generators to your generation
+# Table name -> {column: generator}
 custom_generators = {
     "ProductCatalog": {
-        "tax_amount": calculate_tax,
-        "total": calculate_total,
-        "items": generate_receipt_items
+        "category_name": category_of_product,
+        "availability_status": availability_from_stock,
     }
 }
 
-# Generate with custom business logic
+# Same schemas, sample sizes and prompts as in step 3
 results = generator.generate_for_schemas(
     schemas=schemas,
-    templates=templates,
-    sample_sizes={"categories": 5, "products": 20, "product_catalogs": 10},
+    sample_sizes={"Category": 5, "Product": 20, "ProductCatalog": 10},
     output_dir="output",
     custom_generators=custom_generators,  # 🆕 Add this line
     prompts={
@@ -681,20 +657,22 @@ results = generator.generate_for_schemas(
     }
 )
 
-print("✅ Generated data with custom business logic!")
+print("✅ Generated catalog pages that match their products!")
 ```
 
 </details>
 
 > 🎯 **Custom generators let you:**
-> - **Calculate fields** based on other data (taxes, totals, discounts)
-> - **Access related data** from other tables via `parent_dfs`
-> - **Implement complex business rules** (pricing logic, inventory rules)
-> - **Generate structured data** (arrays, nested objects, JSON)
+> - **Calculate fields** from other columns of the row (taxes, totals, discounts)
+> - **Look up related data** in other tables via `parent_dfs`
+> - **Apply business rules** (pricing logic, inventory rules)
+> - **Return lists or dicts** for a template to loop over, such as receipt line items ([retail example](https://github.com/syda-ai/syda/tree/main/examples/structured_and_unstructured/retail_yml))
+>
+> A generator only fills columns that are in the table's schema. More in the [custom generators guide](https://python.syda.ai/guides/custom-generators/).
 
 ### 5. Ready-made generators: real places, people and codes
 
-Asked for 50,000 addresses, a model tends to reuse a dozen cities and invent ZIP codes that don't belong to them. Name a ready-made generator for a column and Syda fills it from real reference data instead, without asking the model:
+Asked for 50,000 addresses, a model tends to reuse a dozen cities and invent ZIP codes that don't belong to them. Name a ready-made generator for a column and Syda fills it from real reference data instead, without asking the model. Shown here as a `schemas` dict written in YAML (table name, then its columns):
 
 ```yaml
 Member:
@@ -719,9 +697,7 @@ Customer:
   name:     {type: text, generator: person.full_name}
 ```
 
-The reference data is rebuilt every year by a scheduled workflow (`scripts/build_ready_made_data.py --download`), which opens a pull request when it changed.
-
-Data: postal codes from [GeoNames](https://www.geonames.org/) (CC BY 4.0), US Census Bureau population estimates and name lists (public domain), and names for other countries from [Faker](https://github.com/joke2k/faker) (MIT). `python scripts/build_ready_made_data.py --download` rebuilds the files from the latest sources. More in the [ready-made generators guide](https://python.syda.ai/guides/ready-made-values/).
+Data: postal codes from [GeoNames](https://www.geonames.org/) (CC BY 4.0), US Census Bureau population estimates and name lists (public domain), and names for other countries from [Faker](https://github.com/joke2k/faker) (MIT). A scheduled workflow reruns `python scripts/build_ready_made_data.py --download` every year and opens a pull request when the data changed. More in the [ready-made values guide](https://python.syda.ai/guides/ready-made-values/).
 
 ## Works with Your Existing SQLAlchemy Models
 
@@ -732,8 +708,7 @@ Already using **SQLAlchemy**? Syda works directly with your existing models - no
 
 ```python
 from sqlalchemy import Column, Integer, String, Float, ForeignKey, Boolean
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import declarative_base, relationship
 from syda import SyntheticDataGenerator, ModelConfig
 from dotenv import load_dotenv
 
@@ -751,7 +726,7 @@ class Customer(Base):
     annual_revenue = Column(Float, comment='Annual revenue in USD')
     status = Column(String(20), comment='Active, Inactive, or Prospect')
     
-    # Relationships work perfectly
+    # relationship() is fine to keep; the ForeignKey column is what Syda reads
     contacts = relationship("Contact", back_populates="customer")
 
 class Contact(Base):
@@ -771,13 +746,14 @@ class Contact(Base):
 config = ModelConfig(provider="anthropic", model_name="claude-haiku-4-5-20251001")
 generator = SyntheticDataGenerator(model_config=config)
 
+# Results, sample_sizes and prompts are keyed by __tablename__
 results = generator.generate_for_sqlalchemy_models(
     sqlalchemy_models=[Customer, Contact],
-    sample_sizes={"Customer": 10, "Contact": 25},
+    sample_sizes={"customers": 10, "contacts": 25},
     output_dir="crm_data"
 )
 
-print("✅ Generated CRM data with perfect foreign key relationships!")
+print("✅ Generated CRM data; every contact points at a real customer")
 ```
 
 </details>
@@ -785,24 +761,19 @@ print("✅ Generated CRM data with perfect foreign key relationships!")
 **Output:**
 ```bash
 crm_data/
-├── customers.csv     # 10 companies with realistic industry data
-└── contacts.csv      # 25 contacts, all with valid customer_id references
+├── customers.csv     # 10 companies
+├── contacts.csv      # 25 contacts, all with valid customer_id references
+└── run_report_<timestamp>.html
 ```
 
-> 🎯 **Zero Configuration**: Your SQLAlchemy `comments` become AI generation hints, `ForeignKey` relationships are automatically maintained, and `nullable=False` constraints are respected!
+> 🎯 **No schema to write**: a column's `comment` becomes its description for the model, the class docstring becomes the table description, `ForeignKey` columns become foreign keys, and `nullable=False`, `unique=True` and `String(n)` lengths become constraints. `generate_for_sqlalchemy_models()` takes the same options as `generate_for_schemas()`, including `prompts`, `custom_generators`, `output_format`, `batch_size`, `cache_dir`, `max_workers` and `generation_mode`. More in the [SQLAlchemy example](https://python.syda.ai/examples/from-sqlalchemy/).
 
 
 ## Generate Data From an Existing Database
 
-Already have a database? `DatabaseSchemaLoader` connects to it, infers all table schemas (columns, types, primary keys, foreign keys), generates synthetic data, and writes it back — no manual schema definition needed.
+Already have a database? `DatabaseSchemaLoader` connects to it and reads every table's schema (columns, types, primary keys, foreign keys, sizes, comments). You generate data from those schemas and can write it back, with no schema files to write by hand.
 
-**Supports any SQLAlchemy-compatible database** — SQLite, PostgreSQL, MySQL, MariaDB, MS SQL Server, Oracle, and more. Pass any valid SQLAlchemy connection string and it works.
-
-```bash
-pip install syda sqlalchemy
-# PostgreSQL: pip install psycopg2-binary
-# MySQL:      pip install pymysql
-```
+It reads the database through SQLAlchemy, so pass a SQLAlchemy connection string. Drivers for SQLite, PostgreSQL (`psycopg2-binary`) and MySQL (`pymysql`) come with Syda; for another database, install its SQLAlchemy driver.
 
 ### Option A — in-memory (no intermediate files)
 
@@ -845,33 +816,39 @@ loader.write_to_database(results)
 ```bash
 output/
 ├── patient.csv      # generated rows
-├── provider.csv
-└── claim.csv        # all foreign keys reference valid parent rows
+├── provider.csv     # tables left out of sample_sizes get default_sample_size (10) rows
+├── claim.csv        # all foreign keys reference valid parent rows
+└── run_report_<timestamp>.html
 
 schemas/             # (Option B only) editable YAML schema files
 ├── patient.yaml
+├── provider.yaml
 └── claim.yaml
 ```
 
-> 🎯 **FK-safe writes**: `write_to_database()` inserts rows in topological order (parents before children) so referential integrity is preserved in the target database.
+> 🎯 **FK-safe writes**: `write_to_database()` inserts parent tables before their children, in one transaction. By default it appends rows; `if_exists="replace"` deletes the tables' rows first (tables and constraints are kept) and `if_exists="fail"` stops if a table already exists. More in the [databases guide](https://python.syda.ai/guides/databases/).
 
 
-## Use the CLI — No Python Required
+## Use the CLI — No Python Code Required
 
 Generate synthetic data directly from the terminal without writing a single line of Python.
 
 ```bash
 pip install syda
-export ANTHROPIC_API_KEY=your_key   # or OPENAI_API_KEY / GEMINI_API_KEY
+export ANTHROPIC_API_KEY=your_key   # or OPENAI_API_KEY / GEMINI_API_KEY / GROK_API_KEY / AZURE_OPENAI_API_KEY
 ```
+
+`syda generate` and `syda db generate` also read a `.env` file in the folder you run them from. Without `--provider`, the CLI uses the first provider whose key is set, in the order above. Each schema file is one table, named after the file (`patients.yaml` → `patients`).
 
 ### Validate schemas
 
 ```bash
 syda validate --schema schemas/
-#   [OK] patient
-#   [OK] provider
-#   [OK] appointment
+#   [OK] appointment (schemas/appointment.yaml)
+#   [OK] patient (schemas/patient.yaml)
+#   [OK] provider (schemas/provider.yaml)
+#
+# All 3 schema(s) valid.
 ```
 
 ### Generate from a schema file
@@ -886,10 +863,10 @@ syda generate --schema patients.yaml --rows 50 --output patients.json
 # Multi-table directory → FK-safe CSV output
 syda generate --schema schemas/ --rows 100 --output-dir ./data
 
-# Large dataset — chunked direct mode (3 LLM calls of 50 rows each)
-syda generate --schema schemas/product.yml --rows 150 --batch-size 50 --output-dir ./data
+# Chunked direct mode (3 model calls of 50 rows each)
+syda generate --schema patients.yaml --rows 150 --batch-size 50 --output-dir ./data
 
-# Large dataset — code-gen mode (auto-triggered above 500 rows)
+# Code-gen mode (chosen automatically above 500 rows)
 syda generate --schema schemas/ --rows 2000 --output-dir ./data
 
 # Force code-gen for any row count
@@ -927,18 +904,18 @@ syda db generate --db-url postgresql://user:pass@localhost/mydb \
 
 ## Generate Large Datasets
 
-Syda has two modes that scale to thousands or millions of rows without blowing your token budget.
+Syda has two ways to make big tables: direct mode splits the work into many model calls, and code-gen mode has the model write Python that fills the simple columns locally.
 
 ### Direct mode — chunked LLM calls
 
-Split generation into `batch_size`-row chunks with automatic retry on transient errors:
+Split generation into `batch_size`-row chunks with automatic retry on transient errors (rate limits, timeouts, server errors):
 
 ```python
 generator = SyntheticDataGenerator(
     model_config=ModelConfig(
         provider="anthropic",
         model_name="claude-haiku-4-5-20251001",
-        generation_mode="auto",  # direct ≤500 rows, codegen >500
+        generation_mode="auto",  # direct up to 500 rows, codegen above (codegen_threshold)
         batch_size=50,           # rows per LLM call
         max_retries=3,
     )
@@ -949,19 +926,21 @@ results = generator.generate_for_schemas(schemas=schemas, sample_sizes={"product
 # ...
 ```
 
+Without `batch_size`, Syda picks one from the row count: one call for up to 50 rows, then 50, 100 or 200 rows per call as tables grow. With `output_dir` set, a direct-mode table of more than 10,000 rows is written to disk chunk by chunk instead of being kept in memory.
+
 ### Code-gen mode — LLM writes Python, runs locally
 
-For > 500 rows (auto-selected; change it with `codegen_threshold`) or via `generation_mode="codegen"`, the LLM makes **one analysis call** that writes Python generator functions for simple columns (IDs, dates, enums, emails). Only semantic columns (descriptions, narratives) call the LLM at runtime — regardless of row count.
+For tables of more than 500 rows (change it with `codegen_threshold`), or for every table with `generation_mode="codegen"`, the model first makes **one analysis call** per table that writes a Python function for each simple column (IDs, dates, enums, emails). Those functions fill every row locally, with no more model calls. Free-text columns (descriptions, notes) are still written by the model, in batches of up to 50 values per call.
 
 ```python
-# 10,000 rows, ~3 LLM calls total (1 analysis + 2 semantic columns)
+# 10,000 orders: one analysis call, then model calls only for the free-text columns
 generator = SyntheticDataGenerator(
     model_config=ModelConfig(provider="grok", model_name="grok-4.3", max_tokens=16384)
 )
 generator.generate_for_schemas(schemas=schemas, sample_sizes={"orders": 10_000}, output_dir="output")
 ```
 
-Generated Python functions are cached under `output_dir/.syda_cache/` — re-runs are instant on cache hits.
+The generated functions are saved under `output_dir/.syda_cache/` (or `cache_dir`). A re-run with the same schema and prompt reuses them and skips the analysis call.
 
 ### force_llm column flag
 
@@ -976,29 +955,9 @@ tagline:
 
 ### Cost tracking
 
-Every run produces a cost breakdown accessible via `generator.last_report` and saved as an HTML report in `output_dir/`:
+Every run keeps a report in `generator.last_report`, and with `output_dir` it is also saved as `run_report_<timestamp>.html`, with model calls, tokens and estimated cost per table and per column. `generator.last_report.print_summary()` prints the per-table numbers and totals in the terminal.
 
-```python
-generator.last_report.print_summary()
-# Table         Rows  Mode     Calls   In tok  Out tok  Cost
-# products       200  direct       4    2,168   15,291  $0.24
-# orders       5,000  codegen    100   28,300   25,201  $0.46
-# order_items 10,000  codegen      0        0        0  $0.00
-# TOTAL       15,200             104   30,468   40,492  $0.70
-```
-
-### CLI
-
-```bash
-# Chunked direct mode
-syda generate --schema schemas/product.yml --rows 300 --batch-size 50 --output-dir ./data
-
-# Auto code-gen (>500 rows)
-syda generate --schema schemas/product.yml --rows 1000 --output-dir ./data
-
-# Force code-gen
-syda generate --schema schemas/ --rows 5000 --large-dataset --output-dir ./data
-```
+On the command line, the same options are `--batch-size`, `--rows` above 500 for code-gen, and `--large-dataset` to force code-gen (see the CLI section above and the [CLI reference](https://python.syda.ai/reference/cli/)).
 
 > 📖 Full guide: [python.syda.ai/guides/large-datasets](https://python.syda.ai/guides/large-datasets/)
 
@@ -1006,7 +965,7 @@ syda generate --schema schemas/ --rows 5000 --large-dataset --output-dir ./data
 
 ## Use Any OpenAI-Compatible Model
 
-Run Syda against **any OpenAI-compatible API** — local models via Ollama, Groq, Together AI, Fireworks, DeepSeek, Mistral, and more — using the `openai_compatible` provider:
+Run Syda against **any server with an OpenAI-compatible chat completions API**, such as a local model in Ollama, LM Studio or vLLM, or a hosted service, using the `openai_compatible` provider. `base_url` is required:
 
 ```bash
 # Install and start Ollama
@@ -1026,20 +985,12 @@ generator = SyntheticDataGenerator(
         extra_kwargs={
             "base_url": "http://localhost:11434/v1",  # Ollama
             "api_key": "ollama",                       # any string for Ollama
-            # "response_mode": "tools",  # for models with native tool-call support
-            # "response_mode": "json",   # for models returning clean JSON
         }
     )
 )
 ```
 
-| `response_mode` | When to use |
-|---|---|
-| `"markdown"` | Default — model wraps JSON in ` ```json ``` ` fences |
-| `"tools"` | Model supports tool calls natively |
-| `"json"` | Model returns clean JSON without fences |
-
-Works with: **Ollama · Groq · Together AI · Fireworks · DeepSeek · Mistral · LM Studio · vLLM · Perplexity** — any server that speaks the OpenAI API.
+Syda asks for rows as structured output (tool calls), so pick a model that supports tool calling. On the CLI: `syda generate --provider openai_compatible --base-url http://localhost:11434/v1 --model llama3 ...`. More on providers, keys and gateways in the [models guide](https://python.syda.ai/guides/models/).
 
 ## Contributing
 
@@ -1056,9 +1007,9 @@ We would **love your contributions**! Syda is an open-source project that thrive
 
 ### How to Get Started
 
-1. **Check our [Contributing Guide](CONTRIBUTING.md)** for detailed instructions
+1. **Check our [Contributing Guide](https://github.com/syda-ai/syda/blob/main/CONTRIBUTING.md)** for detailed instructions
 2. **Browse [open issues](https://github.com/syda-ai/syda/issues)** to find something to work on
-3. **Join discussions** in our GitHub Issues and Discussions
+3. **Join the conversation** in [GitHub Issues](https://github.com/syda-ai/syda/issues)
 4. **Fork the repo** and submit your first pull request!
 
 ### Good First Issues
@@ -1067,7 +1018,6 @@ Looking for ways to contribute? Check out issues labeled:
 - `good first issue` - Perfect for newcomers
 - `help wanted` - We'd especially appreciate help here
 - `documentation` - Help improve our docs
-- `examples` - Add new use cases and examples
 
 **Every contribution matters - from fixing typos to adding major features!** 🙏
 
@@ -1080,19 +1030,20 @@ Looking for ways to contribute? Check out issues labeled:
 If you use **SYDA** in your research, publications, or products, please cite it as follows:
 
 **APA:**
-> Lingamgunta, R. K. K. (2025). Syda - AI-Powered Synthetic Data Generation (v0.2.0). Zenodo. https://doi.org/10.5281/zenodo.17345575
+> Lingamgunta, R. K. K. (2026). Syda - AI-Powered Synthetic Data Generation (v1.0.0). Zenodo. https://doi.org/10.5281/zenodo.17345575
 
 **IEEE:**
-> [1]R. K. K. Lingamgunta, “Syda - AI-Powered Synthetic Data Generation”. Zenodo, 2025. doi: 10.5281/zenodo.17345575.
+> [1] R. K. K. Lingamgunta, “Syda - AI-Powered Synthetic Data Generation”, v1.0.0. Zenodo, 2026. doi: 10.5281/zenodo.17345575.
 
 **BibTeX:**
 ```bibtex
-@software{Lingamgunta_Syda_-_AI-Powered_2025,
+@software{Lingamgunta_Syda_-_AI-Powered_2026,
 author = {Lingamgunta, Rama Krishna Kumar},
+doi = {10.5281/zenodo.17345575},
 license = {MIT},
 title = {{Syda - AI-Powered Synthetic Data Generation}},
 url = {https://github.com/syda-ai/syda},
-version = {0.2.0},
-year = {2025}
+version = {1.0.0},
+year = {2026}
 }
-
+```

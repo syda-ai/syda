@@ -168,7 +168,7 @@ See [Load into a database](../../guides/databases/) for what is read and how row
 
 ```bash
 syda version
-# syda 0.4.0
+# syda 1.0.0
 ```
 
 ## Exit codes

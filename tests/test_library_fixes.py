@@ -345,3 +345,20 @@ def test_saving_one_tables_cache_keeps_tables_whose_names_start_the_same(tmp_pat
     cache.save("bbbb2222", fn, [], model="m", hint_table_name="order")
     cache.save("cccc3333", fn, [], model="m", hint_table_name="order")  # replaces order's old file
     assert sorted(p.name for p in tmp_path.glob("*.py")) == ["order_cccc3333.py", "order_item_aaaa1111.py"]
+
+
+def test_unique_values_stay_unique_across_batches():
+    g = _generator()
+    # Every batch returns the same names and codes, as a model often does.
+    g._generate_data_with_llm = lambda schema, prompt, size: (
+        pd.DataFrame({"name": [f"name_{i}" for i in range(size)], "code": list(range(size))}), 0, 0)
+    df = g._generate_data(
+        table_schema={"name": "text", "code": "integer"},
+        metadata={"name": {"constraints": {"unique": True, "max_length": 9}},
+                  "code": {"constraints": {"unique": True}}},
+        sample_size=300, batch_size=50,
+    )
+    assert len(df) == 300
+    assert df["name"].is_unique and df["name"].str.len().max() <= 9
+    assert df["code"].is_unique
+    assert list(df["name"][:50]) == [f"name_{i}" for i in range(50)]  # the first batch is kept as is

@@ -1819,11 +1819,14 @@ Every column must appear exactly once: in "functions" (simple) or in "semantic".
         return df
 
     def _enforce_uniqueness(
-        self, df: pd.DataFrame, table_schema: Dict, metadata: Dict, chunk_offset: int = 0
+        self, df: pd.DataFrame, table_schema: Dict, metadata: Dict, chunk_offset: int = 0,
+        seen: Optional[Dict[str, set]] = None,
     ) -> pd.DataFrame:
         """Ensure PKs are sequential and unique columns have no duplicates.
 
         Only the repeated values change; the first copy of each value is kept.
+        ``seen`` carries each unique column's values from earlier batches of the
+        same table, so a value from an earlier batch also counts as a repeat.
         New values stay within the column's max_length (and min/max for numbers).
         Run this after _apply_constraints, so cutting values short can't bring
         duplicates back.
@@ -1845,13 +1848,21 @@ Every column must appear exactly once: in "functions" (simple) or in "semantic".
             if numeric and is_pk:
                 df[col_name] = range(chunk_offset + 1, chunk_offset + len(df) + 1)
                 continue
-            repeated = df[col_name].duplicated(keep='first')
+            earlier = seen.setdefault(col_name, set()) if seen is not None else set()
+            if numeric:
+                as_key = pd.to_numeric(df[col_name], errors='coerce')
+            else:
+                as_key = df[col_name].map(lambda v: None if v is None or pd.isna(v) else str(v))
+            repeated = df[col_name].duplicated(keep='first') | (as_key.notna() & as_key.isin(earlier))
             if not repeated.any():
+                earlier.update(as_key.dropna().tolist())
                 continue
             loc = df.columns.get_loc(col_name)
             if numeric:
-                values = pd.to_numeric(df[col_name], errors='coerce')
-                taken = set(values.dropna().tolist())
+                values = as_key
+                taken = set(values.dropna().tolist()) | earlier
+                if earlier:
+                    values = pd.concat([values, pd.Series(sorted(earlier), dtype=float)], ignore_index=True)
                 low = constraints.get('min')
                 high = constraints.get('max')
                 start = int(values.max()) + 1 if values.notna().any() else 1
@@ -1868,11 +1879,12 @@ Every column must appear exactly once: in "functions" (simple) or in "semantic".
                             taken.add(n)
                             df.iloc[pos, loc] = n
                             break
+                earlier.update(pd.to_numeric(df[col_name], errors='coerce').dropna().tolist())
                 continue
 
             max_len = constraints.get('max_length') or constraints.get('length')
             max_len = int(max_len) if max_len else None
-            taken = set(str(v) for v in df[col_name] if v is not None and not pd.isna(v))
+            taken = set(as_key.dropna().tolist()) | earlier
             for pos in repeated.to_numpy().nonzero()[0]:
                 value = df.iloc[pos, loc]
                 original = "" if value is None or pd.isna(value) else str(value)
@@ -1892,6 +1904,7 @@ Every column must appear exactly once: in "functions" (simple) or in "semantic".
                     n += len(df) + 1
                 taken.add(candidate)
                 df.iloc[pos, loc] = candidate
+            earlier.update(str(v) for v in df[col_name] if v is not None and not pd.isna(v))
         return df
 
     def _apply_constraints(self, df: pd.DataFrame, table_schema: Dict, metadata: Dict) -> pd.DataFrame:
@@ -2060,6 +2073,9 @@ Every column must appear exactly once: in "functions" (simple) or in "semantic".
             from .run_report import _estimate_cost
             table_report.columns["_direct_"] = ColumnReport(strategy="direct_llm")
 
+        # Values of unique columns from earlier batches, so batches don't repeat each other.
+        seen_unique: Dict[str, set] = {}
+
         def _one_chunk(sz: int, offset: int) -> pd.DataFrame:
             parts: List[pd.DataFrame] = []
             remaining = sz
@@ -2090,7 +2106,7 @@ Every column must appear exactly once: in "functions" (simple) or in "semantic".
 
             chunk = cast(pd.DataFrame, pd.concat(parts, ignore_index=True).iloc[:sz])
             chunk = self._apply_constraints(chunk, table_schema, metadata)
-            chunk = self._enforce_uniqueness(chunk, table_schema, metadata, chunk_offset=offset)
+            chunk = self._enforce_uniqueness(chunk, table_schema, metadata, chunk_offset=offset, seen=seen_unique)
             chunk = self._apply_type_generators(chunk, table_schema, schema_name=schema_name)
             chunk = self._convert_column_types(chunk, table_schema)
             return chunk

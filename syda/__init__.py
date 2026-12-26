@@ -45,7 +45,7 @@ __all__ = [
     "ViolationReport",
 ]
 
-__version__ = "0.4.0"
+__version__ = "1.0.0"
 __author__ = "Rama Krishna Kumar Lingamgunta"
 __email__ = "ramkumar2606@gmail.com"
 __license__ = "MIT"

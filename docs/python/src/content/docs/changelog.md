@@ -1,11 +1,11 @@
 ---
 title: Changelog
-description: What is new in the next release of the syda Python library, with a link to the full history of every release.
+description: What is new in syda 1.0.0, the first stable release of the Python library, with a link to the full history of every release.
 ---
 
-The highlights below are the library changes waiting for the next release. Every change, for every release, is in the [full changelog on GitHub](https://github.com/syda-ai/syda/blob/main/CHANGELOG.md).
+The highlights below are the library changes in 1.0.0, the first stable release. Every change, for every release, is in the [full changelog on GitHub](https://github.com/syda-ai/syda/blob/main/CHANGELOG.md).
 
-## Unreleased
+## 1.0.0 (2026-12-26)
 
 ### New
 
@@ -36,7 +36,7 @@ The highlights below are the library changes waiting for the next release. Every
 - Saving one table's code-gen cache no longer deletes another table's cache file.
 - `generate_for_sqlalchemy_models` works again, and takes `cache_dir`, `max_workers` and `generation_mode`.
 - Custom generators see every row and column of earlier tables in `parent_dfs`, also with `output_dir`.
-- Unique columns with a `max_length` stay unique, only repeats are renamed, and emails keep their domain.
+- Unique columns stay unique across the whole table, also when it is made in several batches and with a `max_length`; only repeats are renamed, and emails keep their domain.
 - The `syda` command reads `.env` from the folder it runs in.
 - `extra_kwargs` connection settings (`base_url`, `default_headers`, `timeout`, `max_retries`) reach every provider again, so gateway setups work.
 - The foreign key check now also works when results are written to `output_dir`, and raises on orphaned keys.
