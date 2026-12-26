@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { ArrowLeft01Icon, ArrowRight01Icon, Download01Icon, LinkSquare02Icon } from "@hugeicons/core-free-icons";
+import { ArrowLeft01Icon, ArrowRight01Icon, Download01Icon, LinkSquare02Icon, Pdf01Icon } from "@hugeicons/core-free-icons";
 import { cn } from "cn";
 
 import { Badge } from "~/components/ui/badge";
@@ -22,12 +22,17 @@ export function documentTables(schemas?: Record<string, SchemaTable> | null): st
  *
  * PDFs load in a plain iframe: Chrome's PDF viewer does not run in a
  * sandboxed frame. HTML documents keep the iframe sandbox, on top of the
- * CSP sandbox header the backend sends with them.
+ * CSP sandbox header the backend sends with them. Browsers that cannot show a
+ * PDF inside a page (Chrome on Android, Firefox with its viewer off) get a
+ * panel with Open and Download instead of an empty frame.
  */
 export function DocumentViewer({ jobId, schemas, compact = false }: { jobId: string; schemas?: Record<string, SchemaTable> | null; compact?: boolean }) {
   const types = useDocumentTypes();
   const [selectedTable, setSelectedTable] = useState<string>();
   const [position, setPosition] = useState(0);
+  // Known only in the browser, so the server render assumes the viewer exists.
+  const [inlinePdf, setInlinePdf] = useState(true);
+  useEffect(() => { if (navigator.pdfViewerEnabled === false) setInlinePdf(false); }, []);
   const query = useQuery<DatasetPreview, Error>({
     queryKey: ["generation-documents", jobId],
     staleTime: 60_000,
@@ -93,7 +98,25 @@ export function DocumentViewer({ jobId, schemas, compact = false }: { jobId: str
           </a>
         </div>
       </div>
-      {pdf
+      {pdf && !inlinePdf
+        ? (
+          <div className={cn("flex w-full flex-col items-center justify-center gap-3 rounded-xl border bg-background p-6 text-center", compact ? "min-h-48" : "min-h-64")} data-testid="pdf-fallback">
+            <HugeiconsIcon className="size-10 text-muted-foreground" icon={Pdf01Icon} strokeWidth={1.5} />
+            <div className="flex flex-col gap-1">
+              <p className="text-sm font-medium">{label(index)}</p>
+              <p className="text-sm text-muted-foreground">This browser can't show PDFs inside the page. Open it in the PDF viewer, or download it.</p>
+            </div>
+            <div className="flex flex-wrap justify-center gap-2">
+              <a className={buttonVariants({ size: "default" })} href={doc.url} rel="noreferrer" target="_blank">
+                <HugeiconsIcon data-icon="inline-start" icon={LinkSquare02Icon} strokeWidth={2} />Open PDF
+              </a>
+              <a className={buttonVariants({ size: "default", variant: "outline" })} href={`${doc.url}?download=true`}>
+                <HugeiconsIcon data-icon="inline-start" icon={Download01Icon} strokeWidth={2} />Download
+              </a>
+            </div>
+          </div>
+        )
+        : pdf
         ? <iframe className={cn("w-full rounded-xl border bg-white", compact ? "h-[28rem]" : "h-[75vh] min-h-[28rem]")} key={doc.url} src={doc.url} title={label(index)} />
         : <iframe className={cn("w-full rounded-xl border bg-white", compact ? "h-[28rem]" : "h-[75vh] min-h-[28rem]")} key={doc.url} sandbox="" src={doc.url} title={label(index)} />}
     </section>
