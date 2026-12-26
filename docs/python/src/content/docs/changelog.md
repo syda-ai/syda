@@ -30,6 +30,10 @@ The highlights below are the library changes waiting for the next release. Every
 
 ### Fixed
 
+- Each table gets its own code-gen functions, even when two tables share a column name.
+- `min`, `max`, `decimals`, `pattern` and `format` work next to `type`, not only inside `constraints`.
+- Foreign keys written as `{"table": ..., "column": ...}` link the tables, and an unreadable foreign key raises an error instead of being skipped.
+- Saving one table's code-gen cache no longer deletes another table's cache file.
 - `generate_for_sqlalchemy_models` works again, and takes `cache_dir`, `max_workers` and `generation_mode`.
 - Custom generators see every row and column of earlier tables in `parent_dfs`, also with `output_dir`.
 - Unique columns with a `max_length` stay unique, only repeats are renamed, and emails keep their domain.

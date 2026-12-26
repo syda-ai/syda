@@ -60,7 +60,7 @@ sku:
 
 In direct mode, every constraint, including ones not listed here, is written into the request to the model as `name: value`. `primary_key`, `unique` and `not_null` are written only when they are `true`. In code-gen mode the model sees only `length`, `min_length`, `max_length`, `min`, `max`, `primary_key`, `unique`, `format` and `enum`.
 
-A constraint in the wrong place is ignored without an error: `min: 0` next to `type` does nothing. Keep `min`, `max`, `decimals`, `pattern` and `format` inside `constraints`.
+Every constraint can be written next to `type` (`{type: integer, min: 0}`) or inside `constraints`; both mean the same. When both name the same constraint, the `constraints` block wins.
 
 ## Other column keys
 

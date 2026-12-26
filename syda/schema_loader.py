@@ -16,7 +16,7 @@ manipulating the loaded schemas.
 import json
 import os
 from typing import Dict, List, Optional, Tuple, Union, Type, Any
-from .schemas import validate_schema
+from .schemas import validate_schema, field_constraints, parse_foreign_key
 
 # Check if yaml is available
 try:
@@ -170,16 +170,16 @@ class SchemaLoader:
                 if "description" in field_info:
                     field_metadata["description"] = field_info["description"]
                 
-                # Extract foreign key relationship
-                if field_type == "foreign_key" and "references" in field_info:
-                    references = field_info["references"]
-                    if isinstance(references, dict) and "schema" in references and "field" in references:
-                        foreign_keys[field_name] = (references["schema"], references["field"])
-                    elif isinstance(references, str) and "." in references:
-                        # Handle string format like "Table.column"
-                        parts = references.split(".")
-                        if len(parts) == 2:
-                            foreign_keys[field_name] = (parts[0], parts[1])
+                # Extract foreign key relationship ("references" in any accepted form)
+                if "references" in field_info:
+                    parent = parse_foreign_key(field_info["references"])
+                    if parent is None:
+                        raise ValueError(
+                            f"Field '{field_name}' has references {field_info['references']!r}; write it as "
+                            "\"Table.column\", {\"schema\": \"Table\", \"field\": \"column\"} "
+                            "or {\"table\": \"Table\", \"column\": \"column\"}."
+                        )
+                    foreign_keys[field_name] = parent
                 
                 # generator: "us_address.city" → filled by a ready-made generator, not the model
                 if field_info.get("generator"):
@@ -191,23 +191,11 @@ class SchemaLoader:
                 if field_info.get("force_llm"):
                     field_metadata["force_llm"] = True
 
-                # Process constraints
-                constraints = {}
-
-                # Extract direct constraint attributes
-                for constraint_key in ["nullable", "not_null", "primary_key", "unique", "enum",
-                                       "length", "max_length", "min_length"]:
-                    if constraint_key in field_info:
-                        if "constraints" not in field_metadata:
-                            field_metadata["constraints"] = {}
-                        field_metadata["constraints"][constraint_key] = field_info[constraint_key]
-                
-                # Process explicit constraints section
-                if "constraints" in field_info:
-                    if "constraints" not in field_metadata:
-                        field_metadata["constraints"] = {}
-                    for k, v in field_info["constraints"].items():
-                        field_metadata["constraints"][k] = v
+                # Constraints written next to the type (min, max, decimals, pattern,
+                # format, max_length, unique...) and in a "constraints" block.
+                constraints = field_constraints(field_info)
+                if constraints or "constraints" in field_info:
+                    field_metadata["constraints"] = constraints
                 
                 # Add field metadata if any was collected
                 if field_metadata:

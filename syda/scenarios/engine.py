@@ -34,6 +34,7 @@ import pandas as pd
 from ..codegen_sandbox import CodegenRunnerUnavailable
 from .. import ready_made
 from ..output import save_dataframes
+from ..schemas import field_constraints
 from ._utils import (
     _ROW_KEY_FIELD,
     _allocate_path_counts,
@@ -560,7 +561,7 @@ def _context_fields(definition: ScenarioDefinition, table: str) -> Optional[Set[
 
     def rank(item: Tuple[int, Tuple[str, Any]]) -> Tuple[int, int]:
         index, (name, spec) = item
-        constraints = spec.get("constraints", {}) if isinstance(spec, Mapping) else {}
+        constraints = field_constraints(spec)
         if name in keys or name in named or name.endswith("_id"):
             return (0, index)
         if _field_type(spec) in ("date", "datetime") or (isinstance(constraints, Mapping) and constraints.get("enum")):
@@ -2370,7 +2371,7 @@ class ScenarioEngine:
         """
         known = [dict(item.get("currentRow") or {}) for item in contexts]
         constraints = {
-            name: dict(schema[name].get("constraints") or {}) for name in ready if isinstance(schema[name], Mapping)
+            name: field_constraints(schema[name]) for name in ready if isinstance(schema[name], Mapping)
         }
         values = ready_made.fill(ready, len(contexts), constraints=constraints, known=known, salt=table)
         part = pd.DataFrame({_ROW_KEY_FIELD: [str(item["rowKey"]) for item in contexts], **values})
@@ -3134,14 +3135,13 @@ def _as_list(value: Any) -> List[Any]:
 
 
 def _is_unique(spec: Any) -> bool:
-    constraints = spec.get("constraints") if isinstance(spec, Mapping) else None
-    return isinstance(constraints, Mapping) and bool(constraints.get("unique"))
+    return bool(field_constraints(spec).get("unique"))
 
 
 def _distinct(values: Sequence[Any], spec: Any) -> List[Any]:
     """``values`` with repeats changed: text gets a number (before the @ in an address), and
     whole numbers move to the next free one. Other repeats stay, and the checks report them."""
-    constraints = spec.get("constraints", {}) if isinstance(spec, Mapping) else {}
+    constraints = field_constraints(spec)
     longest = constraints.get("max_length") or constraints.get("length")
     taken = {value for value in values if not _is_missing(value)}
     seen: Set[Any] = set()
@@ -3239,7 +3239,7 @@ def _code_values_usable(values: pd.Series, spec: Any) -> bool:
     present = [value for value in values.tolist() if not _is_missing(value)]
     if not present:
         return False
-    constraints = spec.get("constraints", {}) if isinstance(spec, Mapping) else {}
+    constraints = field_constraints(spec)
     enum = constraints.get("enum") or (spec.get("enum") if isinstance(spec, Mapping) else None)
     if enum and any(value not in enum for value in present):
         return False

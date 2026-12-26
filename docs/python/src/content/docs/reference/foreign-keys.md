@@ -7,7 +7,7 @@ A foreign key links a column to a column in another table. All the forms below m
 
 ## On the column
 
-Set the type to `foreign_key` and add `references`, as a mapping or as `"table.column"` text:
+Add `references`, as a mapping (`schema` and `field`, or `table` and `column`) or as `"table.column"` text. The type is usually `foreign_key`:
 
 ```yaml
 customer_id:
@@ -23,24 +23,35 @@ customer_id:
   references: customers.id
 ```
 
-The column's type must be `foreign_key` for `references` to count in plain generation.
+```yaml
+customer_id:
+  type: integer
+  references:
+    table: customers
+    column: id
+```
+
+`references` counts whatever the column's type.
 
 ## In a `__foreign_keys__` block
 
-Map each column to its parent, as a two-item list or as `"table.column"` text:
+Map each column to its parent, as a two-item list, as `"table.column"` text, or as a mapping with `table` and `column`:
 
 ```yaml
 __foreign_keys__:
   customer_id: [customers, id]
   product_id: products.id
+  store_id: {table: stores, column: id}
 customer_id: foreign_key
 product_id: integer
+store_id: integer
 ```
 
 ```python
 "__foreign_keys__": {
     "customer_id": ["customers", "id"],
     "product_id": "products.id",
+    "store_id": {"table": "stores", "column": "id"},
 }
 ```
 
@@ -67,6 +78,7 @@ The table name is the parent's `__tablename__`.
 
 ## Rules
 
+- A foreign key Syda can't read stops the run with a `ValueError` that names the column, instead of being skipped.
 - `table` is the name the parent has in your `schemas` dict (or its `__tablename__`), and is case-sensitive.
 - The parent column can be any column, not only the primary key.
 - A table may point at itself (`employees.manager_id` → `employees.id`). See [Link tables](../../guides/relationships/#a-table-that-points-at-itself).
@@ -74,4 +86,4 @@ The table name is the parent's `__tablename__`.
 
 ## In scenarios
 
-[Scenario](../scenario-format/) schemas accept the same forms. There, `references` counts on any column, whatever its type.
+[Scenario](../scenario-format/) schemas accept the same forms.

@@ -117,11 +117,11 @@ Write a column as a bare type (`"name": "text"`) or as a dictionary with more de
 |-----|--------------|
 | `type` | Required. One of the [field types](../../reference/field-types/), such as `text`, `integer`, `date`, `email` or `foreign_key`. |
 | `description` | Plain words for the model. The most useful key you have. |
-| `primary_key`, `unique`, `not_null`, `nullable`, `enum`, `length`, `min_length`, `max_length` | Constraints you can write next to `type`. |
-| `constraints` | A block for any constraint, including `min`, `max`, `decimals`, `pattern` and `format`. |
+| `primary_key`, `unique`, `not_null`, `nullable`, `enum`, `length`, `min_length`, `max_length`, `min`, `max`, `decimals`, `pattern`, `format` | Constraints. Write them next to `type` or inside a `constraints` block; both work. |
+| `constraints` | A block for constraints, as an alternative to writing them next to `type`. When both name the same constraint, the block wins. |
 | `generator` | Fill the column from a [ready-made generator](../ready-made-values/), such as `us_address.city`. |
 | `force_llm` | Always have the model write this column, even in [code-gen mode](../large-datasets/). |
-| `references` | For `foreign_key` columns: the parent table and column. See [Link tables](../relationships/). |
+| `references` | The parent table and column this column links to. See [Link tables](../relationships/). |
 
 ```yaml
 price:
@@ -133,9 +133,7 @@ price:
     decimals: 2
 ```
 
-<Aside type="caution">
-Put `min`, `max`, `decimals`, `pattern` and `format` inside `constraints`. Written next to `type`, Syda ignores them. Of the constraints, only the ones in the third row of the table can sit next to `type`.
-</Aside>
+The same constraints can sit next to `type` instead: `price: {type: float, min: 4.99, max: 999.99, decimals: 2}`.
 
 ### What Syda does with constraints
 

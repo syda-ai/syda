@@ -227,9 +227,9 @@ def test_sandbox_mode_never_runs_model_code_in_process():
     with patch("builtins.exec", side_effect=AssertionError("exec in parent")):
         semantic = _analyze(gen, simple)
     assert semantic == ["note"]  # rejected code falls back to the LLM
-    assert isinstance(gen.generator_manager.column_generators["id"], SandboxedColumnGenerator)
+    assert isinstance(gen.generator_manager.column_generators["t__id"], SandboxedColumnGenerator)
 
-    df = gen._run_local_generation({"id": "integer", "note": "text"}, 4)
+    df = gen._run_local_generation({"id": "integer", "note": "text"}, 4, schema_name="t")
     assert df["id"].tolist() == [1, 2, 3, 4]
 
 

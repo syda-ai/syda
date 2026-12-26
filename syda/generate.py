@@ -35,7 +35,7 @@ from typing import Dict, List, Optional, Callable, Union, Type, Any, Tuple, cast
 from collections.abc import Mapping
 from pydantic import BaseModel, create_model, TypeAdapter, Field, model_validator
 from pydantic_ai import ToolOutput
-from .schemas import ModelConfig
+from .schemas import ModelConfig, parse_foreign_key
 from .llm import create_llm_client, LLMClient
 from .output import save_dataframe, save_dataframes, append_dataframe, load_dataframe
 from datetime import datetime, timezone
@@ -382,16 +382,15 @@ class SyntheticDataGenerator:
             # Add each foreign key relationship
             for fk_column, fk_info in fks.items():
                 # Handle different formats of foreign key info
-                if isinstance(fk_info, (tuple, list)) and len(fk_info) == 2:
-                    parent_schema, parent_column = fk_info[0], fk_info[1]
-                elif isinstance(fk_info, dict) and 'references' in fk_info:
-                    ref_parts = fk_info['references'].split('.')
-                    parent_schema, parent_column = ref_parts[0], ref_parts[1]
-                elif isinstance(fk_info, str) and '.' in fk_info:
-                    ref_parts = fk_info.split('.')
-                    parent_schema, parent_column = ref_parts[0], ref_parts[1]
-                else:
-                    continue
+                parent = parse_foreign_key(fk_info)
+                if parent is None:
+                    raise ValueError(
+                        f"Foreign key {schema_name}.{fk_column} is written as {fk_info!r}. "
+                        "Write it as [\"Table\", \"column\"], \"Table.column\", "
+                        "{\"table\": \"Table\", \"column\": \"column\"} or "
+                        "{\"schema\": \"Table\", \"field\": \"column\"}."
+                    )
+                parent_schema, parent_column = parent
                 extracted_foreign_keys[schema_name][fk_column] = (parent_schema, parent_column)
                 print(f"Using schema-defined foreign key: {schema_name}.{fk_column} -> {parent_schema}.{parent_column}")
                 
@@ -1465,10 +1464,21 @@ Every column must appear exactly once: in "functions" (simple) or in "semantic".
         LLM analysis call for code-gen mode: classifies columns as simple or semantic,
         generates Python functions for simple columns, returns list of semantic column names.
         """
-        # Columns that already have generators registered (FK samplers set up by
-        # apply_foreign_keys before this call) must be excluded from code-gen — we
-        # must not overwrite them with LLM-generated code.
-        pre_registered = set(self.generator_manager.column_generators.keys())
+        # Code-gen functions are registered under "<table>__<column>", so one table's
+        # functions never fill another table's column of the same name. Drop this
+        # table's functions from an earlier run first; they are made again below.
+        registry = self.generator_manager.column_generators
+        prefix = f"{schema_name}__"
+        for key in [k for k, fn in registry.items() if k.startswith(prefix) and getattr(fn, "_syda_codegen", False)]:
+            registry.pop(key, None)
+
+        # Columns that already have generators (FK samplers registered by
+        # apply_foreign_keys as "<table>__<column>", or a user's generator registered
+        # by bare column name) are left out of code-gen, so their values are kept.
+        pre_registered = {
+            col for col in table_schema
+            if f"{prefix}{col}" in registry or col in registry
+        }
 
         # Columns explicitly marked force_llm: true in schema are always semantic —
         # skip them in the code-gen analysis prompt and add directly to semantic_cols.
@@ -1548,7 +1558,7 @@ Every column must appear exactly once: in "functions" (simple) or in "semantic".
         n_simple = max(len(simple_fns), 1)
         for col_name, fn in simple_fns.items():
             try:
-                self.generator_manager.register_generator('_codegen', fn, column_name=col_name)
+                self.generator_manager.register_generator('_codegen', fn, column_name=f"{prefix}{col_name}")
                 if table_report is not None:
                     col_in = 0 if from_cache else (in_tok // n_simple)
                     col_out = 0 if from_cache else (out_tok // n_simple)
@@ -1765,13 +1775,22 @@ Every column must appear exactly once: in "functions" (simple) or in "semantic".
         )
         return frame, left, {col: sources[col] for col in filled}
 
-    def _run_local_generation(self, table_schema: Dict, sample_size: int) -> pd.DataFrame:
-        """Fill a DataFrame using registered column generators (code-gen mode simple columns)."""
+    def _run_local_generation(self, table_schema: Dict, sample_size: int, schema_name: str = "table") -> pd.DataFrame:
+        """Fill a DataFrame using registered column generators (code-gen mode simple columns).
+
+        A column uses this table's generator ("<table>__<column>") when there is one,
+        else a user's generator registered by bare column name.
+        """
         df = pd.DataFrame(index=range(sample_size))
         for col_name in table_schema:
             df[col_name] = None
 
-        generators = self.generator_manager.column_generators
+        registry = self.generator_manager.column_generators
+        generators = {}
+        for col in table_schema:
+            gen = registry.get(f"{schema_name}__{col}", registry.get(col))
+            if gen is not None:
+                generators[col] = gen
         columns = list(table_schema.keys())
         i = 0
         while i < len(columns):
@@ -2001,7 +2020,7 @@ Every column must appear exactly once: in "functions" (simple) or in "semantic".
                 user_prompt=prompt, cache=cache, table_report=table_report,
             )
 
-            df = self._run_local_generation(table_schema, sample_size)
+            df = self._run_local_generation(table_schema, sample_size, schema_name=name)
 
             for col in semantic_cols:
                 if col in table_schema:

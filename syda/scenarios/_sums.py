@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING, Any, Dict, List, Mapping, NamedTuple, Optional
 
 import pandas as pd
 
+from ..schemas import field_constraints
+
 from ._utils import (
     _field_type,
     _foreign_keys,
@@ -55,8 +57,7 @@ def sum_rule(check: "ScenarioCheck", schemas: Mapping[str, Mapping[str, Any]]) -
 
 
 def _constraints(spec: Any) -> Mapping[str, Any]:
-    found = spec.get("constraints") if isinstance(spec, Mapping) else None
-    return found if isinstance(found, Mapping) else {}
+    return field_constraints(spec)
 
 
 def _decimals(spec: Any) -> int:

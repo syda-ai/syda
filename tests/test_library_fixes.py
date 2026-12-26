@@ -237,3 +237,111 @@ def test_example_schemas_have_no_absolute_template_paths():
         for line in open(path):
             if line.startswith("__template_source__:"):
                 assert not line.split(":", 1)[1].strip().startswith("/"), path
+
+
+# ── Code-gen functions belong to their table ──────────────────────────────────
+
+def test_codegen_functions_do_not_leak_between_tables_with_the_same_column():
+    from syda.generate import _SchemaAnalysis, _ColumnCode
+
+    g = _generator()
+    g.model_config.generation_mode = "codegen"
+
+    def fake_codegen(prompt):
+        table = "Order" if "Order" in prompt else "Ticket"
+        fns = []
+        if "- status (" in prompt:
+            fns.append(_ColumnCode(column="status", code=f"def generate_status(row, col_name):\n    return '{table.upper()}'\n"))
+        return _SchemaAnalysis(functions=fns, semantic=[]), 0, 0
+
+    g._request_codegen = fake_codegen
+    schemas = {
+        "Order": {"__description__": "Order", "id": {"type": "integer", "primary_key": True}, "status": "text"},
+        "Ticket": {"__description__": "Support Ticket", "id": {"type": "integer", "primary_key": True}, "status": "text"},
+    }
+    res = g.generate_for_schemas(schemas=schemas, sample_sizes={"Order": 3, "Ticket": 3})
+    assert set(res["Order"]["status"]) == {"ORDER"}
+    assert set(res["Ticket"]["status"]) == {"TICKET"}
+    assert "status" not in g.generator_manager.column_generators  # keyed by table, not bare column
+
+
+# ── Constraints next to the type ──────────────────────────────────────────────
+
+def test_constraints_written_next_to_type_are_kept():
+    from syda.schema_loader import SchemaLoader
+
+    _, md, *_ = SchemaLoader().load_schema({
+        "price": {"type": "float", "min": 1, "max": 9, "decimals": 2},
+        "code": {"type": "string", "pattern": "^A\\d{3}$", "constraints": {"max_length": 4}},
+        "day": {"type": "date", "format": "YYYY-MM-DD"},
+    })
+    assert md["price"]["constraints"] == {"min": 1, "max": 9, "decimals": 2}
+    assert md["code"]["constraints"] == {"pattern": "^A\\d{3}$", "max_length": 4}
+    assert md["day"]["constraints"] == {"format": "YYYY-MM-DD"}
+
+
+def test_min_and_max_next_to_type_clamp_generated_numbers():
+    g = _generator()
+    g._generate_data_with_llm = lambda schema, prompt, size: (pd.DataFrame({"qty": [-5, 50, 500]}), 0, 0)
+    res = g.generate_for_schemas({"Line": {"qty": {"type": "integer", "min": 1, "max": 99}}}, sample_sizes={"Line": 3})
+    assert list(res["Line"]["qty"]) == [1, 50, 99]
+
+
+def test_scenario_helpers_read_flat_unique_and_max_length():
+    from syda.scenarios.engine import _distinct, _is_unique
+
+    spec = {"type": "text", "unique": True, "max_length": 6}
+    assert _is_unique(spec)
+    out = _distinct(["abcdef", "abcdef"], spec)
+    assert len(set(out)) == 2 and all(len(v) <= 6 for v in out)
+
+
+# ── Foreign keys in every form ────────────────────────────────────────────────
+
+@pytest.mark.parametrize("ref", [
+    ["Customer", "id"], "Customer.id", {"table": "Customer", "column": "id"},
+])
+def test_foreign_keys_link_in_every_accepted_form(ref):
+    g = _generator()
+    schemas = {
+        "Customer": {"id": {"type": "integer", "primary_key": True}},
+        "Order": {"__foreign_keys__": {"customer_id": ref},
+                  "id": {"type": "integer", "primary_key": True}, "customer_id": "integer"},
+    }
+    res = g.generate_for_schemas(schemas, sample_sizes={"Customer": 3, "Order": 6})
+    assert set(res["Order"]["customer_id"]) <= set(res["Customer"]["id"])
+
+
+def test_field_references_as_table_and_column_link():
+    g = _generator()
+    schemas = {
+        "Customer": {"id": {"type": "integer", "primary_key": True}},
+        "Order": {"id": {"type": "integer", "primary_key": True},
+                  "customer_id": {"type": "foreign_key", "references": {"table": "Customer", "column": "id"}}},
+    }
+    res = g.generate_for_schemas(schemas, sample_sizes={"Customer": 3, "Order": 6})
+    assert set(res["Order"]["customer_id"]) <= set(res["Customer"]["id"])
+
+
+def test_unreadable_foreign_key_is_an_error_not_ignored():
+    g = _generator()
+    schemas = {
+        "Customer": {"id": {"type": "integer", "primary_key": True}},
+        "Order": {"__foreign_keys__": {"customer_id": {"parent": "Customer"}},
+                  "id": {"type": "integer", "primary_key": True}, "customer_id": "integer"},
+    }
+    with pytest.raises(ValueError, match="customer_id"):
+        g.generate_for_schemas(schemas, sample_sizes={"Customer": 2, "Order": 2})
+
+
+# ── Code-gen cache files ──────────────────────────────────────────────────────
+
+def test_saving_one_tables_cache_keeps_tables_whose_names_start_the_same(tmp_path):
+    from syda.codegen_cache import CodegenCache
+
+    cache = CodegenCache(str(tmp_path))
+    fn = {"x": "def generate_x(row, col_name):\n    return 1\n"}
+    cache.save("aaaa1111", fn, [], model="m", hint_table_name="order_item")
+    cache.save("bbbb2222", fn, [], model="m", hint_table_name="order")
+    cache.save("cccc3333", fn, [], model="m", hint_table_name="order")  # replaces order's old file
+    assert sorted(p.name for p in tmp_path.glob("*.py")) == ["order_cccc3333.py", "order_item_aaaa1111.py"]

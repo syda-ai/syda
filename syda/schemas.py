@@ -4,7 +4,8 @@ Contains Pydantic models used for data validation and configuration.
 """
 
 from pydantic import BaseModel, Field, model_validator, field_validator
-from typing import ClassVar, Dict, Optional, Any, Literal, List, Union, Set, Annotated
+from collections.abc import Mapping
+from typing import ClassVar, Dict, Optional, Any, Literal, List, Union, Set, Annotated, Tuple
 import re
 
 
@@ -180,6 +181,52 @@ class ModelConfig(BaseModel):
                 kwargs["top_p"] = self.top_p
 
         return kwargs
+
+
+def parse_foreign_key(ref: Any) -> Optional[Tuple[str, str]]:
+    """(table, column) from any way a foreign key may be written, or None.
+
+    Accepts ``["Customer", "id"]``, ``"Customer.id"``, ``{"table": "Customer", "column": "id"}``,
+    ``{"schema": "Customer", "field": "id"}`` and ``{"references": <any of these>}``.
+    """
+    if isinstance(ref, (tuple, list)) and len(ref) == 2 and all(isinstance(x, str) and x for x in ref):
+        return ref[0], ref[1]
+    if isinstance(ref, str):
+        table, dot, column = ref.rpartition(".")
+        return (table, column) if dot and table and column else None
+    if isinstance(ref, Mapping):
+        if "references" in ref:
+            return parse_foreign_key(ref["references"])
+        for table_key, column_key in (("table", "column"), ("schema", "field")):
+            table, column = ref.get(table_key), ref.get(column_key)
+            if isinstance(table, str) and table and isinstance(column, str) and column:
+                return table, column
+    return None
+
+
+# Constraints a field may write either next to its type or inside "constraints".
+FIELD_CONSTRAINT_KEYS = (
+    "nullable", "not_null", "primary_key", "unique", "enum",
+    "length", "max_length", "min_length", "min", "max", "decimals", "pattern", "format",
+)
+
+
+def field_constraints(spec: Any) -> Dict[str, Any]:
+    """A field's constraints, from keys next to its type and its "constraints" block.
+
+    ``{"type": "float", "min": 1, "constraints": {"max": 9}}`` gives ``{"min": 1, "max": 9}``.
+    The "constraints" block wins when both name the same constraint.
+    """
+    if not isinstance(spec, dict):
+        try:
+            spec = dict(spec)
+        except (TypeError, ValueError):
+            return {}
+    found = {key: spec[key] for key in FIELD_CONSTRAINT_KEYS if key in spec}
+    nested = spec.get("constraints")
+    if isinstance(nested, dict) or hasattr(nested, "items"):
+        found.update(dict(nested))
+    return found
 
 
 # Schema Validation Models

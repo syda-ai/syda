@@ -19,6 +19,8 @@ from uuid import NAMESPACE_URL, uuid5
 
 import pandas as pd
 
+from ..schemas import parse_foreign_key
+
 if TYPE_CHECKING:
     from .models import ScenarioDefinition, ScenarioPath
 
@@ -84,18 +86,7 @@ def _foreign_keys(schema: Mapping[str, Any]) -> Dict[str, Tuple[str, str]]:
 
 
 def _parse_foreign_key_target(target: Any) -> Optional[Tuple[str, str]]:
-    if isinstance(target, str) and "." in target:
-        table, field = target.split(".", 1)
-        return table, field
-    if isinstance(target, (list, tuple)) and len(target) == 2:
-        return str(target[0]), str(target[1])
-    if isinstance(target, Mapping):
-        if "schema" in target and "field" in target:
-            return str(target["schema"]), str(target["field"])
-        nested = target.get("references")
-        if nested is not None:
-            return _parse_foreign_key_target(nested)
-    return None
+    return parse_foreign_key(target)
 
 
 def _schema_fields(schema: Mapping[str, Any]) -> Dict[str, Any]:
