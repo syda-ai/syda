@@ -1,0 +1,56 @@
+---
+title: Start from your database
+description: Design synthetic data for the tables you already have. Syda Studio reads your schema, drafts data that fits it and writes the result back.
+---
+
+import { Steps, Aside } from "@astrojs/starlight/components";
+
+If you already have a database, you don't need to describe its tables. Studio reads their structure, and the chat designs data that fits: the same tables, columns, keys and limits. When the data is ready, you can write it straight back into a database.
+
+## Before you start
+
+Add the database under **Connections & settings → Databases**, or paste its `CREATE TABLE` statements with **Paste DDL** if Studio can't reach it. See [Connections](../connections/#databases).
+
+## Design data for your tables
+
+<Steps>
+
+1. Choose **New scenario**. Under the message box, open **Start from my database** and pick a saved connection. In a chat that's already going, use the **Database** menu in the chat box.
+
+   Studio reads the tables. A **Schema:** chip in the chat box shows they are attached.
+
+2. Pick a suggestion or write your own request:
+   - **Fill these tables**: realistic test data that keeps the proportions between tables your database already has, using its codes and statuses.
+   - **Suggest scenarios**: ideas worth testing for these tables.
+   - **Test edge cases**: values at their limits, empty optional fields and rare statuses.
+
+3. Read the draft, change what you need, and choose **Review plan**, then **Generate dataset**. See [Your first dataset](../../first-dataset/).
+
+4. On the run page, choose **Export to database** to write the data into a saved connection. See [Export to a database](../runs/#export-to-a-database).
+
+</Steps>
+
+{/* screenshot: new chat with a database schema attached and the three suggestions */}
+
+To start from a database you just viewed, open **View tables** on the Connections page and choose **Use schema in new chat**.
+
+## What Studio reads
+
+From the database's own catalog, Studio reads:
+
+- Tables, columns and their types, primary keys and foreign keys.
+- Table and column comments, which the chat reads as descriptions.
+- Text lengths, decimal places, defaults and simple `CHECK` ranges such as `amount > 0`.
+- Approximate table sizes, so the plan can keep your proportions.
+
+It doesn't read your records. The one exception is **Use example values from this database**, which you turn on per connection: then Studio also reads up to 30 values of short-list columns, such as statuses or plan codes, and skips columns that look personal.
+
+<Aside type="note">
+The structure Studio reads, and example values if you turn them on, are sent to your AI provider with your messages. For reading, a database user that may only read is enough; export needs one that may create tables and insert rows.
+</Aside>
+
+## Tips
+
+- Name the tables you want data for in your message. The chat plans the tables you name, plus any table they need, such as a parent a foreign key points at.
+- Comments help. A column comment such as "ISO currency code" leads to better values than the column name alone.
+- If your database uses codes the AI can't guess, turn on example values, or list the codes in your message.

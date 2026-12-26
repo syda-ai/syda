@@ -1,0 +1,91 @@
+---
+title: Edit a scenario
+description: Change a scenario's size, tables, columns, workflow, paths, rules and generation settings by hand in the Syda Studio scenario editor.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+The scenario editor shows every part of a [scenario](../../concepts/#scenario) on one page, so you can change things by hand. Open it with **Edit full scenario** on a chat card, or pick a scenario under **Scenarios**.
+
+![The scenario editor on the Overview tab, with the side panel showing size, cost and Generate dataset](../../../assets/screens/editor.webp)
+
+## Save your changes
+
+Changes are not saved until you choose **Save changes** at the top of the page. If you came from a chat, **Save and return to chat** saves and takes you back; the chat then continues from your edits.
+
+## The side panel
+
+The panel next to the tabs (below them on a phone) sums up the scenario as you edit:
+
+- The number of instances and workflow steps, the **Estimated cost** and the **Model**.
+- **You'll get**: the rows each table will get, worked out from the plan without generating anything.
+- Problems, grouped as **Fix before generating** or **Worth a look**. Select one to jump to the tab where you fix it. Tabs with a problem show a dot.
+- **Generate dataset** starts a full run.
+- **Preview** (for example **Preview 5 customers**) makes a small real sample with your current settings, unsaved changes included. It isn't added to the scenario's runs. Choose **Open the sample** to look at it.
+
+## Overview
+
+- **Scenario name** and **Description**.
+- **How many …?**: the number of instances, for example "How many members?". Each instance is one complete story with its own rows in the later tables.
+- **Advanced generation**: settings for how this scenario's rows are made.
+
+### Advanced generation
+
+**How rows are made**:
+
+| Option | What it does |
+| :--- | :--- |
+| **Automatic** (default) | The AI writes the rows of small tables itself. For tables over **Use code above (rows)** (500 by default), it writes code once and the code makes the rows: faster and cheaper. |
+| **AI writes every row** | Every row comes from the AI. Slowest and most expensive for big tables, but each value is written with its row in mind. |
+| **AI writes code** | For every table, the AI writes code that makes the rows. Free text such as notes is still written by the AI. |
+
+Code written by the AI runs in an isolated sandbox, and the run's report says which columns code made.
+
+**Rows per AI request** sets how many rows the AI writes in one request (up to 100). Empty means up to 50, fewer for tables with many columns.
+
+**Model settings** override the provider's settings for this scenario: **Temperature**, **Top-p**, **Top-k** (Anthropic and Gemini only), **Max output tokens** and **Seed** (OpenAI only). Leave them empty to use the settings from [Connections](../connections/). Some models ignore temperature, top-p and top-k.
+
+## Schema
+
+The **Schema** tab has one tab per table. Each table lists its fields:
+
+| Column | What it holds |
+| :--- | :--- |
+| **Field** | The column name. |
+| **Type** | `text`, `integer`, `float`, `boolean`, `date`, `datetime`, `email` or `foreign_key`. |
+| **Values from** | **AI writes it**, or a [ready-made value](../ready-made-values/) such as a real city or a valid diagnosis code. |
+| **Constraints** | **Primary key**, or **FK →** the table and column a foreign key points at. |
+
+**Add field** adds a column. When a column name looks like one a ready-made value fits, a **Use ready-made …** link appears under it.
+
+**Add document** and **Make document table** turn rows into documents. See [Documents](../documents/).
+
+<Aside type="tip">
+For bigger schema changes, such as new tables, ask in the chat: "add a Provider table that each claim links to". The chat keeps the links between tables consistent.
+</Aside>
+
+## Workflow
+
+**Workflow steps** lists the tables in the order an instance's records happen. For each later step, set how many rows it gets per parent, for example "orders: 1 to 5 per customer". A step left empty gets one row per parent. **Add workflow step** adds a step; a workflow needs at least 2.
+
+**Make it a shared table** turns a step into a **shared table**: made once for the whole dataset, with rows every instance picks from, such as products or doctors. Set its total rows under **Shared tables**. **Make it a workflow step again** turns it back.
+
+**Scenario paths** split your instances between outcomes. For each path, set:
+
+- Its name and its share in percent. The other paths' shares adjust so they add up to 100%.
+- **Steps in this path**: untick a step to skip it, for example Payment on a `denied` path.
+- **Advanced: values this path sets (JSON)**: values the path sets per step, such as `{"Claim": {"status": "denied"}}`.
+
+**Add path** adds a path. With no paths, every instance goes through the whole workflow.
+
+## Rules
+
+**Rules in words** are sentences the AI follows while it writes the data. **Add custom rule** adds one. Rules are not tested by themselves; to test one on every row, add it as a check on the **Evaluations** tab.
+
+## Evaluations
+
+The tests Studio runs after each run, and your own checks. See [Tests and checks](../tests/).
+
+## Runs
+
+Every full run of this scenario, newest first, with its status and a **Download** button. See [Runs and results](../runs/).

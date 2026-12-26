@@ -1,0 +1,86 @@
+---
+title: Design data in the chat
+description: Write requests that get good scenario drafts, attach samples and templates, start from a database and choose the AI model in the Syda Studio chat.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+The chat is where you design a dataset. Describe what you need, and the chat drafts a [scenario](../../concepts/#scenario). Keep talking to change it. This page shows how to get good drafts and what the buttons in the chat box do.
+
+![A new chat: the message box with Attach, the Database menu, the model menu and starter ideas](../../../assets/screens/home.webp)
+
+## Write a good request
+
+Say what the data is about, the main records, how many you want and the outcomes you care about. Plain business words work best; you don't need table or column names.
+
+| Instead of | Try |
+| :--- | :--- |
+| "Make some loan data" | "50 loan applications where 20% are rejected. Rejected loans are never disbursed." |
+| "Orders table" | "100 customers with their orders and payments. 10% of orders are cancelled and never ship." |
+| "Realistic claims" | "Claims for 1,000 members with 1 to 5 claim lines each. 15% of claims are denied." |
+
+Tips:
+
+- **Name the size.** If you don't, the chat plans 100 instances and says you can raise it.
+- **Give rates as percentages.** "20% are rejected" becomes paths with those shares.
+- **Say what an outcome prevents.** "Denied claims have no payment" makes the denied path skip the Payment table.
+- **Ask for only the tables you need.** The chat drops starter tables you didn't ask for, and says when it adds a table your request needs.
+- **Be specific when you change something.** "Make it smaller" gets a question back; "make it 200 claims" gets done.
+
+Not sure what to build? Ask "what scenarios should I test?". The chat shows **Scenario ideas**. Tick the ones you want and choose **Create scenario** (or **Create 3 scenarios**), or reply "create 1 and 3".
+
+## Change a draft
+
+Ask for a change in the same chat: "add a column for the submission channel", "make it 500 claims", "also create an enrollment scenario". A chat can hold several scenarios, each with its own card. The chat changes only the scenario you name and keeps everything else.
+
+An older card in the chat says **Earlier version** once the scenario has changed further down. Edit or generate it from the newest card.
+
+To change many things at once, choose **Edit full scenario** on the card. See [Scenario editor](../scenario-editor/).
+
+## Change the tests
+
+Ask in words:
+
+- "Add a check that coverage ends after it starts."
+- "Make the date check must pass."
+- "Turn off the privacy test."
+
+The chat changes only the scenario's tests and lists what changed under **Changed tests**. Choose **Undo** to take the change back while it is still the newest one. If two checks can't both pass, the chat says so under **Can't all pass**. See [Tests and checks](../tests/).
+
+## Attach a file
+
+**Attach** takes three kinds of file:
+
+| File | What happens |
+| :--- | :--- |
+| CSV or JSON, under 100 KB | A **reference sample**. The chat sees its columns, and the run compares the generated data with it (the **Looks like your sample** and **No copied real rows** tests). For CSV, the file name is the table name. For JSON, use an object keyed by table name, each with a list of rows. |
+| TXT, under 100 KB | Added to your message as extra context, for example a data dictionary. |
+| PDF, Word `.docx`, JPEG, PNG or HTML, up to 8 MB | A **document template**. Ask "use this as the claim form, one per claim" and the chat adds a document table in that layout. |
+
+Use a sample that is synthetic or holds nothing sensitive. For more on templates, see [Documents](../documents/#upload-your-own-template).
+
+## Start from a database
+
+The **Database** menu in the chat box lists your saved database connections. Pick one and Studio reads its table structure, comments and approximate sizes. A **Schema:** chip shows it is attached, and suggestions appear: **Fill these tables**, **Suggest scenarios** and **Test edge cases**. On a new chat, the same menu is called **Start from my database**. See [Start from your database](../from-your-database/).
+
+## Choose the model
+
+The model menu in the chat box shows the model in use. Open it to switch to any model of a connected provider. Your choice is saved to your account, so new chats keep it. **Manage AI providers** opens [Connections](../connections/). With no provider connected, the menu is a **Connect a model** link instead.
+
+### Offline
+
+**Offline · no AI model** in the model menu generates data without any AI model. The chat can't draft or change scenarios on Offline, and says so. Runs still work: a local generator fills the tables, keeps every link valid and puts dates in order, at no model cost. Values are plainer than with a model, Auto-fix is off, and documents are not read by AI.
+
+## Ask about a finished run
+
+After a run, ask questions about its data in the same chat: "how many claims were denied in March?" or "are there claims without a patient?". The chat answers by querying the chat's latest generated dataset. Querying never changes the scenario.
+
+<Aside type="note">
+The chat designs scenarios but never starts a run by itself. Generating always takes your click on **Generate dataset**.
+</Aside>
+
+## Manage chats
+
+Your chats are listed under **Recent chats** in the sidebar. The **⋯** menu next to a chat has **Rename** and **Delete**. Deleting a chat keeps its saved scenarios and datasets.
+
+If you leave the page while the chat is answering, the answer is still saved. Open the chat again to see it. To stop an answer, choose the stop button in the chat box.

@@ -1,0 +1,49 @@
+---
+title: Changelog
+description: What is new in the next release of the syda Python library, with a link to the full history of every release.
+---
+
+The highlights below are the library changes waiting for the next release. Every change, for every release, is in the [full changelog on GitHub](https://github.com/syda-ai/syda/blob/main/CHANGELOG.md).
+
+## Unreleased
+
+### New
+
+- **Ready-made values.** Name a generator for a column (`generator: person.email`) and Syda fills it from bundled reference data: real US and international places, people whose names fit their country, NPIs, ICD-10 codes, IBANs, routing numbers and test card numbers, with related columns agreeing. `syda.ready_made.catalog()`, `fill()` and `generator()` for code. See [Ready-made values](../guides/ready-made-values/).
+- **Totals that add up.** A new check kind, `sum_matches`, says a number is the sum of the rows linked to it, and generation makes it true. See [Scenarios](../guides/scenarios/#check-the-rules).
+- **Shared catalog tables.** `ScenarioDefinition.catalogs` makes tables such as products once for the whole dataset; every instance picks from them.
+- **Varying and per-path row counts.** `maxRecordsPerInstance` gives each instance a range of rows, `repeatWith` gives one row per row of an earlier step, and a path can set its own counts with `recordsPerInstance`.
+- **Automatic repair.** `ScenarioEngine.generate(..., repair_attempts=N)` regenerates rows that break a check and reports them in `result.repairs`.
+- **Code-gen for large scenario tables.** Scenario tables follow `generation_mode` and the new `ModelConfig.codegen_threshold`. Free text is written for at most 200 rows per table, so model calls stay bounded as tables grow.
+- **Code-gen sandbox.** `ModelConfig(codegen_sandbox=True)` or `SYDA_CODEGEN_SANDBOX=1` runs model-written code in an isolated child process, or in a separate runner with `SYDA_CODEGEN_RUNNER_URL`. See [Large datasets](../guides/large-datasets/#run-model-written-code-safely).
+- **Richer database reading.** `DatabaseSchemaLoader` reads comments, text lengths, decimal places, simple `CHECK` ranges and defaults, and optionally row counts (`row_counts=True`) and short value lists (`example_values=True`).
+- **`ScenarioCheck.describe()` and `tables()`** give a check as a sentence and the tables it reads.
+- **`generate_for_schemas(generation_mode=...)`** overrides the mode for one call.
+
+### Changed
+
+- **OpenAI defaults** in the CLI and MCP server are now `gpt-5.4-mini`, with `gpt-5.5` as the quality suggestion.
+- **Scenario prompts spell out each check** as a sentence, so the model aims to pass them.
+- **Scenario timestamps** start at irregular times over the period, and each instance moves at its own pace.
+
+### Fixed
+
+- `extra_kwargs` connection settings (`base_url`, `default_headers`, `timeout`, `max_retries`) reach every provider again, so gateway setups work.
+- The foreign key check now also works when results are written to `output_dir`, and raises on orphaned keys.
+- Boolean columns written by a model are no longer empty.
+- Wide tables (about 100 columns) fit in model requests and work with newer Claude models.
+- Code-gen writes functions again on strict-output models, and its columns are applied once, so uniqueness and `min`/`max` fixes stick.
+- Unique columns made by code stay unique in scenario tables.
+- Rows a model sends as a bare list are kept instead of retried.
+- `generate_for_schemas` rejects unknown keyword arguments again.
+- Rule expressions in SQL style (`IS NOT NULL`, `AND`, `<>`) are read correctly, and unreadable expressions fail when the scenario is defined.
+- Database `CHECK` constraints on decimals give the right minimum (`amount > 0` on `NUMERIC(10, 2)` is 0.01).
+
+## Earlier releases
+
+| Version | Date | Highlights |
+|---------|------|------------|
+| 0.4.0 | 2026-08-08 | The [MCP server](../reference/mcp-server/), `syda-mcp`. |
+| 0.3.0 | 2026-06-27 | Parallel table generation, pydantic-ai 2.x support. |
+| 0.2.0 | 2026-06-08 | Code-gen cache, `force_llm`, run reports, and tables written to disk as they finish. |
+| 0.1.0 | 2026-05-26 | The [`syda` command](../reference/cli/). |

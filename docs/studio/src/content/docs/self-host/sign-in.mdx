@@ -1,0 +1,102 @@
+---
+title: Sign-in and accounts
+description: Decide who can create an account on your Syda Studio, manage invite codes, and choose between passwords and one-time email codes.
+---
+
+import { Tabs, TabItem, Aside } from "@astrojs/starlight/components";
+
+Two settings decide how people get into your Studio: **who may create an account** (`SYDA_REGISTRATION_MODE`) and **how they sign in** (`SYDA_SIGN_IN_METHODS`). Both go in `platform/.env`. Run `docker compose up -d` after changing them.
+
+Each account is its own workspace. Scenarios, chats, runs, downloads, database connections and AI keys are only visible to the account that made them. There are no shared workspaces or admin accounts in the app.
+
+## Who can sign up
+
+| `SYDA_REGISTRATION_MODE` | Who can create an account |
+| :--- | :--- |
+| `open` (default) | Anyone who can reach Studio. |
+| `invite` | Only people with an invite code. |
+| `closed` | Nobody. Existing accounts can still sign in. |
+
+Any other value is treated as `closed`, and the backend log says so.
+
+## Invite codes
+
+With `SYDA_REGISTRATION_MODE=invite`, the sign-up page asks for an invite code. Create and manage codes from the backend container:
+
+```bash
+# A code for 5 people that expires in 14 days
+docker compose exec backend python -m app.admin invites create --uses 5 --expires-days 14 --note "pilot team"
+
+# All codes with their uses and status
+docker compose exec backend python -m app.admin invites list
+
+# Stop a code from working (use the ID from list)
+docker compose exec backend python -m app.admin invites revoke 3
+```
+
+`create` prints the code once. Only a hash of it is stored, so `list` can't show it again. Without `--uses` a code works once; without `--expires-days` it never expires.
+
+Share the code itself, or a link that fills it in:
+
+```text
+https://studio.example.com/register?invite=CODE
+```
+
+## How people sign in
+
+<Tabs syncKey="sign-in">
+<TabItem label="Password (default)">
+
+```ini title="platform/.env"
+SYDA_SIGN_IN_METHODS=password
+```
+
+People sign up with a name, email and password, and sign in with their email and password. Passwords must be 10 to 1,024 characters. A session lasts 30 days.
+
+</TabItem>
+<TabItem label="Email code">
+
+```ini title="platform/.env"
+SYDA_SIGN_IN_METHODS=email_code
+SYDA_EMAIL_FROM=Syda Studio <no-reply@example.com>
+SYDA_SMTP_HOST=smtp.example.com
+SYDA_SMTP_USERNAME=your-smtp-user
+SYDA_SMTP_PASSWORD=your-smtp-password
+```
+
+The sign-in page asks only for an email address and sends a 6-digit code to it. There is no separate sign-up: the first code for a new address asks for a name (and an invite code in invite mode) and creates the account. People who had a password account sign in with a code sent to the same address.
+
+</TabItem>
+</Tabs>
+
+You can list both: `SYDA_SIGN_IN_METHODS=email_code,password`. Then new accounts are only created through an email code, and `password` only lets existing accounts keep signing in with their password. The sign-in page offers **Use a password instead** and **Email me a code instead**.
+
+## Email codes in detail
+
+- A code works once, for 10 minutes, with 5 tries.
+- Only the newest code for an address works.
+- An address gets at most one code every 30 seconds and 5 an hour. The whole server sends at most `SYDA_SIGN_IN_CODES_PER_HOUR` (200 by default).
+- The page answers the same way whether or not an address has an account, so it can't be used to find out who has one.
+- If `SYDA_PUBLIC_URL` is set, the email also names your Studio's address and carries a link that fills in the code. The person still confirms with one click.
+
+### Set up email
+
+Codes go out over SMTP. Use your mail provider's SMTP server and a sender address it lets you send from, with SPF and DKIM set up for its domain, so codes don't land in spam.
+
+| Variable | Default | Notes |
+| :--- | :--- | :--- |
+| `SYDA_EMAIL_FROM` | none | The sender, for example `Syda Studio <no-reply@example.com>`. |
+| `SYDA_SMTP_HOST` | none | The SMTP server. |
+| `SYDA_SMTP_PORT` | `587`, or `465` with `tls` | |
+| `SYDA_SMTP_SECURITY` | `starttls` | `starttls`, `tls` (TLS from the start) or `none`. |
+| `SYDA_SMTP_USERNAME`, `SYDA_SMTP_PASSWORD` | none | If your server needs them. |
+
+Until `SYDA_SMTP_HOST` and `SYDA_EMAIL_FROM` are set, the sign-in page says **Email isn't set up** and sends no codes.
+
+<Aside type="tip">
+To try email codes on your own computer without a mail server, put `SYDA_EMAIL_BACKEND=console` in `platform/backend/.env`. The emails are written to the backend log (`docker compose logs backend`). Don't use this on a shared server.
+</Aside>
+
+## Accounts and passwords
+
+Studio has no page for managing accounts, and no "forgot password" flow. If people forget passwords, consider email-code sign-in, which needs no password.

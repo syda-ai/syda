@@ -1,0 +1,99 @@
+---
+title: Tests and checks
+description: Choose what Syda Studio tests on every run, add your own checks in words or step by step, auto-fix rows and re-test a finished run.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+After every run, Studio tests the data. Some tests are built in; others are **checks** you add, such as "coverage ends after it starts". You decide which tests must pass. Change them on the scenario editor's **Evaluations** tab, or by asking in the chat.
+
+{/* screenshot: Evaluations tab with Your checks and Built-in tests */}
+
+## Must pass, Report or Off
+
+Each test has one of three settings:
+
+| Setting | If the test fails |
+| :--- | :--- |
+| **Must pass** | The run is marked **Failed**. |
+| **Report** | The failure is reported and the run is marked **Needs review**. |
+| **Off** | Not tested. |
+
+Studio keeps the generated files in every case, so you can see what went wrong. Before you use the data of a Failed run, read its failures.
+
+By default, **Links between tables** and **Scenario mix** must pass, and the other tests report.
+
+## Built-in tests
+
+| Test | What it checks |
+| :--- | :--- |
+| **Links between tables** | Every link between tables points at a row that exists. |
+| **Scenario mix** | Each path gets its planned number of instances and rows. |
+| **Column settings** | Values follow each column's settings: required, unique, allowed values, min and max. |
+| **Dates and statuses in order** | Dates happen in order and statuses change only in allowed ways, from your checks and the ones Studio works out from the workflow. |
+| **Your checks** | Runs every check listed under **Your checks**. |
+| **Looks like your sample** | Compares the spread of values with a reference sample attached in the chat. You set the pass score, from 50% to 99% similar. |
+| **No copied real rows** | Flags generated rows that copy a row of the reference sample. |
+| **Documents complete** | Reads every document: none may be empty, show unfilled placeholders, or print a missing value as None or nan. |
+| **Documents show their data** | Each document shows the values of the fields its template prints, from its own row. |
+| **Documents read by AI** | The AI model reads a sample of documents and checks them against your rules in words. |
+
+**Looks like your sample** and **No copied real rows** run only when you [attach a reference sample](../chat/#attach-a-file) in the chat. The document tests appear only for scenarios that make documents.
+
+## Add a check
+
+Under **Your checks**, there are two ways to add one.
+
+### Describe it in words
+
+Choose **Add a check** and type the rule, for example "discharge date is after admission". Studio turns it into a check with one short AI model call and shows what it understood. Nothing is added until you confirm. If the rule is too vague to test, Studio suggests specific ones instead. Name a column and a limit for the best results: "premium is under 2,000".
+
+### Build it step by step
+
+Choose **Build it step by step**, then pick what the data should always follow:
+
+- A column only has certain values
+- One date comes before another
+- A number stays in a range
+- A total adds up
+- If one thing is true, so is another
+- A status changes only in set ways
+- Some cases have no rows in a table
+
+Then fill in the dropdowns, which list the scenario's own tables and columns. For anything else, choose **Something else? Write a formula (advanced)**, for example `amount > 0 and status != 'void'`.
+
+Under **Ideas from your tables**, Studio suggests checks that fit your columns.
+
+### Try it first
+
+If the scenario has a finished run, **Try on last run** shows how many rows of that run would pass, for example "940 of 1,000 rows pass on your last run", before you add the check.
+
+### Checks that can't all pass
+
+When two checks contradict each other, or a check contradicts a path (for example, it forbids a status a path sets), Studio warns **These checks can't all pass**. Change or delete one of them, or keep both if that is what you want to test.
+
+Each check has a **Must pass** switch, **Edit** and **Delete**. **Show as formula** shows the check as an expression.
+
+## Auto-fix
+
+**Auto-fix rows that break a check** is on by default. While generating, rows that break one of your checks are generated again, at most twice, with the problem explained to the model. It adds a little model cost, and the report says how many rows were fixed. Auto-fix does nothing on Offline.
+
+## Rules the AI reads in documents
+
+For scenarios with documents, some rules can only be checked by reading, such as "each clinical note mentions the diagnosis". Add them under **Rules the AI reads in documents**: write the rule, pick the document table and choose **Add rule**. After each run, the AI model reads a sample of documents (10 by default) and checks each one. That is one model call per document, so it adds cost. Documents are read only while generating with a model, not on Offline or on a re-test.
+
+## Change tests from the chat
+
+Ask in plain words: "add a check that coverage ends after it starts", "make the date check must pass", "turn off the privacy test". The chat card's **Tests** section lists what the scenario tests. See [Design data in the chat](../chat/#change-the-tests).
+
+## Re-test a finished run
+
+After you change the tests, you don't need to generate again. On a run's **Evaluation** tab, or on the run card in the chat, choose **Re-test with current tests**. Studio runs the scenario's current tests on the run's saved files in seconds. Nothing is generated.
+
+<Aside type="note">
+Re-testing works on finished runs whose files are kept, up to 500,000 rows.
+</Aside>
+
+## Copy checks between scenarios
+
+**Advanced: all checks as code** shows every check as JSON. Copy it into another scenario, or change many checks at once.

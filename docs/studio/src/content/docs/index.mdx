@@ -1,0 +1,53 @@
+---
+title: Syda Studio
+description: Design, test and generate realistic synthetic datasets by chatting with an AI agent. Open source and self-hosted.
+template: splash
+hero:
+  title: Synthetic data you design in a chat
+  tagline: Describe the data you need. Studio drafts the tables, the paths records take and the checks they must pass, then generates linked tables and documents you can test and download. Open source, on your own server.
+  image:
+    file: ../../assets/syda-connected-records.webp
+    alt: Linked records from several tables, joined by their keys
+  actions:
+    - text: Run Studio
+      link: quickstart/
+      icon: right-arrow
+    - text: View on GitHub
+      link: https://github.com/syda-ai/syda/tree/main/platform
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+## What you can do
+
+<CardGrid>
+  <Card title="Describe it in words" icon="comment">
+    Ask for "claims for 1,000 members, 20% denied, with a letter per claim". The chat drafts a scenario you can change by asking or in the editor.
+  </Card>
+  <Card title="Keep tables linked" icon="random">
+    Every row points at a parent that exists. Dates happen in order, and statuses follow the paths you set.
+  </Card>
+  <Card title="Test every run" icon="approve-check">
+    Built-in tests and your own checks run on each dataset. You decide which ones must pass.
+  </Card>
+  <Card title="Make documents too" icon="document">
+    Turn rows into PDF or HTML invoices, letters or clinical notes, or upload your own template.
+  </Card>
+  <Card title="Start from your database" icon="seti:db">
+    Read the structure of PostgreSQL, MySQL, Oracle or SQL Server tables, then write the generated data back.
+  </Card>
+  <Card title="Use your own models" icon="setting">
+    Connect Anthropic, OpenAI, Gemini, xAI, Azure OpenAI, a company gateway or a local model.
+  </Card>
+</CardGrid>
+
+## Start here
+
+<CardGrid>
+  <LinkCard title="Quickstart" description="Run Studio on your computer with Docker Compose." href="quickstart/" />
+  <LinkCard title="Your first dataset" description="From a sentence in the chat to a downloaded dataset." href="first-dataset/" />
+  <LinkCard title="Concepts" description="Scenarios, paths, checks and runs in plain words." href="concepts/" />
+  <LinkCard title="Install on a server" description="Run Studio for your team, behind HTTPS." href="self-host/install/" />
+</CardGrid>

@@ -721,7 +721,7 @@ Customer:
 
 The reference data is rebuilt every year by a scheduled workflow (`scripts/build_ready_made_data.py --download`), which opens a pull request when it changed.
 
-Data: postal codes from [GeoNames](https://www.geonames.org/) (CC BY 4.0), US Census Bureau population estimates and name lists (public domain), and names for other countries from [Faker](https://github.com/joke2k/faker) (MIT). `python scripts/build_ready_made_data.py --download` rebuilds the files from the latest sources. More in the [ready-made generators guide](https://python.syda.ai/deep_dive/ready_made_generators/).
+Data: postal codes from [GeoNames](https://www.geonames.org/) (CC BY 4.0), US Census Bureau population estimates and name lists (public domain), and names for other countries from [Faker](https://github.com/joke2k/faker) (MIT). `python scripts/build_ready_made_data.py --download` rebuilds the files from the latest sources. More in the [ready-made generators guide](https://python.syda.ai/guides/ready-made-values/).
 
 ## Works with Your Existing SQLAlchemy Models
 
@@ -922,7 +922,7 @@ syda db generate --db-url postgresql://user:pass@localhost/mydb \
     ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-> 📖 Full CLI reference: [python.syda.ai/deep_dive/cli](https://python.syda.ai/deep_dive/cli)
+> 📖 Full CLI reference: [python.syda.ai/reference/cli](https://python.syda.ai/reference/cli/)
 
 
 ## Generate Large Datasets
@@ -1000,7 +1000,7 @@ syda generate --schema schemas/product.yml --rows 1000 --output-dir ./data
 syda generate --schema schemas/ --rows 5000 --large-dataset --output-dir ./data
 ```
 
-> 📖 Full guide: [python.syda.ai/deep_dive/large_dataset](https://python.syda.ai/deep_dive/large_dataset)
+> 📖 Full guide: [python.syda.ai/guides/large-datasets](https://python.syda.ai/guides/large-datasets/)
 
 ---
 

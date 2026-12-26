@@ -1,0 +1,291 @@
+---
+title: Scenarios
+description: Generate whole business lifecycles across tables, with weighted paths, exact row counts, ordered dates and checks every row must pass.
+---
+
+import { Steps, Aside, CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+A scenario describes a process, not just tables: a claim is submitted, then paid, denied or left pending. You say which tables take part, the paths through them and how often each path happens. Syda plans every lifecycle, fills it with the AI model, and checks the result against your rules.
+
+Use a scenario when plain generation isn't enough: when you need exact proportions, children that belong to the right parent, dates in order, or rules that must hold.
+
+## A first scenario
+
+Claims that are approved get a payment. Denied and pending claims don't.
+
+```python title="claims_scenario.py"
+from datetime import date
+from syda import (
+    ModelConfig, ScenarioDefinition, ScenarioEngine,
+    ScenarioPath, ScenarioStep, SyntheticDataGenerator,
+)
+from syda.scenarios import ScenarioCheck
+
+schemas = {
+    "Claim": {
+        "claim_id": {"type": "integer", "constraints": {"primary_key": True}},
+        "claim_date": "date",
+        "status": {"type": "text", "constraints": {"enum": ["approved", "denied", "pending"]}},
+        "amount": {"type": "float", "description": "Billed amount in USD"},
+    },
+    "Payment": {
+        "payment_id": {"type": "integer", "constraints": {"primary_key": True}},
+        "claim_id": "foreign_key",
+        "payment_date": "date",
+        "paid_amount": "float",
+        "__foreign_keys__": {"claim_id": "Claim.claim_id"},
+    },
+}
+
+scenario = ScenarioDefinition(
+    name="Claim outcomes",
+    schemas=schemas,
+    steps=[
+        ScenarioStep(name="claim", table="Claim", timestampField="claim_date"),
+        ScenarioStep(name="payment", table="Payment", timestampField="payment_date"),
+    ],
+    paths=[
+        ScenarioPath(name="approved", steps=["claim", "payment"], weight=0.75,
+                     overrides={"claim": {"status": "approved"}}),
+        ScenarioPath(name="denied", steps=["claim"], weight=0.15,
+                     overrides={"claim": {"status": "denied"}}),
+        ScenarioPath(name="pending", steps=["claim"], weight=0.10,
+                     overrides={"claim": {"status": "pending"}}),
+    ],
+    checks=[
+        ScenarioCheck(name="paid_after_claim", kind="temporal_order",
+                      before="Claim.claim_date", after="Payment.payment_date"),
+        ScenarioCheck(name="amount_positive", kind="custom_rule",
+                      table="Claim", expression="amount > 0"),
+    ],
+)
+
+generator = SyntheticDataGenerator(
+    model_config=ModelConfig(provider="anthropic", model_name="claude-haiku-4-5-20251001")
+)
+engine = ScenarioEngine(generator)
+
+result = engine.generate(
+    scenario,
+    instance_count=100,
+    start_at=date(2026, 1, 1),
+    output_dir="output/claims",
+)
+print(result.path_counts)   # {'approved': 75, 'denied': 15, 'pending': 10}
+print(result.tables["Claim"].head())
+```
+
+`instance_count=100` means 100 claims, each with its whole lifecycle. It is not 100 rows split across tables: here you get 100 `Claim` rows and 75 `Payment` rows.
+
+## How Syda builds a scenario
+
+<Steps>
+
+1. **Plan.** Without calling any model, Syda decides which instance takes which path, how many rows each table gets, every primary and foreign key, every value a path sets, and every timestamp in workflow order. This is the **plan** (or ledger).
+2. **Fill.** The model writes the remaining columns, table by table in step order. Each request shows the planned values of the rows and the records from earlier steps of the same instance, so a payment can match its claim. The model can't change a planned value.
+3. **Copy shared values.** [Bindings](#copy-a-value-between-tables) copy values between tables.
+4. **Check.** Syda confirms row counts, keys, paths and timestamp order, then runs your [checks](#check-the-rules). If any row breaks a check, it raises an error before saving anything.
+5. **Save.** With `output_dir`, each table is written as `<table>.csv` (lowercase name).
+
+</Steps>
+
+Every row has two extra columns: `scenario_instance_id` (such as `claim-outcomes-000001`) and `scenario_path` (such as `approved`). Use them to follow one lifecycle across tables.
+
+## Preview a plan for free
+
+`plan` and `summarize` don't call the model, so you can check the shape of a scenario before you pay for a run:
+
+```python
+plan = ScenarioEngine().plan(scenario, instance_count=20, start_at=date(2026, 1, 1))
+print(plan.path_counts)
+print(plan.tables["Payment"].head(3))
+```
+
+```text
+{'approved': 15, 'denied': 3, 'pending': 2}
+   payment_id claim_id payment_date paid_amount   scenario_instance_id scenario_path
+0           1        1   2026-01-03        <NA>  claim-outcomes-000001      approved
+1           2        4   2026-01-08        <NA>  claim-outcomes-000004      approved
+2           3        7   2026-01-11        <NA>  claim-outcomes-000007      approved
+```
+
+Empty cells (`<NA>`) are what the model will fill. For very large runs, `summarize` gives counts only, without building any rows:
+
+```python
+summary = ScenarioEngine.summarize(scenario, instance_count=1_000_000)
+print(summary.table_row_counts)    # {'Claim': 1000000, 'Payment': 750000}
+print(summary.enrichment_fields)   # {'Claim': ['amount'], 'Payment': ['paid_amount']}
+```
+
+## Steps
+
+Each step makes rows in one table, in the order you list them. A table can be the target of only one step.
+
+```python
+ScenarioStep(
+    name="order",                 # used by paths and overrides
+    table="orders",               # a key in schemas
+    timestampField="ordered_at",  # planned so steps happen in order
+    recordsPerInstance=1,         # rows per instance (the minimum, with a max)
+    maxRecordsPerInstance=3,      # optional: 1 to 3 orders per instance
+    values={"channel": "web"},    # fixed values for every row of this step
+)
+```
+
+- **Timestamps.** A step with `timestampField` gets dates that follow the step order within each instance. `timeOffsetDays` sets how many days after the start a step happens (by default, its position in the list). Instances start at irregular times over the last year, or one day apart from `start_at` when you pass it.
+- **Row counts.** `recordsPerInstance` and `maxRecordsPerInstance` count rows per instance, not per parent row. Counts are drawn with a seed from the scenario name, so the same scenario always plans the same rows.
+- **One row per parent row.** `repeatWith="order"` gives a step one row for every row of the `order` step in the same instance, such as one payment per order. It can't be combined with explicit counts.
+
+Python accepts both the camelCase names shown and snake_case (`timestamp_field`, `records_per_instance`).
+
+## Paths
+
+A path is one route through the steps. Its `weight` sets how often it happens, relative to the others.
+
+```python
+ScenarioPath(
+    name="bulk",
+    steps=["customer", "order"],
+    weight=1,
+    overrides={"customer": {"segment": "wholesale"}},       # values for this path only
+    recordsPerInstance={"order": {"min": 5, "max": 8}},     # row counts for this path only
+)
+```
+
+- Counts are exact: with weights 3 and 1 and 100 instances, you get 75 and 25.
+- When there are at least as many instances as paths, every path gets at least one instance.
+- A path must list its steps in workflow order and include a step's parent step.
+- With no paths, every instance takes one path named `default` through every step. If the scenario has `absence_by_value` checks, Syda instead makes two paths from them: `approved` (80%) and one without the absent tables (20%, or the percentage in `secondaryMetric.value`).
+
+## Shared catalog tables
+
+Some tables aren't owned by one lifecycle: products, plans, doctors. List them as `catalogs` with a total row count instead of making them steps:
+
+```python
+from syda import ScenarioCatalog
+
+scenario = ScenarioDefinition(
+    name="Shop",
+    schemas=schemas,                  # customers, orders, order_items, products
+    steps=[
+        ScenarioStep(name="customer", table="customers"),
+        ScenarioStep(name="order", table="orders", timestampField="ordered_at"),
+        ScenarioStep(name="item", table="order_items", recordsPerInstance=1, maxRecordsPerInstance=4),
+    ],
+    catalogs=[ScenarioCatalog(table="products", rows=200)],
+)
+```
+
+A catalog is made once, before the steps: 1,000 customers still share the same 200 products. Its rows have no instance or path columns. A row's foreign key to a catalog picks one of its rows, and rows of one instance pick different rows when they can. Each row is generated knowing the catalog row it points at, so an order item can copy its product's price. A catalog can link only to catalogs listed before it.
+
+## Copy a value between tables
+
+A binding copies one value to other tables in the same instance:
+
+```python
+from syda import ScenarioBinding
+
+ScenarioBinding(name="ship_to_home", source="customers.state", targets=["orders.ship_state"])
+```
+
+The model doesn't generate the targets. The source must come from a step with one row per instance, before its targets.
+
+## Ready-made values in scenarios
+
+A column with a [ready-made generator](../ready-made-values/) is filled from reference data before the model writes the rest of its table, and the model sees those values, so free text matches them. A value the plan sets (such as a state from a path override) is kept, and the rest of the group agrees with it.
+
+## Check the rules
+
+Checks are rules Syda runs on the finished data. List them in `checks`:
+
+```python
+from syda.scenarios import ScenarioCheck
+
+checks = [
+    ScenarioCheck(name="paid_after_claim", kind="temporal_order",
+                  before="Claim.claim_date", after="Payment.payment_date"),
+    ScenarioCheck(name="no_payment_when_denied", kind="absence_by_value",
+                  source="Claim.status", value="denied", absent_table="Payment"),
+    ScenarioCheck(name="billed_adds_up", kind="sum_matches",
+                  total="Claim.total_billed", parts="ClaimLine.billed_amount"),
+    ScenarioCheck(name="paid_has_amount", kind="semantic_invariant", table="Claim",
+                  condition="status == 'approved'", assertion="amount > 0"),
+]
+```
+
+There are seven kinds: `allowed_values`, `temporal_order`, `absence_by_value`, `state_transition` (also written `state_machine`), `semantic_invariant`, `custom_rule` and `sum_matches`. Each is described in [Scenario format](../../reference/scenario-format/#checks).
+
+Checks do more than report:
+
+- **Each table's request lists the checks it takes part in**, as plain sentences, so the model aims to pass them.
+- **`sum_matches` totals are made true.** Each total becomes the sum of its rows as soon as the rows exist.
+- **Expressions are checked when you define the scenario.** A typo in `custom_rule` or `semantic_invariant` fails right away, not after a paid run.
+
+`ScenarioCheck.describe()` gives a check as one sentence, such as `Claim.claim_date comes before Payment.payment_date`.
+
+### When a check fails
+
+If any row breaks a check, `generate` raises `ScenarioValidationError` and saves nothing:
+
+```python
+from syda import ScenarioValidationError
+
+try:
+    result = engine.generate(scenario, instance_count=200, output_dir="output")
+except ScenarioValidationError as error:
+    for v in error.violations:
+        print(v.table, v.row, v.rule, v.error)
+    rejected = error.result.tables   # the rejected data, for a closer look
+```
+
+### Fix failing rows automatically
+
+`repair_attempts` checks each table as soon as it is made and asks the model again for the rows that break a check, telling it which checks they broke:
+
+```python
+result = engine.generate(scenario, instance_count=500, repair_attempts=2)
+print(result.repairs)   # {'Payment': {'retried': 12, 'fixed': 11, 'stillFailing': 1}}
+```
+
+### Check data you already have
+
+Run a scenario's checks on any tables, without generating anything:
+
+```python
+results, violations = ScenarioEngine.validate_causal_workflow(scenario, tables)
+for r in results:
+    print(r["name"], r["violations"])
+```
+
+`tables` is a dict of pandas DataFrames keyed by table name.
+
+<Aside type="tip">
+`rules` takes plain-language rules (`"Payments are made within 30 days"`) that are added to the model's instructions. They help, but nothing checks them. Use `checks` for anything that must be true.
+</Aside>
+
+## Large scenario tables
+
+The generator's `generation_mode` applies to scenarios too. In `auto` mode, a scenario table with more rows than `codegen_threshold` (500 by default) is filled by code the model writes. Each function sees the row's planned values, its path and fields of the records it links to (for example `row["Patient.age"]`), so a denied claim can get an amount of 0.
+
+Free text that code can't write goes to the model for at most 200 rows per table, spread over every path and status, and the other rows reuse text from a row with the same path and status. So 500 rows and 500,000 rows cost about the same. Use `generation_mode="direct"` when every row needs its own text. `result.code_columns` lists the columns code made in each table. See [Large datasets](../large-datasets/).
+
+## Options for `generate`
+
+| Argument | What it does |
+|----------|--------------|
+| `instance_count` | Number of lifecycles. |
+| `start_at` | Date or datetime of the first instance. |
+| `prompts` | Extra instructions per table: `{"Claim": "Outpatient visits in Ohio"}`. |
+| `output_dir`, `output_format` | Save tables as `csv` (default) or `json`. |
+| `generation_kwargs` | Passed to the generator. `batch_size` sets rows per request. |
+| `progress_callback` | Called as `callback(done_rows, total_rows, table)`. |
+| `repair_attempts` | Times to retry rows that break a check. Default 0. |
+
+All arguments after `instance_count` are keyword-only. See the [Python API](../../reference/python-api/#scenarioengine).
+
+## Next
+
+<CardGrid>
+  <LinkCard title="Scenario format" description="Every field of a scenario, and every check kind." href="../../reference/scenario-format/" />
+  <LinkCard title="Ready-made values" description="Real places, people and codes." href="../ready-made-values/" />
+</CardGrid>

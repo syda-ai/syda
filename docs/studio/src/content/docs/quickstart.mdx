@@ -1,0 +1,71 @@
+---
+title: Quickstart
+description: Run Syda Studio on your own computer with Docker Compose, create an account and connect an AI model.
+---
+
+import { Steps, Aside, CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+Run Studio on your computer in a few minutes. You need [Docker](https://docs.docker.com/get-docker/) with Docker Compose, Git, and an API key from an AI provider such as Anthropic, OpenAI or Google Gemini.
+
+<Steps>
+
+1. Get the code and go to the Studio folder:
+
+   ```bash
+   git clone https://github.com/syda-ai/syda.git
+   cd syda/platform
+   ```
+
+2. Copy the example settings:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+3. Open `.env` and set a database password. Any long random value works. To make one:
+
+   ```bash
+   openssl rand -base64 32
+   ```
+
+   ```ini title=".env"
+   POSTGRES_PASSWORD=paste-the-value-here
+   ```
+
+4. Build and start Studio:
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+   The first build takes a few minutes.
+
+5. Open [http://localhost:3000](http://localhost:3000) and choose **Create workspace**. Enter your name, email and a password of at least 10 characters.
+
+6. Connect an AI model. In the sidebar, open **Connections & settings**. Under **AI models**, choose **Connect** next to your provider, paste your API key, and choose **Verify connection**. Pick a model and choose **Save and use this model**.
+
+   ![The Connections page: Anthropic connected under AI models, the other providers ready to connect](../../assets/screens/connections.webp)
+
+7. Choose **New scenario** in the sidebar and describe the data you need.
+
+</Steps>
+
+<Aside type="tip">
+Each account connects its own AI provider. Keys are stored encrypted and are never shown again. To run a local model, see [Connections](../use/connections/#a-model-on-the-same-computer).
+</Aside>
+
+## Stop and start again
+
+```bash
+docker compose down     # stop; your data is kept
+docker compose up -d    # start again
+```
+
+Your accounts, scenarios and datasets live in Docker volumes, so they survive a restart. `docker compose down -v` deletes them.
+
+## Next steps
+
+<CardGrid>
+  <LinkCard title="Your first dataset" description="A guided tour from the first message to a download." href="../first-dataset/" />
+  <LinkCard title="Install on a server" description="HTTPS, sign-up rules and limits for a shared Studio." href="../self-host/install/" />
+</CardGrid>

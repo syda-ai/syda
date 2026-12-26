@@ -1,0 +1,165 @@
+---
+title: Healthcare claims
+description: A PostgreSQL claims database filled with linked patients, providers, diagnoses, claims and payments, plus four kinds of PDF documents that match them.
+---
+
+import { Steps, Aside } from "@astrojs/starlight/components";
+
+This example builds a small health insurance dataset from start to finish: it creates five tables in PostgreSQL, reads their structure, generates linked rows, makes four kinds of PDF documents from those rows, and writes the rows back to the database.
+
+Source: [`examples/health_insurance_claims`](https://github.com/syda-ai/syda/tree/main/examples/health_insurance_claims)
+
+## What it makes
+
+| Table | Rows | Links to |
+|-------|------|----------|
+| `patient` | 5 | |
+| `provider` | 3 | |
+| `diagnosis` | 10 | `patient`, `provider` |
+| `claim` | 10 | `patient`, `provider`, `diagnosis` |
+| `payment` | 10 | `claim` |
+
+| Document | Count | Values taken from |
+|----------|-------|-------------------|
+| `EnrollmentLetter` | 3 | `patient` (name, date of birth) |
+| `ClinicalNote` | 3 | `patient`, `provider`, `diagnosis` |
+| `ExplanationOfBenefits` | 3 | `patient`, `provider`, `claim`, `diagnosis` |
+| `PaymentConfirmation` | 3 | `patient`, `provider`, `payment`, `diagnosis` |
+
+## Run it
+
+<Steps>
+
+1. Start a PostgreSQL server and create an empty database, such as `syda_bioit_demo`.
+
+2. Put the connection details and your key in `examples/health_insurance_claims/.env`:
+
+   ```bash title=".env"
+   DB_USER=postgres
+   DB_PASSWORD=postgres
+   DB_HOST=localhost
+   DB_PORT=5432
+   DB_NAME=syda_bioit_demo
+   ANTHROPIC_API_KEY=sk-ant-...
+   ```
+
+3. Run the script from its folder:
+
+   ```bash
+   cd examples/health_insurance_claims
+   python demo.py
+   ```
+
+</Steps>
+
+<Aside type="caution">
+The script drops and recreates the five tables. Point it at a database you can wipe.
+</Aside>
+
+## How it works
+
+### 1. Read the tables from the database
+
+The script creates the tables with `CREATE TABLE` statements, then reads them back:
+
+```python
+from syda import DatabaseSchemaLoader
+
+loader = DatabaseSchemaLoader(engine)
+schemas = loader.load_schemas()
+```
+
+Foreign keys such as `claim.diagnosis_id REFERENCES diagnosis(diagnosis_id)` become `foreign_key` columns, so Syda makes `patient` and `provider` first, then `diagnosis`, `claim` and `payment`. See [Load into a database](../../guides/databases/).
+
+### 2. Add the document tables
+
+Each document is a schema with a template and foreign keys to the columns it shows. All foreign keys to one table come from the same row, so a clinical note's patient name and date of birth belong to the same patient:
+
+```python
+"ClinicalNote": {
+    "__template__": True,
+    "__description__": "Clinical visit note linked to a diagnosis record",
+    "__depends_on__": ["diagnosis", "patient", "provider"],
+    "__foreign_keys__": {
+        "patient_name":   ["patient",   "patient_name"],
+        "date_of_birth":  ["patient",   "date_of_birth"],
+        "provider_name":  ["provider",  "provider_name"],
+        "specialty":      ["provider",  "specialty"],
+        "diagnosis_code": ["diagnosis", "diagnosis_code"],
+        "visit_date":     ["diagnosis", "visit_date"],
+    },
+    "__template_source__": os.path.join(TEMPLATE_DIR, "clinical_note.html"),
+    "__input_file_type__": "html",
+    "__output_file_type__": "pdf",
+    "patient_name":    {"type": "string", "description": "Patient full name"},
+    "chief_complaint": {"type": "string", "description": "Patient's chief complaint in 1-2 sentences"},
+    "treatment_plan":  {"type": "string", "description": "Treatment plan prescribed, 2-3 sentences"},
+    # ...
+},
+```
+
+```python
+schemas.update(document_schemas())
+```
+
+### 3. Generate everything in one call
+
+```python
+generator = SyntheticDataGenerator(
+    model_config=ModelConfig(
+        provider="anthropic",
+        model_name="claude-haiku-4-5-20251001",
+        temperature=0.7,
+        max_tokens=8192,
+    )
+)
+
+results = generator.generate_for_schemas(
+    schemas=schemas,
+    sample_sizes={"patient": 5, "provider": 3, "diagnosis": 10, "claim": 10, "payment": 10,
+                  "EnrollmentLetter": 3, "ClinicalNote": 3,
+                  "ExplanationOfBenefits": 3, "PaymentConfirmation": 3},
+    prompts={
+        "diagnosis": "Generate realistic diagnoses using common ICD-10 codes "
+                     "(e.g. I10, E11.9, J45.50, M54.5). Visit dates within last 2 years.",
+        "claim": "Generate realistic healthcare claims with CPT procedure codes "
+                 "(e.g. 99213, 99214, 93000). Amounts $100-$2500.",
+        # ...
+    },
+    output_dir=OUTPUT_DIR,
+)
+```
+
+### 4. Write the tables back
+
+```python
+structured = {k: v for k, v in results.items()
+              if k in ("patient", "provider", "diagnosis", "claim", "payment")}
+loader.write_to_database(structured)
+```
+
+`write_to_database` inserts parents before children in one transaction.
+
+## Output
+
+```text
+output/
+├── patient.csv
+├── provider.csv
+├── diagnosis.csv
+├── claim.csv
+├── payment.csv
+├── run_report_<time>.html
+├── EnrollmentLetter/document_1.pdf … document_3.pdf
+├── ClinicalNote/document_1.pdf … document_3.pdf
+├── ExplanationOfBenefits/document_1.pdf … document_3.pdf
+└── PaymentConfirmation/document_1.pdf … document_3.pdf
+```
+
+The repository includes a [sample of this output](https://github.com/syda-ai/syda/tree/main/examples/health_insurance_claims/output).
+
+## Make it your own
+
+- **Better codes.** Add [ready-made generators](../../guides/ready-made-values/) for `npi.number` on providers and `icd10.code` with `icd10.description` on diagnoses, so codes are valid and match their descriptions.
+- **Keep a lifecycle together.** Here each document picks its patient, provider and diagnosis separately, so a note can show another patient's diagnosis. A [scenario](../../guides/scenarios/) keeps each claim's patient, diagnosis and payment in one instance, with dates in order.
+- **No PostgreSQL?** Write the schemas as dicts or YAML and skip the database steps.

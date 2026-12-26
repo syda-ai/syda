@@ -1,0 +1,96 @@
+---
+title: Save and export
+description: Get generated data back as pandas DataFrames, save it as CSV or JSON files, and find documents, run reports and the code cache.
+---
+
+import { Aside, CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+Every run returns your data as pandas DataFrames. Add an `output_dir` and Syda also writes files. This page shows what you get and where.
+
+## Work with the DataFrames
+
+`generate_for_schemas` and `generate_for_sqlalchemy_models` return a dict of DataFrames keyed by table name:
+
+```python
+results = generator.generate_for_schemas(schemas=schemas, sample_sizes={"Customer": 20, "Order": 50})
+
+customers = results["Customer"]
+orders = results["Order"]
+
+print(len(orders), orders.columns.tolist())
+joined = orders.merge(customers, left_on="customer_id", right_on="id", suffixes=("", "_customer"))
+```
+
+The DataFrames are complete even when you also write files. Save them in any format pandas supports:
+
+```python
+orders.to_excel("orders.xlsx", index=False)   # openpyxl comes with Syda
+orders.to_parquet("orders.parquet")           # needs pyarrow installed
+```
+
+## Write files
+
+```python
+results = generator.generate_for_schemas(
+    schemas=schemas,
+    output_dir="output",
+    output_format="csv",   # or "json"
+)
+```
+
+| Format | File | Contents |
+|--------|------|----------|
+| `csv` (default) | `output/<table>.csv` | Header row, no index column. |
+| `json` | `output/<table>.json` | A JSON array of records. A table written in chunks (direct mode, over 10,000 rows) is one record per line instead. |
+
+File names are the table name in lowercase: the `Customer` table becomes `customer.csv`.
+
+## What the output folder holds
+
+```text
+output/
+├── customer.csv                      tables
+├── order.csv
+├── Receipt/                          documents, one folder per document table
+│   ├── document_1.pdf
+│   └── document_2.pdf
+├── run_report_20260609_014948.html   run report (UTC time)
+└── .syda_cache/                      code written in code-gen mode
+    └── order_1e5b150c058c6126.py
+```
+
+- **Tables**: one file per table.
+- **Documents**: a folder per [document table](../documents/), named exactly like the table, with `document_<n>.pdf` or `.html`. Document tables have no CSV; their values are in `results`.
+- **Run report**: rows, mode, model calls, tokens and estimated cost per table and column. A new one is written each run. See [Large datasets](../large-datasets/#see-time-tokens-and-cost).
+- **Code cache**: model-written column functions you can read and edit. See [Large datasets](../large-datasets/#reuse-code-with-the-cache).
+
+<Aside type="note">
+Files are overwritten when you run again with the same `output_dir`. Run reports pile up, one per run.
+</Aside>
+
+## Scenario output
+
+`ScenarioEngine.generate(..., output_dir="output", output_format="csv")` writes one file per table in the same way, and only after every check passes. Tables a run leaves empty (a step no path reaches) are not written. Each row includes `scenario_instance_id` and `scenario_path`. The result also has `path_counts`, `instance_ids`, `repairs` and `code_columns`. See [Scenarios](../scenarios/).
+
+## From the command line
+
+```bash
+# One file per table in a folder
+syda generate --schema schemas/ --rows 50 --output-dir output
+
+# One table to one file; the format follows the extension
+syda generate --schema schemas/customer.yml --rows 50 --output customers.json
+```
+
+Without `--output` or `--output-dir`, `syda generate` writes to the current folder and warns you. See the [CLI reference](../../reference/cli/).
+
+## Load into a database
+
+To write the DataFrames into SQLite, PostgreSQL or MySQL in the right order, see [Load into a database](../databases/).
+
+## Next
+
+<CardGrid>
+  <LinkCard title="Load into a database" description="Write results back in foreign key order." href="../databases/" />
+  <LinkCard title="Python API" description="Every argument of generate_for_schemas." href="../../reference/python-api/" />
+</CardGrid>

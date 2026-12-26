@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Syda documentation</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <style>
+    :root { color-scheme: dark; --forest: #0d1e18; --mint: #9ee1c4; --text: #edf5ef; --muted: #a8bdb2; --card: #12211b; --line: #294036; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; background: radial-gradient(1200px 600px at 20% -10%, #173026, transparent), #0b1612; color: var(--text);
+      font: 16px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; display: grid; place-items: center; padding: 2rem 1.25rem; }
+    main { width: 100%; max-width: 56rem; }
+    header { display: flex; align-items: center; gap: .6rem; margin-bottom: 2.5rem; font-weight: 700; font-size: 1.2rem; }
+    header img { width: 1.8rem; height: 1.8rem; }
+    h1 { font-size: clamp(2rem, 6vw, 3.2rem); line-height: 1.05; margin: 0 0 .75rem; letter-spacing: -.02em; }
+    p.lead { color: var(--muted); font-size: 1.15rem; margin: 0 0 2.25rem; max-width: 36rem; }
+    .grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); }
+    a.card { display: block; padding: 1.5rem; border-radius: 1rem; background: var(--card); border: 1px solid var(--line); color: inherit; text-decoration: none; transition: border-color .15s, transform .15s; }
+    a.card:hover { border-color: var(--mint); transform: translateY(-2px); }
+    .card h2 { margin: 0 0 .4rem; font-size: 1.35rem; }
+    .card p { margin: 0 0 1rem; color: var(--muted); }
+    .card span { color: var(--mint); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <main>
+    <header><img src="mark.svg" alt=""> Syda</header>
+    <h1>Documentation</h1>
+    <p class="lead">Realistic, connected synthetic data and documents, made with AI models. Pick where you work.</p>
+    <div class="grid">
+      <a class="card" href="studio/">
+        <h2>Syda Studio</h2>
+        <p>The self-hosted web app: describe data in a chat, review the plan, generate and test datasets.</p>
+        <span>Studio docs →</span>
+      </a>
+      <a class="card" href="python/">
+        <h2>Syda for Python</h2>
+        <p>The library, command line and MCP server for generating data from your own code and tools.</p>
+        <span>Python docs →</span>
+      </a>
+    </div>
+  </main>
+</body>
+</html>

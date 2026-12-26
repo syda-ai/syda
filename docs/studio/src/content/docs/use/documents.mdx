@@ -1,0 +1,94 @@
+---
+title: Documents
+description: Turn rows into PDF or HTML documents in Syda Studio, such as an invoice per order, from a built-in layout or your own template.
+---
+
+import { Steps, Aside } from "@astrojs/starlight/components";
+
+A **document table** turns each row of another table into a PDF or HTML file: an invoice per order, a letter per application, a clinical note per visit. Each document shows values from its own row and the rows it links to, so the documents match the tables.
+
+## Ask in the chat
+
+The quickest way is to ask: "a PDF invoice for each order" or "a discharge letter per visit". The chat adds a document table from the built-in layouts and fills in the fields that fit.
+
+To use your own layout, choose **Attach** in the chat box, pick a sample document, and say "use this as the claim form, one per claim".
+
+## Add a document in the editor
+
+On the scenario editor's **Schema** tab, choose **Add document**. The window has two ways to lay out the document: **Built-in layouts** and **Upload your template**.
+
+{/* screenshot: Add document dialog with Built-in layouts, an invoice and the live preview */}
+
+### Built-in layouts
+
+<Steps>
+
+1. **Document type**: Invoice, Receipt, Account statement, Letter, Clinical note or Contract summary.
+2. **One document per row of**: the table that gets one document per row, for example Order.
+3. **Fields to show**: tick the fields from that table and the tables it links to. Fields that fit the type, such as a customer's name or the order total, start ticked.
+4. **Name** the document table and pick the **Format**: PDF or HTML.
+
+</Steps>
+
+A live preview with sample values shows how it looks. Choose **Add document** to add the table.
+
+Built-in layouts are A4, ready to print and self-contained: no outside fonts, images or links. They hide values that are missing. Each type also adds fields of its own, such as an invoice number, issue and due dates, and notes.
+
+### Upload your own template
+
+Choose **Upload your template**, then:
+
+<Steps>
+
+1. Choose a file: a PDF, a photo or scan (JPEG or PNG), a Word `.docx` file or an HTML file, up to 8 MB.
+2. Pick the table that gets one document per row.
+3. Optionally name it and pick PDF or HTML.
+4. Choose **Use this template**.
+
+</Steps>
+
+What happens next depends on the file:
+
+- **A fillable PDF form** is kept and filled as it is. Each form field becomes a column, and every generated row fills a copy of the form.
+- **Anything else** (a flat PDF, a photo, a Word file, HTML) is rebuilt by your AI model as an HTML template that matches the sample's layout. This usually takes 20 to 60 seconds. Only the first 3 pages of a PDF are read.
+
+Your sample and the rebuilt version with sample values appear side by side. Choose **Rebuild again** if you want another try, then **Add document**.
+
+Your sample itself is not stored. For a fillable form, only the blank form is kept, with any values it came with cleared.
+
+<Aside type="note">
+HEIC photos and password-protected PDFs can't be read. Export the photo as JPEG or PNG, or upload an unprotected copy of the PDF.
+</Aside>
+
+## Change a document table
+
+A document table's section on the **Schema** tab has:
+
+- **Edit document**: reopens the window to change the type, fields or name (built-in layouts only).
+- **Format**: PDF or HTML.
+- **Remove template**: turns it back into an ordinary table.
+- **Advanced: edit HTML**: edit the template yourself. Placeholders such as `{{ invoice_number }}` take the row's values. Fields linked through a foreign key show the parent row's values.
+
+**Make document table** turns any table into a document table with a simple starter template you can then edit.
+
+Document table names may only use letters, digits, `_` and `-`.
+
+## Check documents
+
+Scenarios with documents get extra tests, both free: **Documents complete** (no empty documents, unfilled placeholders or missing values printed as None) and **Documents show their data** (each document shows its own row's values). For rules only reading can check, such as "each denial letter gives the reason", add **Rules the AI reads in documents**. See [Tests and checks](../tests/#rules-the-ai-reads-in-documents).
+
+A placeholder with no matching field stops the run before it starts, with the reason. A document that fails to render fails the run, also with the reason.
+
+## Look at generated documents
+
+![The Documents tab of a run, showing a PDF receipt in the viewer](../../../assets/screens/run-documents.webp)
+
+A run with documents shows them on the run page's **Overview** and **Documents** tabs, and on the chat's run card. Step through them one at a time with the arrows or the list, choose **Open** to see one on its own, or **Download** to save it. **Download dataset** includes every document in its zip.
+
+### On a phone
+
+Some browsers can't show a PDF inside a page, for example Chrome on Android, or Firefox with its PDF viewer turned off. They show **Open PDF** and **Download** instead. **Open PDF** opens the file in the phone's PDF viewer.
+
+## Safety
+
+Templates run in a sandbox and can't load outside files or addresses. Studio serves generated HTML documents with a sandbox policy and shows them in a sandboxed frame, so a template can't run scripts in Studio. See [Security](../../self-host/security/).

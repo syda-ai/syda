@@ -1,0 +1,159 @@
+---
+title: Load into a database
+description: Read table schemas from SQLite, PostgreSQL or MySQL, generate matching data, and write it back in foreign key order.
+---
+
+import { Steps, Tabs, TabItem, Aside, CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+Already have a database? Syda can read its tables, generate data that fits them, and insert the rows back, parents before children. You don't write any schemas by hand.
+
+## Read, generate, write back
+
+<Steps>
+
+1. Connect and read the schemas:
+
+   ```python
+   from syda import DatabaseSchemaLoader, SyntheticDataGenerator
+
+   loader = DatabaseSchemaLoader("sqlite:///shop.db")
+   schemas = loader.load_schemas()            # every table
+   # schemas = loader.load_schemas(table_names=["customers", "orders"])
+   ```
+
+2. Generate:
+
+   ```python
+   generator = SyntheticDataGenerator()
+   results = generator.generate_for_schemas(
+       schemas=schemas,
+       sample_sizes={"customers": 50, "orders": 200},
+   )
+   ```
+
+3. Write the rows back:
+
+   ```python
+   loader.write_to_database(results, if_exists="append")
+   ```
+
+</Steps>
+
+`DatabaseSchemaLoader` takes a SQLAlchemy connection URL or an existing SQLAlchemy engine.
+
+<Tabs syncKey="database">
+  <TabItem label="SQLite">
+    ```python
+    DatabaseSchemaLoader("sqlite:///path/to/shop.db")
+    ```
+  </TabItem>
+  <TabItem label="PostgreSQL">
+    ```python
+    import os
+    DatabaseSchemaLoader(os.environ["DATABASE_URL"])
+    # e.g. postgresql://user:password@localhost:5432/shop
+    ```
+  </TabItem>
+  <TabItem label="MySQL">
+    ```python
+    DatabaseSchemaLoader("mysql+pymysql://user:password@localhost/shop")
+    ```
+  </TabItem>
+</Tabs>
+
+Drivers for PostgreSQL (`psycopg2`) and MySQL (`pymysql`) come with Syda. Other databases work when you install their SQLAlchemy driver.
+
+## What Syda reads from the database
+
+Only structure, unless you ask for more:
+
+- Column types, primary keys, `NOT NULL` and single-column `UNIQUE`.
+- Foreign keys, which become `foreign_key` columns with `references`.
+- Text lengths (`max_length`) and decimal places (`decimals`).
+- `CHECK` constraints: `status IN ('a', 'b')` becomes an `enum`; plain ranges such as `amount > 0` or `age BETWEEN 18 AND 120` become `min` and `max`.
+- Column defaults and table and column comments, added to descriptions so the model reads them.
+
+Here is a table read from the [example SQLite database](https://github.com/syda-ai/syda/tree/main/examples/database_integration):
+
+```python
+{
+    "claim_id": {"type": "integer", "primary_key": True, "not_null": True},
+    "patient_id": {
+        "type": "foreign_key",
+        "references": {"schema": "patient", "field": "patient_id"},
+        "not_null": True,
+    },
+    "procedure_code": {"type": "string"},
+    "claim_amount": {"type": "float", "constraints": {"decimals": 2}},
+    "submission_date": {"type": "date"},
+}
+```
+
+### Type mapping
+
+| Database type contains | Syda type |
+|------------------------|-----------|
+| `int` | `integer` |
+| `char`, `text`, `clob` | `string` |
+| `date`, `time` | `date` |
+| `numeric`, `decimal`, `number`, `money` | `float` (or `integer` with no decimal places) |
+| `float`, `real`, `double` | `float` |
+| `bool`, SQL Server `bit` | `boolean` |
+| anything else | `string` |
+
+### Optional extras
+
+```python
+schemas = loader.load_schemas(row_counts=True, example_values=True)
+```
+
+- `row_counts=True` adds `__row_count__` to each table: the database's own estimate, or the rows counted up to 100,000 where it keeps none (SQLite, or a PostgreSQL table never analyzed). Only the count is read. Use it to pick sample sizes in the same proportions.
+- `example_values=True` reads short-list text columns (at most 30 different values in the first 10,000 rows, such as status codes) and adds the values to the description. This reads data. Columns that look personal (names, emails, addresses, notes and the like), keys, unique columns and long text are never read.
+
+## Edit schemas before you generate
+
+To add descriptions, prompts or [ready-made generators](../ready-made-values/), save the schemas as files, edit them, and generate from the files:
+
+```python
+schema_files = loader.save_schemas("schemas/", format="yaml")   # or "json"
+# {"customers": "/abs/path/schemas/customers.yaml", ...}
+
+# ...edit the files...
+
+results = generator.generate_for_schemas(schemas=schema_files)
+```
+
+## Writing back
+
+`write_to_database(data, if_exists="append")` inserts the DataFrames in foreign key order, using the foreign keys it reads from the database. All rows go in one transaction, so a failure leaves no rows behind (a table it had to create may stay, empty).
+
+| `if_exists` | What happens to an existing table |
+|-------------|-------------------------------|
+| `append` (default) | Adds the new rows. |
+| `replace` | Deletes the existing rows (children first), then inserts. Tables and constraints stay. |
+| `fail` | Raises an error if the table exists. |
+
+Every column in a DataFrame must exist in its table. A table that doesn't exist yet is created from the DataFrame.
+
+<Aside type="caution">
+With `append`, generated primary keys start at 1 and can clash with rows already in the table. Use an empty database, or `replace`, unless your keys can't collide.
+</Aside>
+
+## From the command line
+
+```bash
+# Read schemas into files
+syda db infer --db-url sqlite:///shop.db --output-dir schemas/
+
+# Read, generate and write back in one step
+syda db generate --db-url sqlite:///shop.db --rows 50 --write-back --if-exists replace
+```
+
+See [`syda db`](../../reference/cli/#syda-db-infer) for every option.
+
+## Next
+
+<CardGrid>
+  <LinkCard title="Healthcare claims example" description="A PostgreSQL database plus documents." href="../../examples/healthcare-claims/" />
+  <LinkCard title="CLI reference" description="syda db infer and syda db generate." href="../../reference/cli/" />
+</CardGrid>

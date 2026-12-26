@@ -1,0 +1,128 @@
+---
+title: REST API
+description: Sign in to the Syda Studio API, then save scenarios, start runs, follow their status and download results from your own scripts.
+---
+
+import { Steps, Aside } from "@astrojs/starlight/components";
+
+Everything the Studio app does goes through its REST API, so you can script it: save a scenario, start a run, wait for it and download the data. All paths start with `/api` on the address people open Studio at, for example `https://studio.example.com/api/scenarios`. Requests and responses are JSON.
+
+<Aside type="note">
+The API is the one the Studio app uses. It can change between versions; check the endpoint reference of the version you run (below).
+</Aside>
+
+## Sign in
+
+The API uses the same session cookie as the app. Sign in with an email and password to get it:
+
+```bash
+curl -c cookies.txt -X POST https://studio.example.com/api/auth/cookie/login \
+  --data-urlencode "username=you@example.com" \
+  --data-urlencode "password=$STUDIO_PASSWORD"
+```
+
+A successful sign-in answers `204` and stores the `syda_session` cookie in `cookies.txt`. Send it with every request (`-b cookies.txt`). It lasts 30 days. Each request acts as that account and sees only its scenarios and runs.
+
+If the server uses email-code sign-in only, password sign-in is off: request a code with `POST /api/auth/email-code/request`, then exchange it with `POST /api/auth/email-code/verify`, which sets the same cookie.
+
+## Generate a dataset
+
+<Steps>
+
+1. **Save a scenario** (optional). Post a scenario object, for example one you exported from a run:
+
+   ```bash
+   curl -b cookies.txt -X POST https://studio.example.com/api/scenarios \
+     -H "Content-Type: application/json" -d @scenario.json
+   ```
+
+   The answer includes the scenario's `id`. `GET /api/scenarios/{id}` returns a saved scenario, so you can also start from one designed in the app.
+
+2. **Start a run.** Send the scenario, and its `scenarioId` to list the run under it:
+
+   ```bash
+   curl -b cookies.txt -X POST https://studio.example.com/api/generate \
+     -H "Content-Type: application/json" \
+     -d '{"scenario": { ... }, "scenarioId": "SCENARIO_ID"}'
+   ```
+
+   The answer has the run's `jobId` and `status: "queued"`. The run uses the provider and model chosen in the account's model menu. Per-account [limits](../../self-host/limits/) apply.
+
+3. **Wait for it.** Poll the status every few seconds:
+
+   ```bash
+   curl -b cookies.txt https://studio.example.com/api/status/JOB_ID
+   ```
+
+   `status` moves through `queued`, `generating`, `validating` and `evaluating` to `complete`, `failed` or `cancelled`. `progress` goes from 0 to 100, and `currentStage` says what is happening.
+
+4. **Download the data** when the status is `complete`:
+
+   ```bash
+   curl -b cookies.txt -OJ "https://studio.example.com/api/download/JOB_ID?format=csv"
+   ```
+
+   `format` is `csv` (default) or `json`. Add `table=Claim` for one table. With several tables or any documents, the answer is a zip.
+
+</Steps>
+
+## Main endpoints
+
+### Scenarios
+
+| Method and path | What it does |
+| :--- | :--- |
+| `GET /api/scenarios` | Your saved scenarios, with each one's latest run. |
+| `POST /api/scenarios` | Save a new scenario. |
+| `GET /api/scenarios/{id}` | One saved scenario. |
+| `PUT /api/scenarios/{id}` | Replace a saved scenario. |
+| `DELETE /api/scenarios/{id}` | Delete a saved scenario. Its runs are kept. |
+| `POST /api/validate` | Check a scenario before a run. Returns problems, each tied to the editor tab where it is fixed. |
+| `POST /api/estimate` | Rows per table and an estimate of model tokens and cost. |
+
+### Runs
+
+| Method and path | What it does |
+| :--- | :--- |
+| `POST /api/generate` | Start a run. Body: `scenario`, and optionally `scenarioId`, `referenceData` (sample rows by table) and `preview` (a 5-instance sample kept out of the run history). |
+| `GET /api/status/{jobId}` | Status, progress and stats of a run. |
+| `GET /api/jobs` | Your runs, newest first. `scenarioId` filters, `limit` caps the list (50 by default). |
+| `GET /api/jobs/{jobId}` | One run in full, including flagged rows. |
+| `POST /api/jobs/{jobId}/cancel` | Cancel a queued or running run. |
+| `POST /api/jobs/{jobId}/retest` | Run changed checks on a finished run's files. Nothing is generated. |
+| `GET /api/preview/{jobId}` | Rows of a finished run, page by page: `table`, `limit` (up to 100), `offset`. |
+| `GET /api/download/{jobId}` | The dataset: `format=csv` or `json`, optional `table`. |
+| `GET /api/evaluation/{jobId}/report` | The evaluation report: `format=json` (default) or `html`. |
+
+### Chat
+
+| Method and path | What it does |
+| :--- | :--- |
+| `POST /api/agent/chat/complete` | Send `prompt` (and optionally `currentScenario` and `history`) and get one JSON answer: `message`, and a drafted `scenario` when there was enough to draft one. |
+| `POST /api/agent/chat` | The same, streamed as server-sent events. This is what the app uses. |
+| `GET /api/conversations`, `GET /api/conversations/{id}` | Saved chats. |
+
+### Other
+
+| Method and path | What it does |
+| :--- | :--- |
+| `GET /api/ready-made` | The [ready-made values](../../use/ready-made-values/) a column can name, such as `us_address.city`. |
+| `GET /api/document-templates` | The built-in document types. |
+| `GET /api/connections/profiles` | Your saved database connections (without passwords). |
+| `POST /api/connections/export` | Write a finished run into a database. |
+| `GET /api/settings` | Your AI providers and the model in use. Keys are never returned. |
+| `GET /api/features` | Features added by installed [extensions](../extensions/). |
+| `GET /api/health` | `{"status": "ok"}` when the API is up. No sign-in needed. |
+
+Errors come back with an HTTP status and a `detail` field holding a plain sentence: `404` for something that doesn't exist or isn't yours, `409` when a run isn't in the right state (for example downloading before it is complete), `422` for a scenario with problems, `429` over a limit.
+
+## Endpoint reference
+
+The backend is a [FastAPI](https://fastapi.tiangolo.com/) app, so it describes every endpoint, with request and response fields, in an OpenAPI document at `/openapi.json` and an interactive page at `/docs`. These paths are on the backend itself, not under `/api`, so the Studio app doesn't serve them:
+
+- **Running from source** (`npm run dev`): open [http://localhost:8000/docs](http://localhost:8000/docs).
+- **Docker Compose**: the backend isn't published to the host. Save the OpenAPI document from inside the container and open it in any OpenAPI viewer:
+
+  ```bash
+  docker compose exec backend python -c "import urllib.request; print(urllib.request.urlopen('http://localhost:8000/openapi.json').read().decode())" > openapi.json
+  ```

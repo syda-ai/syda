@@ -1,0 +1,81 @@
+---
+title: Your first dataset
+description: A guided tour of Syda Studio, from describing the data in the chat to reviewing the plan, generating it, checking the results and downloading.
+---
+
+import { Steps, Aside, CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+This tour takes you from one sentence to a tested, downloaded dataset. It takes about 10 minutes. Before you start, [run Studio and connect an AI model](../quickstart/).
+
+## 1. Describe the data
+
+Choose **New scenario** in the sidebar. The page asks "What should we generate?". Type what you need in plain words, or pick one of the suggested prompts (**Insurance claims**, **Patient journeys**, **E-commerce orders**).
+
+A good first request names the main records, how many you want, and the outcomes you care about:
+
+```text
+100 insurance claims where 15% are denied, with realistic diagnoses,
+providers and payment dates. Denied claims have no payment.
+```
+
+Press Enter to send. The chat takes a little while to draft a plan.
+
+## 2. Read the draft
+
+The reply holds a card with your scenario: the plan Studio will follow. It shows:
+
+- **Workflow**: the tables in the order records are made, for example Patient, Policy, Claim, Payment.
+- **Scenario paths**: the outcomes and their shares, for example `approved · 85%` and `denied · 15%`.
+- **Schema preview**: every table and column. Open **Browse tables and columns** to see them.
+- **Rules**: rules in words the AI follows while it writes the data.
+- **Tests**: what Studio checks on every run, and which tests must pass.
+
+![A chat with a drafted scenario: its workflow, schema preview, rules, tests and the Review plan button](../../assets/screens/chat-draft.webp)
+
+The scenario is saved as soon as it is drafted. You can find it later under **Scenarios**.
+
+## 3. Change what you don't like
+
+Ask for changes in the same chat, for example:
+
+```text
+Make it 500 claims and add a column for the submission channel.
+```
+
+The chat changes only what you asked for and updates the card. For changes you'd rather make by hand, choose **Edit full scenario** to open the [scenario editor](../use/scenario-editor/).
+
+## 4. Review the plan
+
+Choose **Review plan** on the card. The **Review before generating** window shows how many instances, tables, workflow steps and rules the run has, and a **Generation estimate**: the model that will be used and roughly what the run will cost with your provider.
+
+![The Review before generating dialog with the size, tables, destination and cost estimate](../../assets/screens/review-plan.webp)
+
+## 5. Generate
+
+Choose **Generate dataset**. A run card appears in the chat with a progress bar. The run goes through three steps: design, generate and check. Small datasets take a minute or two; big ones take longer. You can leave the page; the run keeps going on the server.
+
+## 6. Look at the results
+
+When the run ends, the card says **Dataset ready** and shows a short summary: rows per table and the test results. Choose **Browse full dataset** to open the run page. It has these tabs:
+
+- **Overview**: the run summary, workflow and rules.
+- **Generated data**: every table, page by page. Select a linked value to jump to the row it points at.
+- **Documents**: only when the scenario makes documents.
+- **Evaluation**: the test report, with the rows that failed each check.
+
+A run that passes every test is marked **Complete**. If a report-only test fails, it is marked **Needs review**. If a must-pass test fails, it is marked **Failed**. Studio keeps the files in every case, so you can see what went wrong. [Tests and checks](../use/tests/) explains the difference.
+
+## 7. Download
+
+Choose **Download dataset** for CSV files (a zip when there is more than one table), or **JSON** for the same data as JSON. To write the data straight into a database, use **Export to database**. See [Runs and results](../use/runs/).
+
+<Aside type="tip">
+After a run, ask the chat about it: "how many claims were denied?" The chat answers by querying the generated data.
+</Aside>
+
+## Next steps
+
+<CardGrid>
+  <LinkCard title="Concepts" description="The words Studio uses, explained once." href="../concepts/" />
+  <LinkCard title="Write good requests" description="Get better drafts from the chat." href="../use/chat/" />
+</CardGrid>

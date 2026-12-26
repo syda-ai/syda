@@ -1,0 +1,200 @@
+---
+title: Describe your tables
+description: Write table schemas for Syda as Python dicts, YAML or JSON files, or SQLAlchemy models, with types, descriptions and constraints.
+---
+
+import { Tabs, TabItem, Aside, CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+A schema tells Syda what one table looks like. This page shows how to write one in each format Syda reads, and what you can put in it.
+
+## The smallest schema
+
+A schema maps column names to types. Pass one or more schemas to `generate_for_schemas`, keyed by table name:
+
+```python
+from syda import SyntheticDataGenerator
+
+generator = SyntheticDataGenerator()
+results = generator.generate_for_schemas(
+    schemas={"users": {"id": "integer", "name": "text", "email": "email"}},
+    sample_sizes={"users": 10},
+)
+```
+
+The table name is the key in `schemas` (`users`), not a file name. It names the DataFrame in `results` and the output file (`users.csv`).
+
+## The same table in each format
+
+<Tabs syncKey="schema-format">
+  <TabItem label="Dict">
+    ```python
+    schemas = {
+        "Customer": {
+            "__table_description__": "Customers of an online store",
+            "id": {"type": "integer", "description": "Customer ID", "primary_key": True},
+            "name": {"type": "text", "description": "Full name"},
+            "email": {"type": "email", "unique": True},
+            "plan": {"type": "text", "enum": ["free", "pro", "enterprise"]},
+            "signup_date": {"type": "date", "description": "Signed up in the last 3 years"},
+        }
+    }
+    ```
+  </TabItem>
+  <TabItem label="YAML">
+    ```yaml title="schemas/customer.yml"
+    __table_description__: Customers of an online store
+    id:
+      type: integer
+      description: Customer ID
+      primary_key: true
+    name:
+      type: text
+      description: Full name
+    email:
+      type: email
+      unique: true
+    plan:
+      type: text
+      enum: [free, pro, enterprise]
+    signup_date:
+      type: date
+      description: Signed up in the last 3 years
+    ```
+
+    ```python
+    schemas = {"Customer": "schemas/customer.yml"}
+    ```
+  </TabItem>
+  <TabItem label="JSON">
+    ```json title="schemas/customer.json"
+    {
+      "__table_description__": "Customers of an online store",
+      "id": {"type": "integer", "description": "Customer ID", "primary_key": true},
+      "name": {"type": "text", "description": "Full name"},
+      "email": {"type": "email", "unique": true},
+      "plan": {"type": "text", "enum": ["free", "pro", "enterprise"]},
+      "signup_date": {"type": "date", "description": "Signed up in the last 3 years"}
+    }
+    ```
+
+    ```python
+    schemas = {"Customer": "schemas/customer.json"}
+    ```
+  </TabItem>
+  <TabItem label="SQLAlchemy">
+    ```python
+    from sqlalchemy import Column, Date, Integer, String
+    from sqlalchemy.orm import declarative_base
+
+    Base = declarative_base()
+
+    class Customer(Base):
+        """Customers of an online store"""
+        __tablename__ = "customers"
+        id = Column(Integer, primary_key=True, comment="Customer ID")
+        name = Column(String(100), nullable=False, comment="Full name")
+        email = Column(String(120), unique=True, comment="Email address")
+        plan = Column(String(20), comment="free, pro or enterprise")
+        signup_date = Column(Date, comment="Signed up in the last 3 years")
+
+    results = generator.generate_for_sqlalchemy_models(
+        sqlalchemy_models=[Customer],
+        sample_sizes={"customers": 10},
+    )
+    ```
+
+    The table is named after `__tablename__`. The class docstring becomes the table description and each `comment` a column description. See [From SQLAlchemy models](../../examples/from-sqlalchemy/).
+  </TabItem>
+</Tabs>
+
+You can mix formats in one call: some tables as dicts, others as file paths. File paths must end in `.yml`, `.yaml` or `.json`.
+
+## What a column can say
+
+Write a column as a bare type (`"name": "text"`) or as a dictionary with more detail:
+
+| Key | What it does |
+|-----|--------------|
+| `type` | Required. One of the [field types](../../reference/field-types/), such as `text`, `integer`, `date`, `email` or `foreign_key`. |
+| `description` | Plain words for the model. The most useful key you have. |
+| `primary_key`, `unique`, `not_null`, `nullable`, `enum`, `length`, `min_length`, `max_length` | Constraints you can write next to `type`. |
+| `constraints` | A block for any constraint, including `min`, `max`, `decimals`, `pattern` and `format`. |
+| `generator` | Fill the column from a [ready-made generator](../ready-made-values/), such as `us_address.city`. |
+| `force_llm` | Always have the model write this column, even in [code-gen mode](../large-datasets/). |
+| `references` | For `foreign_key` columns: the parent table and column. See [Link tables](../relationships/). |
+
+```yaml
+price:
+  type: float
+  description: Retail price in USD
+  constraints:
+    min: 4.99
+    max: 999.99
+    decimals: 2
+```
+
+<Aside type="caution">
+Put `min`, `max`, `decimals`, `pattern` and `format` inside `constraints`. Written next to `type`, Syda ignores them. Only the keys in the table row above can sit next to `type`.
+</Aside>
+
+### What Syda does with constraints
+
+Every constraint goes into the request to the model. Some are also enforced after the rows come back:
+
+- Whole-number primary keys (`integer`, `int`, `number`, `float`) are numbered 1, 2, 3… in each table.
+- If any other `unique` or `primary_key` column has a repeat, every value in it is cut to 20 characters and given its row number (`Acme Corp_0`, `Bright Labs_1`…), so no two match.
+- `max_length` and `length` cut longer text.
+- `min` and `max` clamp numeric columns.
+
+Other constraints, such as `enum` and `pattern`, guide the model but are not enforced. When values must be exact, use a [custom generator](../custom-generators/) or a [scenario check](../scenarios/#check-the-rules).
+
+See [Field types](../../reference/field-types/) for every type and constraint.
+
+## Table-level keys
+
+Keys that start and end with two underscores describe the whole table:
+
+| Key | What it does |
+|-----|--------------|
+| `__table_description__` or `__description__` | What the table holds. The model reads it. |
+| `__foreign_keys__` | Links to other tables. See [Link tables](../relationships/). |
+| `__depends_on__` | Tables to make before this one, even without a foreign key. |
+| `__template__`, `__template_source__`, `__input_file_type__`, `__output_file_type__` | Turn the table into documents. See [Make documents](../documents/). |
+
+See [Special field types](../../reference/special-field-types/) for details.
+
+## Steer the model with prompts
+
+A prompt adds instructions for one table. Pass them by table name:
+
+```python
+results = generator.generate_for_schemas(
+    schemas=schemas,
+    prompts={"Customer": "Small businesses in the US and Canada. Most are on the free plan."},
+    sample_sizes={"Customer": 50},
+    default_sample_size=10,        # tables not in sample_sizes
+    default_prompt="Generate synthetic data",  # tables not in prompts
+)
+```
+
+## Catch mistakes before you pay for a run
+
+Syda checks every schema before it calls the model. An unknown type, a missing `type`, a foreign key on a column that doesn't exist, or an unknown ready-made generator raises a `ValueError` that names the field:
+
+```text
+Field 'price' has invalid type: 'money'
+```
+
+Check YAML and JSON files from the command line without generating anything:
+
+```bash
+syda validate --schema schemas/
+```
+
+## Next
+
+<CardGrid>
+  <LinkCard title="Link tables" description="Foreign keys and generation order." href="../relationships/" />
+  <LinkCard title="Field types" description="Every type and constraint." href="../../reference/field-types/" />
+  <LinkCard title="Load into a database" description="Read schemas from a live database." href="../databases/" />
+</CardGrid>

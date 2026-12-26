@@ -1,0 +1,181 @@
+---
+title: Make documents
+description: Fill an HTML template with generated rows and save one PDF or HTML document per row, such as letters, receipts or clinical notes.
+---
+
+import { Steps, Tabs, TabItem, Aside, CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+Syda can make documents as well as tables. You write an HTML template with placeholders, describe the fields in a schema, and Syda writes one PDF or HTML file per row. This page makes stand-alone documents. To fill documents from your tables, see [Tables and documents together](../tables-and-documents/).
+
+PDF output needs the system libraries listed in [Install](../../install/#documents-need-two-system-libraries).
+
+## Make a set of documents
+
+<Steps>
+
+1. Write a template. Placeholders are field names in double braces:
+
+   ```html title="templates/medical_report.html"
+   <!DOCTYPE html>
+   <html>
+   <head><meta charset="UTF-8"><title>Medical report</title></head>
+   <body>
+     <h1>Medical report</h1>
+     <p><strong>Patient:</strong> {{ patient_name }}, born {{ date_of_birth }}</p>
+     <p><strong>Visit date:</strong> {{ visit_date }}</p>
+     <h2>Chief complaint</h2>
+     <p>{{ chief_complaint }}</p>
+     <h2>Assessment</h2>
+     <p>{{ assessment }}</p>
+   </body>
+   </html>
+   ```
+
+2. Write a schema with the template keys and one field per placeholder:
+
+   <Tabs syncKey="schema-format">
+     <TabItem label="Dict">
+       ```python
+       import os
+
+       HERE = os.path.dirname(os.path.abspath(__file__))
+
+       schemas = {
+           "MedicalReport": {
+               "__template__": True,
+               "__description__": "Medical report for a patient visit",
+               "__template_source__": os.path.join(HERE, "templates", "medical_report.html"),
+               "__input_file_type__": "html",
+               "__output_file_type__": "pdf",
+               "patient_name": {"type": "text", "description": "Patient full name"},
+               "date_of_birth": {"type": "date"},
+               "visit_date": {"type": "date", "description": "In the last 12 months"},
+               "chief_complaint": {"type": "text", "description": "One or two sentences"},
+               "assessment": {"type": "text", "description": "Doctor's assessment, 3-4 sentences"},
+           }
+       }
+       ```
+     </TabItem>
+     <TabItem label="YAML">
+       ```yaml title="schemas/medical_report.yml"
+       __template__: true
+       __description__: Medical report for a patient visit
+       __template_source__: templates/medical_report.html
+       __input_file_type__: html
+       __output_file_type__: pdf
+
+       patient_name:
+         type: text
+         description: Patient full name
+       date_of_birth: date
+       visit_date:
+         type: date
+         description: In the last 12 months
+       chief_complaint:
+         type: text
+         description: One or two sentences
+       assessment:
+         type: text
+         description: Doctor's assessment, 3-4 sentences
+       ```
+     </TabItem>
+   </Tabs>
+
+3. Generate with an `output_dir`. Documents are only written when you give one:
+
+   ```python
+   from syda import SyntheticDataGenerator
+
+   generator = SyntheticDataGenerator()
+   results = generator.generate_for_schemas(
+       schemas=schemas,
+       sample_sizes={"MedicalReport": 5},
+       prompts={"MedicalReport": "Adults with common outpatient conditions"},
+       output_dir="output",
+   )
+   ```
+
+4. Find the files in a folder named after the table:
+
+   ```text
+   output/
+   └── MedicalReport/
+       ├── document_1.pdf
+       ├── document_2.pdf
+       ├── document_3.pdf
+       ├── document_4.pdf
+       └── document_5.pdf
+   ```
+
+</Steps>
+
+The values behind the documents are in `results["MedicalReport"]` as a DataFrame. Syda does not write a CSV for a document table.
+
+<Aside type="caution">
+A relative `__template_source__` is read from the folder you run Python in, not from the schema file's folder. Use an absolute path, or build one from `__file__` as in the dict example.
+</Aside>
+
+## Template keys
+
+| Key | Value |
+|-----|-------|
+| `__template__` | `true` marks the table as documents. |
+| `__template_source__` | Path to the template file. Required. |
+| `__input_file_type__` | `html` (or `htm`), `rtf` or `txt`. |
+| `__output_file_type__` | `pdf` or `html` for HTML templates; `pdf`, `rtf` or `txt` for the others. |
+
+How each input becomes each output:
+
+| Template | Output | How |
+|----------|--------|-----|
+| HTML | HTML | Filled template saved as is. |
+| HTML | PDF | Filled template turned into a PDF with WeasyPrint. If WeasyPrint can't run, Syda saves HTML instead and says so. |
+| Text | PDF | Text placed in a `<pre>` block and turned into a PDF with WeasyPrint. |
+| RTF | PDF | Converted with `libreoffice --headless`, which must be installed. If it fails, the RTF is kept. |
+
+## Use Jinja2 in HTML templates
+
+HTML templates are rendered with [Jinja2](https://jinja.palletsprojects.com/templates/) in a sandbox, so you can use conditions, loops and filters as well as placeholders:
+
+```html
+{% if status == "Denied" %}
+  <p class="warning">This claim was denied. Reason: {{ denial_reason }}</p>
+{% endif %}
+
+<p>Amount: ${{ "%.2f"|format(amount) }}</p>
+
+<table>
+  {% for item in items %}
+    <tr><td>{{ item.product_name }}</td><td>{{ item.quantity }}</td></tr>
+  {% endfor %}
+</table>
+```
+
+A list such as `items` comes from an `array` column filled by a [custom generator](../custom-generators/). Values are HTML-escaped. If Jinja2 can't render a template, Syda falls back to replacing plain `{{ name }}` placeholders and prints the reason. Text and RTF templates only get plain placeholder replacement.
+
+## SQLAlchemy models as templates
+
+A SQLAlchemy model becomes a document table when it has the same keys as class attributes:
+
+```python
+class ProposalDocument(Base):
+    """Sales proposal for an opportunity."""
+    __tablename__ = "proposal_documents"
+    __template__ = True
+    __template_source__ = os.path.join(TEMPLATES, "proposal.html")
+    __input_file_type__ = "html"
+    __output_file_type__ = "pdf"
+
+    id = Column(Integer, primary_key=True)
+    title = Column(String(200), comment="Main title of the proposal")
+    proposed_solutions = Column(Text, comment="Proposed products and services")
+```
+
+See the [CRM example on GitHub](https://github.com/syda-ai/syda/tree/main/examples/structured_and_unstructured/crm_sqlalchemy).
+
+## Next
+
+<CardGrid>
+  <LinkCard title="Tables and documents together" description="Documents that show values from your tables." href="../tables-and-documents/" />
+  <LinkCard title="Healthcare claims example" description="Four document types linked to five tables." href="../../examples/healthcare-claims/" />
+</CardGrid>

@@ -1,0 +1,156 @@
+/* Syda brand for both docs sites: forest and mint, as in Studio (platform/frontend/app/app.css). */
+@import "@fontsource-variable/bricolage-grotesque";
+@import "@fontsource-variable/figtree";
+@import "@fontsource-variable/red-hat-mono";
+
+:root {
+  --sl-font: "Figtree Variable", ui-sans-serif, system-ui, sans-serif;
+  --sl-font-mono: "Red Hat Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --syda-heading: "Bricolage Grotesque Variable", "Figtree Variable", ui-sans-serif, system-ui, sans-serif;
+  --sl-content-width: 48rem;
+  --sl-text-h1: 2.5rem;
+  --sl-text-h2: 1.75rem;
+  --sl-text-h3: 1.35rem;
+  --syda-radius: 0.75rem;
+
+  /* Dark (Starlight's default theme). */
+  --sl-color-white: #f4faf6;
+  --sl-color-gray-1: #e3ece7;
+  --sl-color-gray-2: #c6d6cd;
+  --sl-color-gray-3: #93ab9f;
+  --sl-color-gray-4: #5d766a;
+  --sl-color-gray-5: #294036;
+  --sl-color-gray-6: #12211b;
+  --sl-color-black: #0b1612;
+  --sl-color-accent-low: #173026;
+  --sl-color-accent: #9ee1c4;
+  --sl-color-accent-high: #d4f3e4;
+  --sl-color-bg-nav: #08110e;
+  --sl-color-bg-sidebar: #08110e;
+  --sl-color-hairline-light: #294036;
+  --sl-color-hairline: #1c2e26;
+  --syda-card: #12211b;
+  --syda-mint: #9ee1c4;
+  --syda-forest: #0d1e18;
+}
+
+:root[data-theme="light"] {
+  --sl-color-white: #0d1e18;
+  --sl-color-gray-1: #1d332a;
+  --sl-color-gray-2: #2f4a3f;
+  --sl-color-gray-3: #47605a;
+  --sl-color-gray-4: #738f82;
+  --sl-color-gray-5: #cfdbd4;
+  --sl-color-gray-6: #e6eeea;
+  --sl-color-gray-7: #f1f5f2;
+  --sl-color-black: #ffffff;
+  --sl-color-bg: #f7faf8;
+  --sl-color-accent-low: #dcf2e6;
+  --sl-color-accent: #146b59;
+  --sl-color-accent-high: #0d3b2e;
+  --sl-color-bg-nav: #ffffff;
+  --sl-color-hairline-light: #dfe8e2;
+  --sl-color-hairline: #cfdbd4;
+  --syda-card: #ffffff;
+}
+
+/* The sidebar is forest green in both themes, as in Studio. */
+:root[data-theme="light"] .sidebar-pane {
+  --sl-color-white: #f4faf6;
+  --sl-color-gray-1: #e3ece7;
+  --sl-color-gray-2: #c6d6cd;
+  --sl-color-gray-3: #a8bdb2;
+  --sl-color-gray-4: #7d968a;
+  --sl-color-gray-5: #24392f;
+  --sl-color-gray-6: #1d332a;
+  --sl-color-black: #0d1e18;
+  --sl-color-accent-low: #1d332a;
+  --sl-color-accent: #9ee1c4;
+  --sl-color-accent-high: #d4f3e4;
+  --sl-color-text-accent: #9ee1c4;
+  --sl-color-hairline-light: #24392f;
+  --sl-color-hairline: #24392f;
+  --sl-color-bg-sidebar: #0d1e18;
+  color-scheme: dark;
+}
+.sidebar-pane { background-color: var(--sl-color-bg-sidebar); }
+.sidebar-content a[aria-current="page"],
+.sidebar-content a[aria-current="page"]:hover {
+  background-color: var(--syda-mint);
+  color: var(--syda-forest);
+  font-weight: 600;
+}
+.sidebar-content summary .group-label { text-transform: uppercase; letter-spacing: 0.06em; font-size: var(--sl-text-xs); }
+
+/* Headings and the site title in Studio's display face. */
+.sl-markdown-content :is(h1, h2, h3, h4),
+h1#_top,
+.hero h1,
+.site-title {
+  font-family: var(--syda-heading);
+  letter-spacing: -0.015em;
+}
+.site-title { font-size: 1.15rem; font-weight: 650; gap: 0.5rem; color: var(--sl-color-white); }
+.site-title img { height: 1.6rem; width: auto; }
+.sl-markdown-content :is(h2) { margin-top: 2.25rem; }
+
+/* Links read as links. */
+.sl-markdown-content a:not(:where(.not-content *)) {
+  color: var(--sl-color-text-accent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+}
+
+/* Code, cards, asides: rounded like Studio. */
+.sl-markdown-content :is(pre, .expressive-code .frame),
+.expressive-code .frame { border-radius: var(--syda-radius); }
+.sl-markdown-content code:not(pre code) {
+  border-radius: 0.35rem;
+  padding: 0.1em 0.35em;
+  background: var(--sl-color-gray-6);
+  border: 1px solid var(--sl-color-hairline);
+}
+.card, .sl-link-card {
+  border-radius: var(--syda-radius) !important;
+  background: var(--syda-card) !important;
+  border-color: var(--sl-color-hairline-light) !important;
+}
+.sl-link-card:hover { border-color: var(--sl-color-accent) !important; }
+.starlight-aside { border-radius: var(--syda-radius); border-inline-start-width: 4px; }
+
+/* Buttons: forest with mint text in light mode, mint with forest text in dark, like Studio's primary. */
+.sl-link-button.primary, .hero .sl-link-button.primary {
+  background: var(--syda-mint);
+  color: var(--syda-forest);
+  border-color: var(--syda-mint);
+  border-radius: 999px;
+  font-weight: 600;
+}
+:root[data-theme="light"] .sl-link-button.primary {
+  background: var(--syda-forest);
+  color: var(--syda-mint);
+  border-color: var(--syda-forest);
+}
+.sl-link-button.secondary { border-radius: 999px; font-weight: 600; }
+
+/* Home page hero. */
+.hero { padding-block: 2.5rem 1.5rem; gap: 2rem; }
+.hero h1 { font-size: clamp(2.2rem, 6vw, 3.6rem); line-height: 1.05; font-weight: 700; }
+.hero .tagline { font-size: clamp(1.05rem, 2.6vw, 1.3rem); color: var(--sl-color-gray-2); max-width: 36rem; }
+.hero img { border-radius: 1.25rem; box-shadow: 0 20px 50px -20px rgb(13 30 24 / 0.45); }
+
+/* Header link to the other docs site. */
+.syda-site-switch {
+  display: inline-flex; align-items: center; gap: 0.35rem;
+  padding: 0.3rem 0.75rem; border-radius: 999px;
+  border: 1px solid var(--sl-color-hairline-light);
+  color: var(--sl-color-gray-2); text-decoration: none; font-size: var(--sl-text-sm); font-weight: 600; white-space: nowrap;
+}
+.syda-site-switch:hover { color: var(--sl-color-white); border-color: var(--sl-color-accent); }
+
+/* Phones: comfortable tap targets and no sideways panning. */
+@media (max-width: 50rem) {
+  .sidebar-content a { min-height: 2.5rem; display: flex; align-items: center; }
+  .sl-markdown-content table { display: block; overflow-x: auto; }
+  .hero { padding-block: 1.5rem 1rem; }
+}

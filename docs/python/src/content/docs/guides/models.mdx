@@ -1,0 +1,175 @@
+---
+title: Choose a model
+description: Set up Anthropic, OpenAI, Azure OpenAI, Gemini, Grok or an OpenAI-compatible server such as Ollama, and tune the model settings Syda uses.
+---
+
+import { Tabs, TabItem, Aside, CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+Syda works with six kinds of provider. You pick one with `ModelConfig` and pass it to the generator. This page shows the setup for each, then the settings you can tune.
+
+## Pick a provider
+
+<Tabs syncKey="provider">
+  <TabItem label="Anthropic">
+    ```python
+    from syda import ModelConfig, SyntheticDataGenerator
+
+    config = ModelConfig(
+        provider="anthropic",
+        model_name="claude-haiku-4-5-20251001",   # fast and low cost; try claude-sonnet-5 for richer text
+        max_tokens=8192,
+    )
+    generator = SyntheticDataGenerator(model_config=config)
+    ```
+
+    Key: `ANTHROPIC_API_KEY`. This is the default: `SyntheticDataGenerator()` with no config uses Anthropic and `claude-haiku-4-5-20251001`.
+  </TabItem>
+  <TabItem label="OpenAI">
+    ```python
+    config = ModelConfig(
+        provider="openai",
+        model_name="gpt-5.4-mini",   # or gpt-5.5 for higher quality
+        max_tokens=8192,
+    )
+    generator = SyntheticDataGenerator(model_config=config)
+    ```
+
+    Key: `OPENAI_API_KEY`.
+  </TabItem>
+  <TabItem label="Azure OpenAI">
+    ```python
+    config = ModelConfig(
+        provider="azureopenai",
+        model_name="my-gpt-deployment",   # your deployment name in Azure
+        max_tokens=8192,
+        extra_kwargs={
+            "azure_endpoint": "https://your-resource.openai.azure.com/",
+            "api_version": "2024-02-01",
+        },
+    )
+    generator = SyntheticDataGenerator(model_config=config)
+    ```
+
+    Key: `AZURE_OPENAI_API_KEY`, or `extra_kwargs["api_key"]`. `azure_endpoint` is required. `api_version` defaults to `2024-02-01`. Add `azure_deployment` if it differs from `model_name`.
+  </TabItem>
+  <TabItem label="Gemini">
+    ```python
+    config = ModelConfig(
+        provider="gemini",
+        model_name="gemini-flash-latest",   # or gemini-pro-latest
+        max_tokens=8192,
+    )
+    generator = SyntheticDataGenerator(model_config=config)
+    ```
+
+    Key: `GEMINI_API_KEY` or `GOOGLE_API_KEY`.
+  </TabItem>
+  <TabItem label="Grok">
+    ```python
+    config = ModelConfig(
+        provider="grok",
+        model_name="grok-4.3",
+        max_tokens=8192,
+    )
+    generator = SyntheticDataGenerator(model_config=config)
+    ```
+
+    Key: `GROK_API_KEY`. Syda talks to `https://api.x.ai/v1` unless you set `extra_kwargs["base_url"]`.
+  </TabItem>
+  <TabItem label="Ollama and others">
+    Any server that speaks the OpenAI API: Ollama, vLLM, LM Studio, Groq, Together AI and more.
+
+    ```python
+    config = ModelConfig(
+        provider="openai_compatible",
+        model_name="llama3",
+        max_tokens=4096,
+        extra_kwargs={
+            "base_url": "http://localhost:11434/v1",   # Ollama
+            "api_key": "ollama",                       # any text if the server doesn't check
+        },
+    )
+    generator = SyntheticDataGenerator(model_config=config)
+    ```
+
+    `base_url` is required. For a hosted service, use its URL and your key from an environment variable.
+  </TabItem>
+</Tabs>
+
+<Aside type="caution">
+`model_name` defaults to `claude-haiku-4-5-20251001` whatever the provider. When you change `provider`, always set `model_name` too.
+</Aside>
+
+### Pass the key in code
+
+Environment variables are the safest place for keys. If you must pass one in code, read it from somewhere safe:
+
+```python
+import os
+
+generator = SyntheticDataGenerator(
+    model_config=ModelConfig(provider="openai", model_name="gpt-5.4-mini"),
+    openai_api_key=os.environ["MY_OPENAI_KEY"],
+)
+```
+
+The generator takes `openai_api_key`, `anthropic_api_key`, `gemini_api_key` and `grok_api_key`. For any provider you can also set `extra_kwargs={"api_key": ...}`.
+
+## Model settings
+
+| Setting | Default | What it does |
+|---------|---------|--------------|
+| `provider` | `anthropic` | `anthropic`, `openai`, `azureopenai`, `gemini`, `grok` or `openai_compatible`. |
+| `model_name` | `claude-haiku-4-5-20251001` | The model, or the deployment name for Azure. |
+| `temperature` | provider default | 0.0 to 1.0. Higher gives more varied values. |
+| `max_tokens` | provider default | Longest answer per request. Some SDKs default low (4,096 for Anthropic), which can cut off wide tables. 8,192 is a good start. |
+| `top_p` | provider default | Nucleus sampling, 0.0 to 1.0. |
+| `extra_kwargs` | none | Connection settings; see below. |
+
+Settings for size and speed (`generation_mode`, `codegen_threshold`, `batch_size`, `max_retries`, `max_workers`, `codegen_sandbox`) are in [Large datasets](../large-datasets/#settings-that-matter-at-scale).
+
+## Connect through a gateway or proxy
+
+`extra_kwargs` holds connection settings that every provider honors:
+
+| Key | What it does |
+|-----|--------------|
+| `api_key` | The key, instead of the environment variable. |
+| `base_url` | Send requests to a gateway or proxy (LiteLLM, Portkey, Kong, your own). |
+| `default_headers` | Extra headers on every request, such as a gateway's own key. |
+| `timeout` | Seconds before a request gives up. |
+| `max_retries` | Retries inside the provider's SDK. |
+| `follow_redirects` | `False` to refuse redirects. Default `True`. |
+| `http_transport` | An `httpx` async transport every request goes through. |
+
+```python
+import os
+
+config = ModelConfig(
+    provider="openai",
+    model_name="gpt-5.4-mini",
+    extra_kwargs={
+        "base_url": "https://llm-gateway.example.com/v1",
+        "default_headers": {"X-Gateway-Key": os.environ["GATEWAY_KEY"]},
+        "timeout": 120,
+    },
+)
+```
+
+When a gateway authenticates with its own header, you don't need a provider key.
+
+## Choosing a model
+
+- **Start small.** A fast, low-cost model such as `claude-haiku-4-5-20251001`, `gpt-5.4-mini` or `gemini-flash-latest` handles most tables well.
+- **Move up for rich text.** Long notes, letters and descriptions read better with a larger model such as `claude-sonnet-5` or `gpt-5.5`.
+- **Local models** keep data on your machine. Smaller ones struggle with wide tables: lower `batch_size` and keep `max_tokens` high.
+- **Code-gen mode needs good code.** For big tables in code-gen mode, a model that writes reliable Python saves model calls.
+
+Model names change often. Check your provider's model list for what is current.
+
+## Next
+
+<CardGrid>
+  <LinkCard title="Large datasets" description="Batching, code-gen and parallel tables." href="../large-datasets/" />
+  <LinkCard title="Python API" description="Every ModelConfig field." href="../../reference/python-api/#modelconfig" />
+</CardGrid>
