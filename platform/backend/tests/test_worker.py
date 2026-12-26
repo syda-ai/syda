@@ -106,3 +106,23 @@ def test_worker_shutdown_with_a_long_job_does_not_crash(monkeypatch):
     thread.join(10)
     assert not thread.is_alive()
     assert errors == []
+
+
+def test_a_database_error_while_checking_the_queue_does_not_end_the_worker(monkeypatch):
+    from sqlalchemy.exc import OperationalError
+    import app.worker as worker_module
+
+    calls = {"n": 0}
+
+    def flaky_claim():
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise OperationalError("SELECT ...", {}, Exception("database is locked"))
+        worker.stop_event.set()
+        return None
+
+    monkeypatch.setattr(worker_module, "claim_next_job", flaky_claim)
+    monkeypatch.setattr(worker_module, "reconcile_jobs", lambda: None)
+    worker = GenerationWorker(concurrency=1, poll_interval=0.001)
+    worker.run()  # returns once the third check succeeds and stops; before, it raised
+    assert calls["n"] == 3 and worker.claim_failures == 0

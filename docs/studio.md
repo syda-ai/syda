@@ -39,7 +39,7 @@ This starts five containers:
 | `codegen-runner` | Runs model-written code with no network, no secrets and a read-only filesystem |
 | `postgres` | Accounts, scenarios and the job queue |
 
-To upgrade, `git pull` and run `docker compose up -d --build` again; database migrations run when the backend starts. `docker compose down` stops Studio and keeps your data.
+To upgrade, `git pull` and run `docker compose up -d --build` again; database migrations run when the backend starts. `docker compose down` stops Studio and keeps your data. Saved scenarios carry a format version (`formatVersion`): a newer Studio upgrades older scenarios when it loads them, and an older Studio refuses a scenario saved by a newer one with a message instead of misreading it.
 
 ### AI models
 

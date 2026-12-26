@@ -5,6 +5,8 @@ import type { UIMessage } from "ai";
 export type SchemaTable = Record<string, unknown>;
 
 export interface ScenarioConfiguration {
+  /** Saved scenario format, set by the server; older scenarios are upgraded when loaded. */
+  formatVersion?: number;
   title: string;
   description: string;
   recordCount: number;

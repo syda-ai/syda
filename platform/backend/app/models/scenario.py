@@ -1,4 +1,5 @@
 from pydantic import BaseModel, Field, ConfigDict, model_validator
+from pydantic.json_schema import SkipJsonSchema
 from typing import Optional, List, Dict, Any, Literal
 from syda.scenarios import ScenarioCheck
 
@@ -98,8 +99,38 @@ class GenerationSettings(BaseModel):
     model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
 
 
+# The saved scenario format. Bump it when a change means older scenarios must be
+# rewritten to load, and add the step that rewrites them to SCENARIO_MIGRATIONS.
+SCENARIO_FORMAT_VERSION = 1
+# from_version -> function(scenario dict) returning it in the next version's format.
+SCENARIO_MIGRATIONS: Dict[int, Any] = {}
+
+
+def migrate_scenario(data: Dict[str, Any]) -> Dict[str, Any]:
+    """A saved scenario in the current format. Scenarios saved before versions existed are version 1.
+
+    Raises ValueError for a scenario saved by a newer Syda, which this one can't read safely.
+    """
+    data = dict(data)
+    version = data.pop("formatVersion", data.pop("format_version", 1))
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        raise ValueError("formatVersion must be a whole number from 1.")
+    if version > SCENARIO_FORMAT_VERSION:
+        raise ValueError(
+            f"This scenario was saved by a newer version of Syda (format {version}); this one reads up to "
+            f"format {SCENARIO_FORMAT_VERSION}. Upgrade Syda to open it."
+        )
+    while version < SCENARIO_FORMAT_VERSION:
+        data = SCENARIO_MIGRATIONS[version](data)
+        version += 1
+    data["formatVersion"] = version
+    return data
+
+
 class ScenarioConfiguration(BaseModel):
     title: str = Field(description="Title of the synthetic data scenario")
+    # Set by Syda, not by people or the chat agent: kept out of the schema the model sees.
+    format_version: SkipJsonSchema[int] = Field(default=SCENARIO_FORMAT_VERSION, alias="formatVersion")
     description: str = Field(description="Summary description of what the dataset models")
     record_count: int = Field(
         default=10000,
@@ -169,6 +200,11 @@ class ScenarioConfiguration(BaseModel):
         populate_by_name=True,
         serialize_by_alias=True,
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _current_format(cls, data: Any) -> Any:
+        return migrate_scenario(data) if isinstance(data, dict) else data
 
 
 class ChatRequest(BaseModel):
