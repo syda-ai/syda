@@ -1,27 +1,53 @@
 name: Deploy Docs
 
+# Publishes the Python library docs (docs/python, Astro Starlight) to GitHub
+# Pages at python.syda.ai. The Studio docs (docs/studio) are built in CI but
+# not published from here yet.
+
 on:
   push:
     branches:
       - main
+    paths:
+      - "docs/**"
+      - ".github/workflows/deploy-docs.yml"
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: deploy-docs
+  cancel-in-progress: true
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: docs
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
         with:
-          fetch-depth: 0
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
+      - name: Build
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build -w python
 
-      - name: Install dependencies
-        run: pip install mkdocs-material mkdocs-macros-plugin mkdocs-minify-plugin mkdocs-mermaid2-plugin
-
-      - name: Deploy to GitHub Pages
-        run: mkdocs gh-deploy --force
+      - name: Publish to the gh-pages branch
+        working-directory: docs/python/dist
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          touch .nojekyll
+          git init -q -b gh-pages
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Deploy docs from ${GITHUB_SHA}"
+          git push -q -f "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages

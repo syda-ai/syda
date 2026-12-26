@@ -4,7 +4,8 @@ Contains Pydantic models used for data validation and configuration.
 """
 
 from pydantic import BaseModel, Field, model_validator, field_validator
-from typing import ClassVar, Dict, Optional, Any, Literal, List, Union, Set, Annotated
+from collections.abc import Mapping
+from typing import ClassVar, Dict, Optional, Any, Literal, List, Union, Set, Annotated, Tuple
 import re
 
 
@@ -51,9 +52,17 @@ class ModelConfig(BaseModel):
     generation_mode: Literal["auto", "direct", "codegen"] = Field(
         "auto",
         description=(
-            "'auto': direct when sample_size<=500, codegen otherwise. "
+            "'auto': direct when sample_size<=codegen_threshold, codegen otherwise. "
             "'direct': always use chunked LLM calls. "
             "'codegen': LLM writes Python generators, local code fills rows."
+        ),
+    )
+    codegen_threshold: int = Field(
+        500,
+        ge=1,
+        description=(
+            "In 'auto' mode, tables with more rows than this use code-gen. "
+            "The scenario engine applies it to each scenario table too."
         ),
     )
     codegen_sandbox: bool = Field(
@@ -174,6 +183,52 @@ class ModelConfig(BaseModel):
         return kwargs
 
 
+def parse_foreign_key(ref: Any) -> Optional[Tuple[str, str]]:
+    """(table, column) from any way a foreign key may be written, or None.
+
+    Accepts ``["Customer", "id"]``, ``"Customer.id"``, ``{"table": "Customer", "column": "id"}``,
+    ``{"schema": "Customer", "field": "id"}`` and ``{"references": <any of these>}``.
+    """
+    if isinstance(ref, (tuple, list)) and len(ref) == 2 and all(isinstance(x, str) and x for x in ref):
+        return ref[0], ref[1]
+    if isinstance(ref, str):
+        table, dot, column = ref.rpartition(".")
+        return (table, column) if dot and table and column else None
+    if isinstance(ref, Mapping):
+        if "references" in ref:
+            return parse_foreign_key(ref["references"])
+        for table_key, column_key in (("table", "column"), ("schema", "field")):
+            table, column = ref.get(table_key), ref.get(column_key)
+            if isinstance(table, str) and table and isinstance(column, str) and column:
+                return table, column
+    return None
+
+
+# Constraints a field may write either next to its type or inside "constraints".
+FIELD_CONSTRAINT_KEYS = (
+    "nullable", "not_null", "primary_key", "unique", "enum",
+    "length", "max_length", "min_length", "min", "max", "decimals", "pattern", "format",
+)
+
+
+def field_constraints(spec: Any) -> Dict[str, Any]:
+    """A field's constraints, from keys next to its type and its "constraints" block.
+
+    ``{"type": "float", "min": 1, "constraints": {"max": 9}}`` gives ``{"min": 1, "max": 9}``.
+    The "constraints" block wins when both name the same constraint.
+    """
+    if not isinstance(spec, dict):
+        try:
+            spec = dict(spec)
+        except (TypeError, ValueError):
+            return {}
+    found = {key: spec[key] for key in FIELD_CONSTRAINT_KEYS if key in spec}
+    nested = spec.get("constraints")
+    if isinstance(nested, dict) or hasattr(nested, "items"):
+        found.update(dict(nested))
+    return found
+
+
 # Schema Validation Models
 
 class FieldConstraint(BaseModel):
@@ -279,6 +334,8 @@ class SchemaField(BaseModel):
     """A field in a schema with its type and metadata"""
     type: str
     description: Optional[str] = None
+    # A ready-made generator ("us_address.city"; see syda.ready_made.catalog()).
+    generator: Optional[str] = None
     constraints: Optional[Union[
         NumericConstraint,
         StringConstraint,
@@ -385,6 +442,17 @@ class Schema(BaseModel):
         return self
 
 
+def _check_ready_made(schema_dict: Dict) -> None:
+    from .ready_made import UnknownGenerator, lookup
+
+    for name, value in schema_dict.items():
+        if isinstance(value, dict) and value.get("generator"):
+            try:
+                lookup(value["generator"])
+            except UnknownGenerator as error:
+                raise ValueError(f"Field '{name}': {error}") from None
+
+
 def validate_schema(schema_dict: Dict) -> Dict:
     """
     Validate a schema dictionary using Pydantic models
@@ -409,6 +477,7 @@ def validate_schema(schema_dict: Dict) -> Dict:
             
         # Validate with pydantic
         schema = Schema.model_validate(validation_copy)
+        _check_ready_made(schema_dict)
         
         # Important: Return the original schema_dict, not the validated one
         # This preserves the original structure

@@ -1,0 +1,149 @@
+---
+title: From SQLAlchemy models
+description: Generate a five-table CRM dataset straight from SQLAlchemy model classes, using their docstrings, comments and foreign keys.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+If your app already has SQLAlchemy models, you don't need to write schemas. Pass the model classes to `generate_for_sqlalchemy_models` and Syda reads the columns, keys, docstrings and comments.
+
+Source: [`examples/structured_only/example_sqlalchemy_models.py`](https://github.com/syda-ai/syda/blob/main/examples/structured_only/example_sqlalchemy_models.py)
+
+## The models
+
+A CRM with customers, their contacts, products, orders and order items. Docstrings and `comment=` arguments tell the model what each table and column is for. This is the source's models without their `relationship(...)` attributes and with docstrings cut to one line.
+
+```python title="models.py"
+import datetime
+from sqlalchemy import Boolean, Column, Date, Float, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import declarative_base
+
+Base = declarative_base()
+
+class Customer(Base):
+    """Organization or individual client in the CRM system."""
+    __tablename__ = "customers"
+    id = Column(Integer, primary_key=True)
+    name = Column(String(100), nullable=False, unique=True, comment="Customer organization name")
+    industry = Column(String(50), comment="Customer's primary industry")
+    website = Column(String(100), comment="Customer's website URL")
+    status = Column(String(20), comment="Active, Inactive, Prospect")
+    created_at = Column(Date, default=datetime.date.today, comment="Date when customer was added to CRM")
+
+class Contact(Base):
+    """Individual person associated with a customer organization."""
+    __tablename__ = "contacts"
+    id = Column(Integer, primary_key=True)
+    customer_id = Column(Integer, ForeignKey("customers.id"), nullable=False, comment="Customer this contact belongs to")
+    first_name = Column(String(50), nullable=False, comment="Contact's first name")
+    last_name = Column(String(50), nullable=False, comment="Contact's last name")
+    email = Column(String(100), nullable=False, unique=True, comment="Contact's email address")
+    phone = Column(String(20), comment="Contact's phone number")
+    position = Column(String(100), comment="Job title or position")
+    is_primary = Column(Boolean, default=False, comment="Whether this is the primary contact")
+
+class Product(Base):
+    """Product or service offered by the company."""
+    __tablename__ = "products"
+    id = Column(Integer, primary_key=True)
+    name = Column(String(100), nullable=False, unique=True, comment="Product name")
+    category = Column(String(50), comment="Product category")
+    price = Column(Float, nullable=False, comment="Product price in USD")
+    description = Column(Text, comment="Detailed product description")
+
+class Order(Base):
+    """Customer order for products or services."""
+    __tablename__ = "orders"
+    id = Column(Integer, primary_key=True)
+    customer_id = Column(Integer, ForeignKey("customers.id"), nullable=False, comment="Customer who placed the order")
+    order_date = Column(Date, nullable=False, comment="Date when order was placed")
+    status = Column(String(20), comment="New, Processing, Shipped, Delivered, Cancelled")
+    total_amount = Column(Float, comment="Total order amount in USD")
+
+class OrderItem(Base):
+    """Individual item within an order."""
+    __tablename__ = "order_items"
+    id = Column(Integer, primary_key=True)
+    order_id = Column(Integer, ForeignKey("orders.id"), nullable=False, comment="Order this item belongs to")
+    product_id = Column(Integer, ForeignKey("products.id"), nullable=False, comment="Product being ordered")
+    quantity = Column(Integer, nullable=False, comment="Quantity of product ordered")
+    unit_price = Column(Float, nullable=False, comment="Price per unit at time of order")
+```
+
+## Generate
+
+A shorter version of the source's `main()`, with fewer and briefer prompts and without its `category` generator:
+
+```python title="generate_crm.py"
+import random
+from dotenv import load_dotenv
+from syda import SyntheticDataGenerator, ModelConfig
+from models import Customer, Contact, Product, Order, OrderItem
+
+load_dotenv()
+
+generator = SyntheticDataGenerator(
+    model_config=ModelConfig(
+        provider="anthropic",
+        model_name="claude-haiku-4-5-20251001",
+        temperature=0.7,
+        max_tokens=4000,
+    )
+)
+
+results = generator.generate_for_sqlalchemy_models(
+    sqlalchemy_models=[Customer, Contact, Product, Order, OrderItem],
+    prompts={
+        "customers": "Diverse customer organizations for a B2B SaaS company, across technology, healthcare and finance.",
+        "products": "Software services, support packages and consulting for a cloud software company.",
+    },
+    sample_sizes={"customers": 10, "contacts": 25, "products": 15, "orders": 30, "order_items": 60},
+    custom_generators={
+        "customers": {"status": lambda row, col: random.choice(["Active", "Inactive", "Prospect"])},
+        "products": {"price": lambda row, col: round(random.uniform(50, 5000), 2)},
+        "order_items": {"quantity": lambda row, col: random.randint(1, 10)},
+    },
+    output_dir="output/crm",
+)
+
+print(results["customers"]["status"].value_counts())
+```
+
+Results are keyed by each model's `__tablename__` (`customers`, not `Customer`), the names foreign keys such as `ForeignKey("customers.id")` use. Prompts, sample sizes and custom generators use the same names. The models can be in any order; Syda makes parents first.
+
+## What Syda reads from a model
+
+| In the model | Becomes |
+|--------------|---------|
+| `__tablename__` | The table name |
+| Class docstring | The table description |
+| `comment="..."` | The column description |
+| `Integer`, `Float`, `String`, `Text`, `Date`, `DateTime`, `Boolean` | `integer`, `float`, `text`, `text`, `date`, `datetime`, `boolean` |
+| `ForeignKey("customers.id")` | A `foreign_key` column linked to `customers.id` |
+| `primary_key=True`, `nullable=False`, `unique=True`, `String(100)` | `primary_key`, `not_null`, `unique`, `length: 100` |
+| `info={"min": 1, "max": 10}` | `min` and `max` |
+
+Relationships (`relationship(...)`) and defaults are not read. See [Field types](../../reference/field-types/#types-from-sqlalchemy-models).
+
+## Output
+
+The source script writes to `output/example_sqlalchemy_models/crm_data/` next to itself. The version above writes:
+
+```text
+output/crm/
+├── .syda_cache/
+├── customers.csv
+├── contacts.csv
+├── products.csv
+├── orders.csv
+├── order_items.csv
+└── run_report_<time>.html
+```
+
+<Aside type="tip">
+To insert the rows into the database behind your models, pass the results to `DatabaseSchemaLoader(engine).write_to_database(results)`. It inserts parents first. See [Load into a database](../../guides/databases/#writing-back).
+</Aside>
+
+## Documents from SQLAlchemy models
+
+A model with `__template__ = True` and a template path becomes a set of PDF documents. The [CRM templates example](https://github.com/syda-ai/syda/tree/main/examples/structured_and_unstructured/crm_sqlalchemy) makes proposal and contract PDFs linked to sales opportunities (3 proposals and 2 contracts for 8 opportunities), with foreign keys such as `ForeignKey("customers.name")` that copy the customer's name into the document. See [Make documents](../../guides/documents/#sqlalchemy-models-as-templates).

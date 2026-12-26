@@ -1,0 +1,119 @@
+---
+title: Install Studio on a server
+description: Run Syda Studio for yourself or your team with Docker Compose, behind HTTPS, with your own sign-up rules and limits.
+---
+
+import { Steps, Aside } from "@astrojs/starlight/components";
+
+Docker Compose is the supported way to run Studio on your own machine or server. This page covers what you need, how the pieces fit together, and what to do before other people use it.
+
+## Requirements
+
+- A Linux, macOS or Windows machine with [Docker](https://docs.docker.com/get-docker/) and Docker Compose 2.24 or newer.
+- Git, to get the code.
+- Enough memory for five containers. The container that runs AI-written code is limited to 2 GB.
+- Each person needs an API key for an AI provider, or a model server Studio can reach. Studio has no server-wide AI key.
+
+## What runs
+
+`docker compose up` starts five containers, all built from the repository:
+
+| Service | What it does | Reachable from |
+| :--- | :--- | :--- |
+| `frontend` | The Studio app. Passes `/api/*` requests on to the backend. | The host, on `127.0.0.1:3000` by default |
+| `backend` | The API. Runs database migrations when it starts. | Inside Compose only |
+| `worker` | Generates datasets in the background. | Inside Compose only |
+| `codegen-runner` | Runs code written by the AI, with no network, no secrets and a read-only filesystem. | The worker only, over a Unix socket |
+| `postgres` | PostgreSQL 16: accounts, scenarios, chats and the job queue. | Inside Compose only |
+
+Only the frontend is published to the host. The job queue lives in PostgreSQL, so there is no Redis or other queue service to run.
+
+## Install
+
+<Steps>
+
+1. Get the code:
+
+   ```bash
+   git clone https://github.com/syda-ai/syda.git
+   cd syda/platform
+   cp .env.example .env
+   ```
+
+2. Edit `.env`. Set `POSTGRES_PASSWORD` (for example the output of `openssl rand -base64 32`) and the address people will open:
+
+   ```ini title=".env"
+   POSTGRES_PASSWORD=paste-a-long-random-value
+   SYDA_PUBLIC_URL=https://studio.example.com
+   COOKIE_SECURE=true
+   SYDA_REGISTRATION_MODE=invite
+   ```
+
+   Every setting is listed on [Configuration](../configuration/).
+
+3. Build and start:
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+4. Check that everything is up:
+
+   ```bash
+   docker compose ps
+   ```
+
+   `backend` should say `healthy`.
+
+5. Put Studio behind HTTPS (see below), open it, and create the first account.
+
+</Steps>
+
+## Put it behind HTTPS
+
+By default Studio only accepts connections from the machine it runs on (`SYDA_BIND=127.0.0.1`). To let other people in, put a reverse proxy in front that handles TLS, such as Caddy, nginx or Traefik, on the same machine. A minimal Caddy configuration:
+
+```text title="Caddyfile"
+studio.example.com {
+    reverse_proxy 127.0.0.1:3000
+}
+```
+
+Then, in `platform/.env`:
+
+- `SYDA_PUBLIC_URL=https://studio.example.com`, the address people open.
+- `COOKIE_SECURE=true`, so the session cookie is only sent over HTTPS.
+
+Run `docker compose up -d` after changing `.env`.
+
+<Aside type="caution">
+The chat streams its answers, and some requests (reading a template with a slow model, a large export) take several minutes. Make sure your proxy doesn't buffer streamed responses (`text/event-stream`) and allows long reads. Studio sends a keep-alive every 15 seconds while the chat works.
+</Aside>
+
+## Production checklist
+
+Before other people use your Studio:
+
+- [ ] **HTTPS**: a reverse proxy with TLS, `COOKIE_SECURE=true`, and `SYDA_PUBLIC_URL` set to the HTTPS address.
+- [ ] **Who can sign up**: `SYDA_REGISTRATION_MODE=invite` or `closed`, or restrict who can reach the server (VPN, firewall or proxy authentication). See [Sign-in and accounts](../sign-in/).
+- [ ] **Outbound connections**: set `SYDA_ALLOW_PRIVATE_NETWORKS=false` unless you trust every account with access to the server's network. See [Security](../security/#outbound-connections).
+- [ ] **Secrets**: a strong `POSTGRES_PASSWORD`. Keep `platform/.env` out of version control. Consider setting `AUTH_SECRET_KEY` and `PROVIDER_ENCRYPTION_KEY` yourself and storing them in your secrets manager.
+- [ ] **Backups**: back up the three data volumes together. See [Backups and upgrades](../backups-and-upgrades/).
+- [ ] **Limits**: check the per-account limits fit your server. See [Limits](../limits/).
+- [ ] **Email**: if you use email-code sign-in, set up SMTP and send yourself a code.
+
+## Run from source for development
+
+To work on Studio itself, run it without Docker. You need Node.js 22.22 or newer and Python 3.11 or newer (or [uv](https://docs.astral.sh/uv/)):
+
+```bash
+cd platform
+npm run setup   # Python and npm dependencies
+npm run dev     # frontend on http://localhost:5173, API on http://localhost:8000
+```
+
+Without `DATABASE_URL`, local development uses a SQLite file. Run the generation worker in a second terminal from `platform/backend`:
+
+```bash
+uv run python -m app.worker
+```

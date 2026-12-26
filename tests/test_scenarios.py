@@ -1,3 +1,4 @@
+import json
 from datetime import date
 
 import pandas as pd
@@ -1355,3 +1356,380 @@ def test_rejects_generator_row_count_mismatch():
 
     with pytest.raises(ValueError, match="expected 2"):
         ScenarioEngine(ShortTableGenerator()).generate(definition, instance_count=2)
+
+
+def _order_definition(**order_kwargs):
+    return ScenarioDefinition(
+        name="Bookstore",
+        schemas={
+            "Customer": {
+                "customer_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "created_at": "datetime",
+            },
+            "Order": {
+                "order_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "customer_id": "foreign_key",
+                "order_date": "datetime",
+                "__foreign_keys__": {"customer_id": "Customer.customer_id"},
+            },
+            "Payment": {
+                "payment_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "order_id": "foreign_key",
+                "paid_at": "datetime",
+                "__foreign_keys__": {"order_id": "Order.order_id"},
+            },
+        },
+        steps=[
+            ScenarioStep(name="customer", table="Customer", timestampField="created_at"),
+            ScenarioStep(name="order", table="Order", timestampField="order_date", **order_kwargs),
+            ScenarioStep(name="payment", table="Payment", timestampField="paid_at", repeatWith="order"),
+        ],
+    )
+
+
+def test_ranged_step_gives_each_instance_a_count_within_bounds():
+    definition = _order_definition(recordsPerInstance=1, maxRecordsPerInstance=4)
+    engine = ScenarioEngine(FakeTableGenerator())
+
+    plan = engine.plan(definition, instance_count=200)
+
+    per_customer = plan.tables["Order"].groupby("scenario_instance_id").size()
+    assert len(per_customer) == 200
+    assert per_customer.between(1, 4).all()
+    assert set(per_customer) == {1, 2, 3, 4}
+    # Counts are reproducible, and summarize agrees with the plan.
+    assert engine.plan(definition, instance_count=200).tables["Order"][
+        "order_id"
+    ].tolist() == plan.tables["Order"]["order_id"].tolist()
+    summary = ScenarioEngine.summarize(definition, 200)
+    assert summary.table_row_counts["Order"] == len(plan.tables["Order"])
+    assert summary.path_table_row_counts["default"]["Order"] == len(plan.tables["Order"])
+
+
+def test_repeat_with_gives_one_row_per_parent_row():
+    definition = _order_definition(recordsPerInstance=1, maxRecordsPerInstance=3)
+
+    result = ScenarioEngine(FakeTableGenerator()).generate(definition, instance_count=50)
+
+    orders, payments = result.tables["Order"], result.tables["Payment"]
+    assert len(payments) == len(orders)
+    assert sorted(payments["order_id"]) == sorted(orders["order_id"])
+    _assert_same_instance_fk(result.tables, "Order", "customer_id", "Customer", "customer_id")
+    _assert_same_instance_fk(result.tables, "Payment", "order_id", "Order", "order_id")
+    # Every order precedes every payment in the same instance.
+    joined = payments.merge(orders, on="order_id", suffixes=("", "_order"))
+    assert (pd.to_datetime(joined["paid_at"]) > pd.to_datetime(joined["order_date"])).all()
+    by_instance = orders.groupby("scenario_instance_id")["order_date"].max()
+    first_payment = payments.groupby("scenario_instance_id")["paid_at"].min()
+    assert (pd.to_datetime(by_instance) < pd.to_datetime(first_payment)).all()
+
+
+def test_date_only_steps_may_share_a_day():
+    """A payment an hour after its order lands on the same date; that is not out of order."""
+    definition = _order_definition(recordsPerInstance=1, maxRecordsPerInstance=3)
+    for table, field in (("Order", "order_date"), ("Payment", "paid_at")):
+        definition.schemas[table][field] = "date"
+
+    result = ScenarioEngine(FakeTableGenerator()).generate(definition, instance_count=60)
+
+    joined = result.tables["Payment"].merge(result.tables["Order"], on="order_id", suffixes=("", "_order"))
+    assert (pd.to_datetime(joined["paid_at"]) >= pd.to_datetime(joined["order_date"])).all()
+
+
+def test_instances_start_on_irregular_days():
+    definition = _order_definition()
+
+    plan = ScenarioEngine(FakeTableGenerator()).plan(definition, instance_count=100)
+
+    created = pd.to_datetime(plan.tables["Customer"]["created_at"])
+    assert created.is_monotonic_increasing
+    gaps = created.diff().dropna()
+    assert gaps.nunique() > 50
+    assert created.dt.hour.nunique() > 5
+
+
+@pytest.mark.parametrize(
+    ("step_kwargs", "message"),
+    [
+        ({"recordsPerInstance": 3, "maxRecordsPerInstance": 2}, "below recordsPerInstance"),
+        ({"repeatWith": "order", "recordsPerInstance": 2}, "cannot combine repeatWith"),
+    ],
+)
+def test_rejects_contradictory_record_counts(step_kwargs, message):
+    with pytest.raises(ValidationError, match=message):
+        ScenarioStep(name="payment", table="Payment", **step_kwargs)
+
+
+def test_rejects_repeat_with_a_later_step():
+    with pytest.raises(ValidationError, match="must be an earlier step"):
+        ScenarioDefinition(
+            name="Backwards",
+            schemas={"A": {"id": "integer"}, "B": {"id": "integer"}},
+            steps=[
+                ScenarioStep(name="a", table="A", repeatWith="b"),
+                ScenarioStep(name="b", table="B"),
+            ],
+        )
+
+
+def test_path_row_counts_replace_the_step_count_for_that_path():
+    definition = _order_definition(recordsPerInstance=2)
+    definition = definition.model_copy(update={"paths": [
+        ScenarioPath(name="standard", steps=["customer", "order", "payment"], weight=9),
+        ScenarioPath(
+            name="bulk_buyer",
+            steps=["customer", "order", "payment"],
+            weight=1,
+            recordsPerInstance={"order": {"min": 5}},
+        ),
+    ]})
+    engine = ScenarioEngine(FakeTableGenerator())
+
+    plan = engine.plan(definition, instance_count=20)
+
+    orders = plan.tables["Order"]
+    per_customer = orders.groupby(["scenario_path", "scenario_instance_id"]).size()
+    assert set(per_customer["standard"]) == {2}
+    assert set(per_customer["bulk_buyer"]) == {5}
+    assert len(orders) == 18 * 2 + 2 * 5
+    # Payments repeat with orders, so they follow the path's count too.
+    assert len(plan.tables["Payment"]) == len(orders)
+    summary = ScenarioEngine.summarize(definition, 20)
+    assert summary.table_row_counts["Order"] == len(orders)
+    assert summary.path_table_row_counts["bulk_buyer"]["Order"] == 10
+
+
+@pytest.mark.parametrize(
+    ("path_kwargs", "message"),
+    [
+        ({"steps": ["customer"], "recordsPerInstance": {"order": {"min": 2}}}, "excluded step 'order'"),
+        ({"steps": ["customer", "order", "payment"], "recordsPerInstance": {"payment": {"min": 2}}}, "repeats with another step"),
+    ],
+)
+def test_rejects_path_row_counts_for_excluded_or_repeating_steps(path_kwargs, message):
+    definition = _order_definition()
+    with pytest.raises(ValidationError, match=message):
+        ScenarioDefinition(**{
+            **definition.model_dump(by_alias=True),
+            "paths": [{"name": "edge", "weight": 1, **path_kwargs}],
+        })
+
+
+def test_generation_prompt_spells_out_each_check_on_its_table():
+    from syda.scenarios import ScenarioCheck
+    from syda.scenarios._utils import _scenario_prompt
+
+    definition = ScenarioDefinition(
+        name="Claims",
+        steps=[ScenarioStep(name="claim", table="Claim"), ScenarioStep(name="payment", table="Payment")],
+        schemas={
+            "Claim": {"claim_id": {"type": "integer", "primary_key": True}, "claim_date": "date", "amount": "float"},
+            "Payment": {"payment_id": {"type": "integer", "primary_key": True}, "claim_id": "foreign_key",
+                        "payment_date": "date", "__foreign_keys__": {"claim_id": "Claim.claim_id"}},
+        },
+        checks=[
+            ScenarioCheck(name="paid_after_claim", kind="temporal_order", before="Claim.claim_date", after="Payment.payment_date"),
+            ScenarioCheck(name="small_claims", kind="custom_rule", table="Claim", expression="amount <= 500"),
+        ],
+    )
+    claim = _scenario_prompt(definition, "Claim", {"default": 1})
+    payment = _scenario_prompt(definition, "Payment", {"default": 1})
+    assert "Every row must pass these checks: Claim.claim_date comes before Payment.payment_date; In Claim, every row satisfies amount <= 500." in claim
+    assert "amount <= 500" not in payment and "Claim.claim_date comes before Payment.payment_date" in payment
+    assert definition.checks[1].tables() == {"Claim"}
+
+
+class _AmountGenerator:
+    """Returns a negative amount unless the prompt asks to fix rows (or never, when stubborn)."""
+
+    def __init__(self, stubborn=False):
+        self.stubborn = stubborn
+        self.repair_prompts = []
+
+    def generate_for_schemas(self, schemas, prompts=None, sample_sizes=None, **kwargs):
+        frames = {}
+        for table, schema in schemas.items():
+            prompt = (prompts or {}).get(table, "")
+            fixing = "broke the checks listed under 'fix'" in prompt
+            if fixing:
+                self.repair_prompts.append(prompt)
+            keys = schema["syda_scenario_row_key"]["constraints"]["enum"]
+            frames[table] = pd.DataFrame({
+                "syda_scenario_row_key": keys,
+                **{field: [(50.0 if fixing and not self.stubborn else -5.0) if field == "amount" else "x"] * len(keys)
+                   for field in schema if field != "syda_scenario_row_key" and not field.startswith("__")},
+            })
+        return frames
+
+
+def _amount_definition():
+    from syda.scenarios import ScenarioCheck
+
+    return ScenarioDefinition(
+        name="Claims",
+        steps=[ScenarioStep(name="claim", table="Claim")],
+        schemas={"Claim": {"claim_id": {"type": "integer", "primary_key": True}, "amount": "float", "note": "text"}},
+        checks=[ScenarioCheck(name="positive", kind="custom_rule", table="Claim", expression="amount > 0")],
+    )
+
+
+def test_repair_generates_failing_rows_again_with_the_broken_check():
+    generator = _AmountGenerator()
+    result = ScenarioEngine(generator).generate(_amount_definition(), 3, repair_attempts=2)
+    assert result.violations == []
+    assert result.tables["Claim"]["amount"].tolist() == [50.0, 50.0, 50.0]
+    assert result.repairs == {"Claim": {"retried": 3, "fixed": 3, "stillFailing": 0}}
+    assert len(generator.repair_prompts) == 1 and "amount > 0" in generator.repair_prompts[0]
+
+
+def test_repair_gives_up_after_its_attempts_and_reports_what_still_fails():
+    from syda.scenarios import ScenarioValidationError
+
+    with pytest.raises(ScenarioValidationError) as error:
+        ScenarioEngine(_AmountGenerator(stubborn=True)).generate(_amount_definition(), 2, repair_attempts=2)
+    assert error.value.result.repairs == {"Claim": {"retried": 4, "fixed": 0, "stillFailing": 2}}
+
+
+def test_no_repair_by_default():
+    from syda.scenarios import ScenarioValidationError
+
+    generator = _AmountGenerator()
+    with pytest.raises(ScenarioValidationError) as error:
+        ScenarioEngine(generator).generate(_amount_definition(), 2)
+    assert error.value.result.repairs == {} and generator.repair_prompts == []
+
+
+def test_repair_skips_values_the_plan_sets():
+    from syda.scenarios import ScenarioCheck, ScenarioValidationError
+
+    definition = _amount_definition().model_copy(update={
+        "paths": [ScenarioPath(name="default", steps=["claim"], overrides={"claim": {"note": "fixed"}})],
+        "checks": [ScenarioCheck(name="note", kind="allowed_values", table="Claim", field="note", values=["other"])],
+    })
+    generator = _AmountGenerator()
+    with pytest.raises(ScenarioValidationError) as error:
+        ScenarioEngine(generator).generate(definition, 2, repair_attempts=2)
+    assert generator.repair_prompts == [] and error.value.result.repairs == {}
+
+
+def test_repair_runs_only_the_checks_this_table_can_fix(monkeypatch):
+    from syda.scenarios import ScenarioCheck
+
+    definition = ScenarioDefinition(
+        name="Claims",
+        steps=[ScenarioStep(name="claim", table="Claim"), ScenarioStep(name="visit", table="Visit")],
+        schemas={
+            "Claim": {"claim_id": {"type": "integer", "primary_key": True}, "amount": "float", "note": "text"},
+            "Visit": {"visit_id": {"type": "integer", "primary_key": True}, "note": "text"},
+        },
+        checks=[
+            ScenarioCheck(name="positive", kind="custom_rule", table="Claim", expression="amount > 0"),
+            ScenarioCheck(name="visit_note", kind="allowed_values", table="Visit", field="note", values=["x"]),
+        ],
+    )
+    original = ScenarioEngine.evaluate_checks.__func__
+    asked = []
+
+    def record(cls, definition, tables, only=None):
+        asked.append(only)
+        return original(cls, definition, tables, only=only)
+
+    monkeypatch.setattr(ScenarioEngine, "evaluate_checks", classmethod(record))
+    result = ScenarioEngine(_AmountGenerator()).generate(definition, 3, repair_attempts=2)
+    assert result.repairs == {"Claim": {"retried": 3, "fixed": 3, "stillFailing": 0}}
+    # Claim: once to find the rows, once after the repair. Visit: once. Then every check on the finished data.
+    assert asked == [{"positive"}, {"positive"}, {"visit_note"}, None]
+
+
+def _wide_definition(width=100):
+    padding = {f"attribute_{index:03d}": "text" for index in range(width)}
+    return ScenarioDefinition(
+        name="Wide",
+        schemas={
+            "Member": {
+                "member_id": {"type": "integer", "constraints": {"primary_key": True}},
+                **padding,
+                "risk_tier": {"type": "text", "constraints": {"enum": ["low", "high"]}},
+                "segment": "text",
+            },
+            "Claim": {
+                "claim_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "member_id": "foreign_key",
+                "note": "text",
+                "__foreign_keys__": {"member_id": "Member.member_id"},
+            },
+        },
+        steps=[ScenarioStep(name="member", table="Member"), ScenarioStep(name="claim", table="Claim")],
+        checks=[{"name": "segments", "kind": "allowed_values", "table": "Member", "field": "segment", "values": [f"generated-segment-{index}" for index in range(1, 51)]}],
+    )
+
+
+def test_wide_tables_get_fewer_rows_per_request():
+    generator = FakeTableGenerator()
+    ScenarioEngine(generator).generate(_wide_definition(), instance_count=25)
+    sizes = [(call["sample_sizes"].get("Member"), call["sample_sizes"].get("Claim")) for call in generator.calls]
+    # 102 fields: 9 rows per request; the narrow claim table keeps 50.
+    assert [member for member, _ in sizes if member] == [9, 9, 7]
+    assert [claim for _, claim in sizes if claim] == [25]
+
+    generator = FakeTableGenerator()
+    ScenarioEngine(generator).generate(_wide_definition(), instance_count=25, generation_kwargs={"batch_size": 20})
+    assert [call["sample_sizes"].get("Member") for call in generator.calls][:2] == [20, 5]
+
+
+def test_row_contexts_show_part_of_a_wide_record():
+    generator = FakeTableGenerator()
+    ScenarioEngine(generator).generate(_wide_definition(), instance_count=2)
+    contexts = generator.prompts["Claim"].split("Row contexts:\n", 1)[1].splitlines()
+    member = json.loads(contexts[0])["knownRecords"]["Member"][0]
+    # Keys, the field a check names and coded fields come first, then the table's first fields.
+    assert len(member) == 15
+    assert {"member_id", "segment", "risk_tier", "attribute_000"} <= set(member)
+    assert "attribute_099" not in member
+
+    generator = FakeTableGenerator()
+    ScenarioEngine(generator).generate(_wide_definition(width=12), instance_count=2)
+    contexts = generator.prompts["Claim"].split("Row contexts:\n", 1)[1].splitlines()
+    assert len(json.loads(contexts[0])["knownRecords"]["Member"][0]) == 15
+
+
+def test_structural_validation_checks_step_order_and_instance_links():
+    definition = ScenarioDefinition(
+        name="Order check",
+        schemas={
+            "Customer": {
+                "customer_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "joined_at": "datetime",
+            },
+            "Order": {
+                "order_id": {"type": "integer", "constraints": {"primary_key": True}},
+                "customer_id": "foreign_key",
+                "ordered_at": "datetime",
+                "__foreign_keys__": {"customer_id": "Customer.customer_id"},
+            },
+        },
+        steps=[
+            ScenarioStep(name="customer", table="Customer", timestampField="joined_at"),
+            ScenarioStep(name="order", table="Order", timestampField="ordered_at", timeOffsetDays=1, recordsPerInstance=2),
+        ],
+    )
+    engine = ScenarioEngine(UnexpectedTableGenerator())
+    plan = engine.plan(definition, instance_count=3, start_at=date(2026, 1, 1))
+    fresh = lambda: {name: frame.copy() for name, frame in plan.tables.items()}  # noqa: E731
+    engine._validate_result(definition, plan, fresh())
+
+    tables = fresh()
+    first = tables["Order"][definition.instance_id_field] == plan.instance_ids[1]
+    tables["Order"].loc[first[first].index[0], "ordered_at"] = "2025-01-01T00:00:00"
+    with pytest.raises(ValueError, match=f"scenario '{plan.instance_ids[1]}' step 'order' does not occur after 'customer'"):
+        engine._validate_result(definition, plan, tables)
+
+    tables = fresh()
+    tables["Order"].loc[5, "ordered_at"] = "not a time"
+    with pytest.raises(ValueError, match="has invalid timestamps in step 'order'"):
+        engine._validate_result(definition, plan, tables)
+
+    tables = fresh()
+    tables["Order"].loc[0, "customer_id"] = tables["Customer"].loc[2, "customer_id"]
+    with pytest.raises(ValueError, match="does not resolve within its scenario instance"):
+        engine._validate_result(definition, plan, tables)

@@ -16,7 +16,7 @@ manipulating the loaded schemas.
 import json
 import os
 from typing import Dict, List, Optional, Tuple, Union, Type, Any
-from .schemas import validate_schema
+from .schemas import validate_schema, field_constraints, parse_foreign_key
 
 # Check if yaml is available
 try:
@@ -94,6 +94,13 @@ class SchemaLoader:
             if not os.path.exists(schema_source):
                 raise ValueError(f"Schema file not found: {schema_source}")
             schema_dict = self._load_schema_file(schema_source)
+            # A relative template path is read from the schema file's folder when the
+            # template is there; otherwise it stays relative to the current folder.
+            template = schema_dict.get('__template_source__') if isinstance(schema_dict, dict) else None
+            if isinstance(template, str) and template and not os.path.isabs(template):
+                beside = os.path.join(os.path.dirname(os.path.abspath(schema_source)), template)
+                if os.path.exists(beside):
+                    schema_dict['__template_source__'] = os.path.normpath(beside)
             try:
                 validate_schema(schema_dict)
             except ValueError as e:
@@ -163,38 +170,32 @@ class SchemaLoader:
                 if "description" in field_info:
                     field_metadata["description"] = field_info["description"]
                 
-                # Extract foreign key relationship
-                if field_type == "foreign_key" and "references" in field_info:
-                    references = field_info["references"]
-                    if isinstance(references, dict) and "schema" in references and "field" in references:
-                        foreign_keys[field_name] = (references["schema"], references["field"])
-                    elif isinstance(references, str) and "." in references:
-                        # Handle string format like "Table.column"
-                        parts = references.split(".")
-                        if len(parts) == 2:
-                            foreign_keys[field_name] = (parts[0], parts[1])
+                # Extract foreign key relationship ("references" in any accepted form)
+                if "references" in field_info:
+                    parent = parse_foreign_key(field_info["references"])
+                    if parent is None:
+                        raise ValueError(
+                            f"Field '{field_name}' has references {field_info['references']!r}; write it as "
+                            "\"Table.column\", {\"schema\": \"Table\", \"field\": \"column\"} "
+                            "or {\"table\": \"Table\", \"column\": \"column\"}."
+                        )
+                    foreign_keys[field_name] = parent
                 
+                # generator: "us_address.city" → filled by a ready-made generator, not the model
+                if field_info.get("generator"):
+                    from .ready_made import lookup
+                    lookup(field_info["generator"])  # unknown names fail here, with the list of known ones
+                    field_metadata["generator"] = field_info["generator"]
+
                 # force_llm: true → always treat column as semantic (LLM-generated) in code-gen mode
                 if field_info.get("force_llm"):
                     field_metadata["force_llm"] = True
 
-                # Process constraints
-                constraints = {}
-
-                # Extract direct constraint attributes
-                for constraint_key in ["nullable", "not_null", "primary_key", "unique", "enum",
-                                       "length", "max_length", "min_length"]:
-                    if constraint_key in field_info:
-                        if "constraints" not in field_metadata:
-                            field_metadata["constraints"] = {}
-                        field_metadata["constraints"][constraint_key] = field_info[constraint_key]
-                
-                # Process explicit constraints section
-                if "constraints" in field_info:
-                    if "constraints" not in field_metadata:
-                        field_metadata["constraints"] = {}
-                    for k, v in field_info["constraints"].items():
-                        field_metadata["constraints"][k] = v
+                # Constraints written next to the type (min, max, decimals, pattern,
+                # format, max_length, unique...) and in a "constraints" block.
+                constraints = field_constraints(field_info)
+                if constraints or "constraints" in field_info:
+                    field_metadata["constraints"] = constraints
                 
                 # Add field metadata if any was collected
                 if field_metadata:

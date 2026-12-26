@@ -892,6 +892,54 @@ class TestGenerationResultContract:
                     self.schemas(), default_sample_size=2
                 )
 
+    @staticmethod
+    def chain_schemas():
+        schemas = TestGenerationResultContract.schemas()
+        schemas["items"] = {
+            "id": {"type": "integer", "primary_key": True},
+            "order_id": {
+                "type": "foreign_key",
+                "references": {"schema": "orders", "field": "id"},
+            },
+        }
+        return schemas
+
+    @staticmethod
+    def orphan_generate(*args, schema_name=None, **kwargs):
+        if schema_name == "customers":
+            return pd.DataFrame({"id": [1, 2], "name": ["Alice", "Bob"]})
+        if schema_name == "orders":
+            return pd.DataFrame({"id": [10, 11], "customer_id": [98, 99], "amount": [8.5, 9.5]})
+        return pd.DataFrame({"id": [100, 101], "order_id": [555, 556]})
+
+    @pytest.mark.parametrize("to_disk", [False, True])
+    def test_orphan_keys_fail_with_or_without_output_dir(self, generator, tmp_path, to_disk):
+        # Tables written to disk are slimmed or freed in memory; the check must
+        # still read their keys (from the saved files) and catch the orphans.
+        with patch.object(generator, "_generate_data", side_effect=self.orphan_generate):
+            with pytest.raises(ValueError, match="Referential integrity"):
+                generator.generate_for_schemas(
+                    self.chain_schemas(),
+                    default_sample_size=2,
+                    output_dir=str(tmp_path) if to_disk else None,
+                )
+
+    def test_valid_chain_on_disk_passes(self, generator, tmp_path):
+        def valid(*args, schema_name=None, **kwargs):
+            if schema_name == "items":
+                return pd.DataFrame({"id": [100, 101], "order_id": [10, 11]})
+            return self.fake_generate(schema_name=schema_name)
+
+        with patch.object(generator, "_generate_data", side_effect=valid):
+            results = generator.generate_for_schemas(
+                self.chain_schemas(), default_sample_size=2, output_dir=str(tmp_path)
+            )
+        assert results["items"]["order_id"].tolist() == [10, 11]
+
+    def test_unknown_keyword_is_an_error(self, generator):
+        with pytest.raises(TypeError):
+            generator.generate_for_schemas(self.schemas(), sample_size={"orders": 5})
+
 
 class TestParallelGeneration:
     """Tests for parallel (multi-worker) table generation."""

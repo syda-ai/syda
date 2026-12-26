@@ -1,0 +1,141 @@
+---
+title: Ready-made values
+description: Fill addresses, people, NPIs, ICD-10 codes, IBANs and test card numbers from real reference data instead of asking the AI model.
+---
+
+import { Tabs, TabItem, Aside, CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+Some values are hard for a model to get right. Asked for 50,000 addresses, it repeats a dozen cities; asked for ZIP codes, it invents ones that don't belong to the city. A **ready-made generator** fills such a column from reference data bundled with Syda. It costs no model call, and related columns agree: a row's city, state, ZIP and county are one real place.
+
+## Use one in a schema
+
+Add `generator` to a column, naming a group and a field:
+
+<Tabs syncKey="schema-format">
+  <TabItem label="Dict">
+    ```python
+    schemas = {
+        "Member": {
+            "member_id": {"type": "integer", "primary_key": True},
+            "full_name": {"type": "text", "generator": "person.full_name"},
+            "email": {"type": "email", "generator": "person.email"},
+            "phone": {"type": "phone", "generator": "person.phone"},
+            "city": {"type": "text", "generator": "us_address.city"},
+            "state": {"type": "text", "generator": "us_address.state"},
+            "zip": {"type": "text", "generator": "us_address.zip"},
+            "plan_notes": {"type": "text", "description": "A short note about the member's plan"},
+        }
+    }
+    ```
+  </TabItem>
+  <TabItem label="YAML">
+    ```yaml title="schemas/member.yml"
+    member_id:
+      type: integer
+      primary_key: true
+    full_name: {type: text, generator: person.full_name}
+    email: {type: email, generator: person.email}
+    phone: {type: phone, generator: person.phone}
+    city: {type: text, generator: us_address.city}
+    state: {type: text, generator: us_address.state}
+    zip: {type: text, generator: us_address.zip}
+    plan_notes:
+      type: text
+      description: A short note about the member's plan
+    ```
+  </TabItem>
+</Tabs>
+
+The model writes `member_id` and `plan_notes`. Syda fills the rest, for example (each run draws new values):
+
+```text
+full_name         email                    phone           city         state  zip
+Kenneth Romero    ken0116@example.org      (720) 555-0145  Wheat Ridge  CO     80033
+Sherman Santiago  sherman0514@example.net  (931) 555-0149  Lebanon      TN     37088
+Amada Henderson   ahenderson444@example.org (425) 555-0141 Arlington    WA     98223
+```
+
+The phone area codes fit the state, the emails are made from the names, and every email uses a reserved `example.*` domain.
+
+## Every generator
+
+| Group | Fields | What you get |
+|-------|--------|--------------|
+| `us_address` | `street_address`, `city`, `state`, `state_name`, `zip`, `county`, `latitude`, `longitude`, `full_address` | A real US place per row, weighted by population. City, state, ZIP and county agree. |
+| `address` | `country`, `country_name`, `street_address`, `city`, `region`, `postcode`, `county`, `latitude`, `longitude`, `full_address` | A real place in one of 14 countries: US, CA, GB, AU, NZ, DE, FR, ES, IT, NL, IN, MX, BR, JP. |
+| `person` | `first_name`, `last_name`, `full_name`, `sex`, `email`, `phone` | A person whose name is common in the row's country (the US unless an `address` group says otherwise). Emails are made from the name the way people pick them, with no two alike. Phones use ranges kept for fiction where the country has one. |
+| `npi` | `number` | A US National Provider Identifier: 10 digits with a valid check digit. |
+| `icd10` | `code`, `description` | A common ICD-10-CM diagnosis. Code and description agree. |
+| `payment_card` | `number`, `brand`, `last4`, `expiry` | Published test card numbers only, which can't be charged. Brand, last four and expiry agree. |
+| `iban` | `number` | An IBAN with valid check digits (DE, GB, FR, NL, ES). |
+| `us_routing_number` | `number` | Nine digits with a valid ABA checksum. |
+
+Print the list from code:
+
+```python
+from syda.ready_made import catalog
+
+for group in catalog():
+    print(group["group"], [f["name"] for f in group["fields"]])
+```
+
+An unknown name such as `us_address.town` fails when the schema is loaded, with the list of known names.
+
+## How columns agree
+
+- **Columns of one group describe one thing per row.** `us_address.city`, `us_address.state` and `us_address.zip` in the same table are one place.
+- **People live at their address.** With an address group in the same table, `person.*` names fit the row's country and phone numbers fit its state or region.
+- **Limit places with `enum`.** An `enum` on a `us_address.state` column keeps places to those states. An `enum` on an `address.country` column picks the countries:
+
+  ```yaml
+  country:
+    type: text
+    generator: address.country
+    enum: [DE, FR, NL]
+  ```
+
+- **`unique` avoids repeats** where the generator can, adding a number when it must (`jane.doe1@example.com`).
+- **Each run draws new values.** Every run starts from a new random seed, so runs don't give the same data.
+
+## Use one in your own code
+
+`generator()` turns a ready-made field into a [custom generator](../custom-generators/). Give columns that must agree the same `seed`:
+
+```python
+from syda.ready_made import generator
+
+custom_generators = {
+    "Member": {
+        "city": generator("us_address.city", seed=7),
+        "state": generator("us_address.state", seed=7),
+        "zip": generator("us_address.zip", seed=7),
+    }
+}
+results = gen.generate_for_schemas(schemas=schemas, custom_generators=custom_generators)
+```
+
+With a seed, a value depends only on the seed and the row number (and, for `person.*`, on the row's `country` and `state` or `region` columns), so the same seed gives the same values every run. Without one, each generator draws its own seed. `countries=["DE", "FR"]` limits an `address.*` generator to those countries.
+
+`fill()` returns values for many rows at once, as lists keyed by column:
+
+```python
+from syda.ready_made import fill
+
+values = fill({"city": "us_address.city", "state": "us_address.state"}, rows=3, seed=7)
+# {'city': ['Wheat Ridge', 'Lebanon', 'Arlington'], 'state': ['CO', 'TN', 'WA']}
+```
+
+<Aside type="note">
+In direct mode, a table of more than 10,000 rows with an `output_dir` is written to disk in chunks as it is generated, and ready-made generators are skipped for it: the model writes those columns. Use code-gen mode (the default above 500 rows) or a [custom generator](../custom-generators/) with `generator()` for very large tables.
+</Aside>
+
+## Where the data comes from
+
+GeoNames postal codes and places (CC BY 4.0), US Census Bureau population estimates and name lists (public domain), and Faker's name lists (MIT). The data is refreshed every year. Credits are in [`syda/ready_made/data/SOURCES.md`](https://github.com/syda-ai/syda/blob/main/syda/ready_made/data/SOURCES.md).
+
+## Next
+
+<CardGrid>
+  <LinkCard title="Custom generators" description="Your own code for any column." href="../custom-generators/" />
+  <LinkCard title="Scenarios" description="Ready-made values in lifecycles." href="../scenarios/#ready-made-values-in-scenarios" />
+</CardGrid>

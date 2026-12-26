@@ -1,0 +1,147 @@
+---
+title: Online shop
+description: Customers, products, orders and order items as Python dict schemas, with prompts, row counts and custom generators for statuses and tiers.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+This example makes the four tables of a small online shop from Python dicts: customers, products, orders and the items in each order. It shows foreign keys between several tables, a prompt per table, and custom generators that set fixed proportions.
+
+Source: [`examples/structured_only/example_dict_schemas.py`](https://github.com/syda-ai/syda/blob/main/examples/structured_only/example_dict_schemas.py)
+
+## The tables
+
+| Table | Rows | Links to |
+|-------|------|----------|
+| `Customer` | 10 | |
+| `Product` | 15 | |
+| `Order` | 25 | `Customer` |
+| `OrderItem` | 50 | `Order`, `Product` |
+
+## The script
+
+This is a shorter version of the source script, with briefer descriptions and prompts. The tables, columns, row counts and custom generators are the same.
+
+```python title="shop.py"
+import random
+from dotenv import load_dotenv
+from syda import SyntheticDataGenerator, ModelConfig
+
+load_dotenv()
+
+generator = SyntheticDataGenerator(
+    model_config=ModelConfig(
+        provider="anthropic",
+        model_name="claude-haiku-4-5-20251001",
+        temperature=0.7,
+        max_tokens=8192,
+    )
+)
+
+schemas = {
+    "Customer": {
+        "__table_description__": "Registered users of the shop who can place orders",
+        "id": {"type": "number", "description": "Unique identifier for the customer"},
+        "name": {"type": "text", "description": "Full name of the customer"},
+        "email": {"type": "email", "description": "Customer email address"},
+        "signup_date": {"type": "date", "description": "Date when the customer registered"},
+        "loyalty_tier": {"type": "text", "description": "Bronze, Silver, Gold or Platinum"},
+    },
+    "Product": {
+        "__table_description__": "Products available for purchase",
+        "id": {"type": "number", "description": "Unique identifier for the product"},
+        "name": {"type": "text", "description": "Product name shown to customers"},
+        "category": {"type": "text", "description": "Product category"},
+        "price": {"type": "number", "description": "Current price in USD"},
+        "description": {"type": "text", "description": "Features and benefits"},
+        "in_stock": {"type": "boolean", "description": "Whether the product can be bought now"},
+    },
+    "Order": {
+        "__table_description__": "Customer orders with status and total",
+        "__foreign_keys__": {"customer_id": ["Customer", "id"]},
+        "id": {"type": "number", "description": "Unique order identifier", "primary_key": True},
+        "customer_id": {"type": "foreign_key", "description": "Customer who placed the order"},
+        "order_date": {"type": "date", "description": "Date when the order was placed"},
+        "status": {"type": "text", "description": "Pending, Processing, Shipped, Delivered or Cancelled"},
+        "total_amount": {"type": "number", "description": "Order total in USD"},
+        "shipping_address": {"type": "text", "description": "Delivery address"},
+    },
+    "OrderItem": {
+        "__table_description__": "Line items within an order",
+        "__foreign_keys__": {
+            "order_id": ["Order", "id"],
+            "product_id": ["Product", "id"],
+        },
+        "id": {"type": "number", "description": "Unique identifier for the order item"},
+        "order_id": {"type": "foreign_key", "description": "The parent order"},
+        "product_id": {"type": "foreign_key", "description": "The product ordered"},
+        "quantity": {"type": "number", "description": "Units ordered"},
+        "unit_price": {"type": "number", "description": "Price per unit at the time of order"},
+    },
+}
+
+prompts = {
+    "Customer": "Diverse customers with signup dates within the last 3 years.",
+    "Product": "Products across Electronics, Clothing, Home, Books and more, with realistic prices.",
+    "Order": "Realistic orders. Totals reflect typical online purchases.",
+}
+
+custom_generators = {
+    "Customer": {
+        "loyalty_tier": lambda row, col: random.choice(["Bronze", "Silver", "Gold", "Platinum"]),
+    },
+    "Product": {
+        "category": lambda row, col: random.choice(
+            ["Electronics", "Clothing", "Home & Kitchen", "Books", "Beauty", "Sports", "Toys"]
+        ),
+    },
+    "Order": {
+        "status": lambda row, col: random.choices(
+            ["Pending", "Processing", "Shipped", "Delivered", "Cancelled"],
+            weights=[0.1, 0.15, 0.2, 0.5, 0.05],
+        )[0],
+    },
+}
+
+results = generator.generate_for_schemas(
+    schemas=schemas,
+    prompts=prompts,
+    sample_sizes={"Customer": 10, "Product": 15, "Order": 25, "OrderItem": 50},
+    custom_generators=custom_generators,
+    output_dir="output/shop",
+)
+
+orders = results["Order"]
+print(orders["status"].value_counts())
+```
+
+## What to notice
+
+- **Order of generation.** Syda makes `Customer` and `Product` first, then `Order`, then `OrderItem`, because of the foreign keys.
+- **Every link is valid.** Each `Order.customer_id` is a real `Customer.id`, and each `OrderItem` points at a real order and product.
+- **Fixed proportions.** The model writes every column, then the custom generators replace `loyalty_tier`, `category` and `status` with values in the proportions you set. About half the orders end up `Delivered`.
+- **Prompts and descriptions** shape the free text: product names, descriptions and addresses.
+
+## Output
+
+The source script writes to `output/example_dict_schemas/ecommerce/` next to itself. The version above writes:
+
+```text
+output/shop/
+├── .syda_cache/
+├── customer.csv
+├── product.csv
+├── order.csv
+├── orderitem.csv
+└── run_report_<time>.html
+```
+
+<Aside type="note">
+`OrderItem.unit_price` is written by the model, so it won't always match `Product.price`, and `Order.total_amount` isn't the sum of its items. To make them agree, copy the price with a [custom generator that reads `parent_dfs`](../../guides/custom-generators/#read-earlier-tables), or model the shop as a [scenario](../../guides/scenarios/) with a `sum_matches` check.
+</Aside>
+
+## Variations
+
+- Other schema formats: a product catalog with suppliers and inventory in [YAML](https://github.com/syda-ai/syda/blob/main/examples/structured_only/example_yaml_schemas.py), and users, posts and comments in [JSON](https://github.com/syda-ai/syda/blob/main/examples/structured_only/example_json_schemas.py).
+- JSON output instead of CSV: [`example_json_output.py`](https://github.com/syda-ai/syda/blob/main/examples/structured_only/example_json_output.py).
+- Receipts as PDFs with item lists: [retail example](https://github.com/syda-ai/syda/tree/main/examples/structured_and_unstructured/retail_yml).

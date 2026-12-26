@@ -14,6 +14,7 @@ from ._utils import (
     _split_reference,
     _validate_field_reference,
 )
+from ._sums import sum_rule
 
 _SCENARIO_MODEL_CONFIG = ConfigDict(
     extra="forbid",
@@ -28,7 +29,15 @@ class ScenarioStep(BaseModel):
     Attributes:
         name: Unique step name used by paths and overrides.
         table: Schema and output-table name produced by the step.
-        records_per_instance: Number of rows produced for each scenario instance.
+        records_per_instance: Number of rows produced for each scenario instance,
+            or the minimum when ``max_records_per_instance`` is set.
+        max_records_per_instance: Optional upper bound. Each instance then gets
+            a count between the two bounds, such as one to four orders per
+            customer. Counts are seeded by the scenario name, so a plan is
+            reproducible.
+        repeat_with: Optional name of an earlier step. This step then gets one
+            row for every row of that step in the same instance, such as one
+            payment per order. It cannot be combined with explicit counts.
         timestamp_field: Optional field owned by the ledger for workflow ordering.
         time_offset_days: Optional day offset from the scenario start date.
         values: Fixed field values applied to every row produced by the step.
@@ -37,11 +46,79 @@ class ScenarioStep(BaseModel):
     name: str = Field(min_length=1)
     table: str = Field(min_length=1)
     records_per_instance: int = Field(default=1, alias="recordsPerInstance", ge=1)
+    max_records_per_instance: Optional[int] = Field(
+        default=None, alias="maxRecordsPerInstance", ge=1
+    )
+    repeat_with: Optional[str] = Field(default=None, alias="repeatWith", min_length=1)
     timestamp_field: Optional[str] = Field(default=None, alias="timestampField")
     time_offset_days: Optional[int] = Field(default=None, alias="timeOffsetDays")
     values: Dict[str, Any] = Field(default_factory=dict)
 
     model_config = _SCENARIO_MODEL_CONFIG
+
+    @model_validator(mode="after")
+    def validate_record_counts(self) -> "ScenarioStep":
+        """Reject contradictory per-instance row counts."""
+        if (
+            self.max_records_per_instance is not None
+            and self.max_records_per_instance < self.records_per_instance
+        ):
+            raise ValueError(
+                f"Scenario step '{self.name}' has maxRecordsPerInstance below "
+                "recordsPerInstance."
+            )
+        if self.repeat_with is not None and (
+            self.records_per_instance != 1
+            or self.max_records_per_instance is not None
+        ):
+            raise ValueError(
+                f"Scenario step '{self.name}' cannot combine repeatWith with "
+                "explicit record counts."
+            )
+        return self
+
+    @property
+    def has_single_record(self) -> bool:
+        """Whether every instance always gets exactly one row of this step."""
+        return (
+            self.repeat_with is None
+            and self.records_per_instance == 1
+            and self.max_records_per_instance in (None, 1)
+        )
+
+
+class ScenarioCatalog(BaseModel):
+    """A shared table made once for the whole dataset, such as a product catalog.
+
+    Its rows don't belong to any scenario instance. Workflow rows that link to
+    it pick from its rows, so every customer orders from the same 200 products
+    instead of each getting products of their own.
+
+    Attributes:
+        table: Schema and output-table name.
+        rows: How many rows the table gets in total.
+    """
+
+    table: str = Field(min_length=1)
+    rows: int = Field(ge=1, le=100_000)
+
+    model_config = _SCENARIO_MODEL_CONFIG
+
+
+class RecordRange(BaseModel):
+    """Rows per scenario instance: exactly ``min``, or between ``min`` and ``max``."""
+
+    min: int = Field(ge=1)
+    max: Optional[int] = Field(default=None, ge=1)
+
+    model_config = _SCENARIO_MODEL_CONFIG
+
+    @model_validator(mode="after")
+    def validate_bounds(self) -> "RecordRange":
+        """Reject a maximum below the minimum."""
+        if self.max is not None and self.max < self.min:
+            raise ValueError("Record range max must be at least min.")
+        return self
 
 
 class ScenarioPath(BaseModel):
@@ -52,12 +129,18 @@ class ScenarioPath(BaseModel):
         steps: Ordered step names included in the path.
         weight: Relative allocation weight for this path.
         overrides: Per-step field values that override step defaults.
+        records_per_instance: Per-step row counts that replace the step's own
+            count for instances on this path, such as five orders for bulk
+            buyers while other customers place two.
     """
 
     name: str = Field(min_length=1)
     steps: List[str] = Field(min_length=1)
     weight: float = Field(default=1.0, gt=0)
     overrides: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+    records_per_instance: Dict[str, RecordRange] = Field(
+        default_factory=dict, alias="recordsPerInstance"
+    )
 
     model_config = _SCENARIO_MODEL_CONFIG
 
@@ -104,6 +187,8 @@ class ScenarioCheck(BaseModel):
         state_transition: Validates legal state transitions across rows or fields.
         semantic_invariant: Conditional business constraint (e.g. status == 'paid' => amount > 0).
         custom_rule: Custom expression evaluated against records.
+        sum_matches: A total equals the sum of a field over the rows linked to it
+                     (total="Claim.total_billed", parts="ClaimLine.billed_amount").
     """
 
     name: str = Field(min_length=1)
@@ -115,6 +200,7 @@ class ScenarioCheck(BaseModel):
         "state_machine",
         "semantic_invariant",
         "custom_rule",
+        "sum_matches",
     ]
     table: Optional[str] = None
     field: Optional[str] = None
@@ -134,6 +220,8 @@ class ScenarioCheck(BaseModel):
     condition: Optional[str] = None
     assertion: Optional[str] = None
     expression: Optional[str] = None
+    total: Optional[str] = None
+    parts: Optional[str] = None
 
     model_config = _SCENARIO_MODEL_CONFIG
 
@@ -193,7 +281,38 @@ class ScenarioCheck(BaseModel):
         elif self.kind == "custom_rule":
             if not self.table or not self.expression:
                 raise ValueError("custom_rule checks require table and expression.")
+        elif self.kind == "sum_matches":
+            if not self.total or "." not in self.total or not self.parts or "." not in self.parts:
+                raise ValueError("sum_matches checks require total and parts as Table.field.")
         return self
+
+    def describe(self) -> str:
+        """The check as one plain sentence, e.g. "Claim.claim_date comes before Payment.payment_date"."""
+        if self.kind == "allowed_values":
+            return f"{self.table}.{self.field} is one of: {', '.join(str(value) for value in self.values)}"
+        if self.kind == "temporal_order":
+            if self.chain:
+                return f"{' → '.join(self.chain)} happen in this order"
+            return f"{self.before} comes {'strictly ' if self.strict else ''}before {self.after}"
+        if self.kind == "absence_by_value":
+            return f"No {self.absent_table} row when {self.source} is {self.value}"
+        if self.kind in ("state_transition", "state_machine"):
+            moves = "; ".join(
+                f"{state} → {' or '.join(nexts) if nexts else '(final)'}"
+                for state, nexts in (self.transitions or {}).items()
+            )
+            return f"{self.table}.{self.field} changes only: {moves}"
+        if self.kind == "semantic_invariant" and self.condition and self.assertion:
+            return f"In {self.table}, if {self.condition} then {self.assertion}"
+        if self.kind == "sum_matches":
+            return f"{self.total} is the sum of {self.parts} over its {(self.parts or '').split('.', 1)[0]} rows"
+        return f"In {self.table}, every row satisfies {self.expression}"
+
+    def tables(self) -> Set[str]:
+        """Tables this check reads."""
+        references = [self.before, self.after, self.source, self.total, self.parts, *(self.chain or [])]
+        named = {reference.split(".", 1)[0] for reference in references if reference and "." in reference}
+        return named | {table for table in (self.table, self.absent_table) if table}
 
     def validate_references(self, schemas: Dict[str, Dict[str, Any]]) -> None:
         """Validate table/field references and the types required by this check."""
@@ -250,6 +369,13 @@ class ScenarioCheck(BaseModel):
             real_tbl = self.table if (self.table and self.table in schemas) else next((t for t in schemas if t.lower() == (self.table or "").lower()), None)
             if real_tbl is None:
                 raise ValueError(f"unknown table '{self.table}'")
+            for expression in (self.expression, self.condition, self.assertion):
+                if expression:
+                    from .engine import check_rule_expression
+
+                    check_rule_expression(expression, schemas)
+        elif self.kind == "sum_matches":
+            sum_rule(self, schemas)
 
 
 class ScenarioDefinition(BaseModel):
@@ -265,6 +391,8 @@ class ScenarioDefinition(BaseModel):
         steps: Workflow steps in dependency order.
         paths: Weighted branches through the workflow.
         bindings: Values copied between tables within each scenario instance.
+        catalogs: Shared tables made once and picked from by workflow rows,
+            such as products. A catalog may link only to catalogs listed before it.
         instance_id_field: Output column containing the scenario instance ID.
         path_field: Output column containing the assigned path name.
     """
@@ -278,6 +406,7 @@ class ScenarioDefinition(BaseModel):
     steps: List[ScenarioStep]
     paths: List[ScenarioPath] = Field(default_factory=list)
     bindings: List[ScenarioBinding] = Field(default_factory=list)
+    catalogs: List[ScenarioCatalog] = Field(default_factory=list)
     instance_id_field: str = Field(
         default="scenario_instance_id", alias="instanceIdField"
     )
@@ -327,6 +456,13 @@ class ScenarioDefinition(BaseModel):
                 raise ValueError(
                     f"Scenario step '{step.name}' references unknown table "
                     f"'{step.table}'."
+                )
+        self._validate_catalogs(set(table_names))
+        for position, step in enumerate(self.steps):
+            if step.repeat_with is not None and step.repeat_with not in step_names[:position]:
+                raise ValueError(
+                    f"Scenario step '{step.name}' repeats with '{step.repeat_with}', "
+                    "which must be an earlier step."
                 )
             if (
                 step.timestamp_field
@@ -430,6 +566,18 @@ class ScenarioDefinition(BaseModel):
                             f"'{parent_step}'."
                         )
 
+            for counted_step in path.records_per_instance:
+                if counted_step not in included:
+                    raise ValueError(
+                        f"Scenario path '{path.name}' sets row counts for excluded "
+                        f"step '{counted_step}'."
+                    )
+                if self.steps[step_position[counted_step]].repeat_with is not None:
+                    raise ValueError(
+                        f"Scenario path '{path.name}' sets row counts for "
+                        f"'{counted_step}', which repeats with another step."
+                    )
+
             for override_step, values in path.overrides.items():
                 if override_step not in included:
                     raise ValueError(
@@ -487,7 +635,7 @@ class ScenarioDefinition(BaseModel):
                     "is not a scenario step."
                 )
             source_definition = self.steps[step_position[source_step]]
-            if source_definition.records_per_instance != 1:
+            if not source_definition.has_single_record:
                 raise ValueError(
                     f"Binding '{binding.name}' has an ambiguous multi-row source "
                     f"'{binding.source}'."
@@ -524,6 +672,37 @@ class ScenarioDefinition(BaseModel):
                         )
 
         return self
+
+    def _validate_catalogs(self, step_tables: Set[str]) -> None:
+        """Shared tables: known, listed once, not also a step, linking only to earlier catalogs."""
+        seen: List[str] = []
+        for catalog in self.catalogs:
+            if catalog.table not in self.schemas:
+                raise ValueError(f"Shared table '{catalog.table}' isn't in the schemas.")
+            if catalog.table in seen:
+                raise ValueError(f"Shared table '{catalog.table}' is listed twice.")
+            if catalog.table in step_tables:
+                raise ValueError(
+                    f"Table '{catalog.table}' can't be both a workflow step and a shared table."
+                )
+            schema = self.schemas[catalog.table]
+            for child_field, (parent_table, parent_field) in _foreign_keys(schema).items():
+                if child_field not in _schema_fields(schema):
+                    raise ValueError(
+                        f"Foreign key field '{catalog.table}.{child_field}' does not exist."
+                    )
+                if parent_table not in seen or parent_field not in _schema_fields(
+                    self.schemas[parent_table]
+                ):
+                    raise ValueError(
+                        f"Shared table '{catalog.table}' links to '{parent_table}'. "
+                        "A shared table can only link to shared tables listed before it."
+                    )
+            seen.append(catalog.table)
+
+    def catalog_tables(self) -> List[str]:
+        """Names of the shared tables, in the order they are made."""
+        return [catalog.table for catalog in self.catalogs]
 
     def resolved_paths(self) -> List[ScenarioPath]:
         """Return declared paths or automatically infer branching paths from absence checks.
@@ -696,6 +875,11 @@ class ScenarioGenerationResult(BaseModel):
     instance_ids: List[str] = Field(alias="instanceIds")
     path_counts: Dict[str, int] = Field(alias="pathCounts")
     violations: List[ViolationReport] = Field(default_factory=list)
+    # Per table, with repair_attempts: rows generated again ("retried", counting each try),
+    # rows that broke a check and now pass ("fixed"), and rows that still break one ("stillFailing").
+    repairs: Dict[str, Dict[str, int]] = Field(default_factory=dict)
+    # Per table, the columns filled by model-written code instead of row-by-row model calls.
+    code_columns: Dict[str, List[str]] = Field(default_factory=dict)
 
     model_config = ConfigDict(
         arbitrary_types_allowed=True,
@@ -739,12 +923,16 @@ class ScenarioPlanSummary(BaseModel):
         instance_count: Number of scenario instances summarized.
         path_counts: Exact number of instances allocated to each path.
         table_row_counts: Planned row count for each output table.
+        path_table_row_counts: Planned row count for each table, per path.
         enrichment_fields: Provider-owned fields for each output table.
     """
 
     instance_count: int = Field(alias="instanceCount")
     path_counts: Dict[str, int] = Field(alias="pathCounts")
     table_row_counts: Dict[str, int] = Field(alias="tableRowCounts")
+    path_table_row_counts: Dict[str, Dict[str, int]] = Field(
+        default_factory=dict, alias="pathTableRowCounts"
+    )
     enrichment_fields: Dict[str, List[str]] = Field(alias="enrichmentFields")
 
     model_config = _SCENARIO_MODEL_CONFIG

@@ -21,9 +21,12 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+from .frame_guard import FrameGuardMiddleware
+
 origins_env = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://localhost:5173")
 allowed_origins = [origin.strip() for origin in origins_env.split(",") if origin.strip()]
 
+app.add_middleware(FrameGuardMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins if allowed_origins != ["*"] else ["*"],
@@ -32,7 +35,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-from .api import agent_router, auth_router, conversations_router, generation_router, scenarios_router, settings_router
+from .api import agent_router, auth_router, conversations_router, documents_router, generation_router, scenarios_router, settings_router
 from .api.auth import require_authenticated
 from .api.connections import router as connections_router
 
@@ -43,6 +46,7 @@ app.include_router(auth_router)
 
 app.include_router(conversations_router, prefix="/api", dependencies=[Depends(require_authenticated)])
 app.include_router(agent_router, prefix="/api", dependencies=[Depends(require_authenticated)])
+app.include_router(documents_router, prefix="/api", dependencies=[Depends(require_authenticated)])
 app.include_router(generation_router, prefix="/api", dependencies=[Depends(require_authenticated)])
 app.include_router(scenarios_router, prefix="/api", dependencies=[Depends(require_authenticated)])
 app.include_router(settings_router, prefix="/api", dependencies=[Depends(require_authenticated)])
@@ -50,9 +54,23 @@ app.include_router(settings_router, prefix="/api", dependencies=[Depends(require
 # Also include directly for direct REST API callers without /api prefix
 app.include_router(conversations_router, dependencies=[Depends(require_authenticated)])
 app.include_router(agent_router, dependencies=[Depends(require_authenticated)])
+app.include_router(documents_router, dependencies=[Depends(require_authenticated)])
 app.include_router(generation_router, dependencies=[Depends(require_authenticated)])
 app.include_router(scenarios_router, dependencies=[Depends(require_authenticated)])
 app.include_router(settings_router, dependencies=[Depends(require_authenticated)])
+
+# Extensions add their own routes under /api (see app/extensions.py).
+from . import extensions
+
+extensions.include_routers(app, require_authenticated)
+
+
+@app.get("/api/features", dependencies=[Depends(require_authenticated)])
+def features():
+    """Features added by installed extensions, so the UI can show or hide them."""
+    loaded = extensions.registry()
+    return {"features": sorted(loaded.features), "extensions": list(loaded.names)}
+
 
 @app.get("/health")
 @app.get("/api/health")

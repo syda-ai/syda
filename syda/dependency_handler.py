@@ -142,58 +142,64 @@ class ForeignKeyHandler:
         streamed = streamed_schemas or set()
         all_valid = True
 
-        # Cache of parent columns already loaded from disk this call
+        # Columns already loaded from disk this call
         _disk_cache: Dict[str, pd.DataFrame] = {}
 
-        def _get_parent_df(parent_schema: str, parent_column: str):
-            """Return a single-column DataFrame for the parent, loading from disk if needed."""
-            if parent_schema in results and parent_column in results[parent_schema].columns:
-                return results[parent_schema]
-            if output_dir and parent_schema in streamed:
-                cache_key = f"{parent_schema}.{parent_column}"
+        def _column(schema: str, column: str) -> Optional[pd.DataFrame]:
+            """A frame holding ``column`` of ``schema``, or None if it isn't available.
+
+            Tables written to disk are read back from their file: the copy in
+            memory may have been slimmed to a few columns, emptied, or freed.
+            Reading both sides of a key from disk also keeps their types alike.
+            """
+            if output_dir and schema in streamed:
+                cache_key = f"{schema}.{column}"
                 if cache_key not in _disk_cache:
                     ext = "json" if output_format == "json" else "csv"
-                    path = os.path.join(output_dir, f"{parent_schema.lower()}.{ext}")
-                    if os.path.exists(path):
-                        try:
-                            _disk_cache[cache_key] = load_dataframe(
-                                path, columns=[parent_column]
-                            )
-                        except Exception as e:
-                            print(f"  [WARNING] Could not reload {parent_schema} from disk: {e}")
-                            return None
-                    else:
+                    path = os.path.join(output_dir, f"{schema.lower()}.{ext}")
+                    if not os.path.exists(path):
+                        return None
+                    try:
+                        _disk_cache[cache_key] = load_dataframe(path, columns=[column])
+                    except Exception as e:
+                        print(f"  [WARNING] Could not reload {schema}.{column} from disk: {e}")
                         return None
                 return _disk_cache[cache_key]
+            if schema in results and column in results[schema].columns:
+                return results[schema]
             return None
 
+        def _key(value: Any) -> str:
+            # 7, 7.0 (a column with blanks reads back as float) and "7" are the same key.
+            if isinstance(value, float) and value.is_integer():
+                value = int(value)
+            elif hasattr(value, "item"):
+                value = value.item()
+                if isinstance(value, float) and value.is_integer():
+                    value = int(value)
+            return str(value)
+
         for schema_name, fk_dict in extracted_foreign_keys.items():
-            if schema_name not in results:
+            if schema_name not in results and not (output_dir and schema_name in streamed):
                 continue
 
-            df = results[schema_name]
-
             for fk_column, (parent_schema, parent_column) in fk_dict.items():
-                parent_df = _get_parent_df(parent_schema, parent_column)
+                parent_df = _column(parent_schema, parent_column)
 
                 if parent_df is None:
                     print(f"  [WARNING] Parent schema {parent_schema} not found for {schema_name}.{fk_column}")
                     all_valid = False
                     continue
 
-                if fk_column not in df.columns:
+                df = _column(schema_name, fk_column)
+                if df is None:
                     print(f"  [WARNING] Foreign key column {fk_column} not found in {schema_name}")
                     all_valid = False
                     continue
 
-                if parent_column not in parent_df.columns:
-                    print(f"  [WARNING] Referenced column {parent_column} not found in {parent_schema}")
-                    all_valid = False
-                    continue
-
                 fk_values = df[fk_column].dropna().unique()
-                parent_values = set(parent_df[parent_column].unique())
-                invalid_values = [v for v in fk_values if v not in parent_values]
+                parent_values = {_key(v) for v in parent_df[parent_column].dropna().unique()}
+                invalid_values = [v for v in fk_values if _key(v) not in parent_values]
 
                 if invalid_values:
                     print(f"  [ERROR] Found {len(invalid_values)} invalid references in {schema_name}.{fk_column} to {parent_schema}.{parent_column}")

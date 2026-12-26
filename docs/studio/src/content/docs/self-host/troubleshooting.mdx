@@ -1,0 +1,102 @@
+---
+title: Troubleshooting
+description: Fix common Syda Studio problems, find the logs, and trace an error message's reference to its cause.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+Most problems show up as a plain sentence in Studio. This page lists the common ones and what to do, and shows where to find more detail.
+
+## Where the logs are
+
+From the `platform/` folder:
+
+```bash
+docker compose ps                     # is every service up? backend should be "healthy"
+docker compose logs -f backend worker # follow the API and generation logs
+docker compose logs frontend          # the app server
+```
+
+The backend logs requests, chat and template work. The worker logs runs. To see more from the worker, set `LOG_LEVEL=DEBUG` in `platform/backend/.env` and run `docker compose up -d`.
+
+## Messages with a reference
+
+When something fails that nobody planned for, Studio says so and gives a short reference:
+
+> Something went wrong while drafting the scenario. Try again; if it keeps happening, share reference 3f9a1c2b.
+
+The details are in the log under that reference, without any key or data:
+
+```bash
+docker compose logs backend worker | grep 3f9a1c2b
+```
+
+The log line names the kind of error and where in the code it happened.
+
+A failed run says what went wrong in its own words. When the cause is unknown it ends with "report run" and the first 8 characters of the run ID; search the worker log for the run ID.
+
+## Starting Studio
+
+**`docker compose up` stops with "Set POSTGRES_PASSWORD in platform/.env".** Copy `.env.example` to `.env` in the `platform/` folder and set `POSTGRES_PASSWORD`.
+
+**The page doesn't open from another computer.** Studio listens on `127.0.0.1` by default. Put a reverse proxy in front of it; see [Install Studio on a server](../install/#put-it-behind-https).
+
+**The backend keeps restarting.** Look at `docker compose logs backend`. Common causes: PostgreSQL isn't healthy yet, the database password in `.env` changed after the database was created (the password is set only when the volume is first made), or an [extension](../../extend/extensions/) failed to load. Studio stops with a message naming the extension rather than running without it.
+
+## Signing in
+
+**You sign in, but the next page sends you back to sign in.** `COOKIE_SECURE=true` while Studio is served over plain `http://`. The browser then never sends the session cookie. Serve Studio over HTTPS, or set `COOKIE_SECURE=false` for local use.
+
+**Everyone was signed out after a restore or move.** The session secret changed, usually because the `settings_data` volume wasn't restored. Restore it, or set `AUTH_SECRET_KEY` yourself.
+
+**"Sign-up is closed" or an invite code field appears.** That is `SYDA_REGISTRATION_MODE`. See [Sign-in and accounts](../sign-in/).
+
+**"Email isn't set up".** Email-code sign-in is on but `SYDA_SMTP_HOST` or `SYDA_EMAIL_FROM` is missing. See [Set up email](../sign-in/#set-up-email).
+
+## AI models
+
+**The chat says "No AI model is connected".** The account has no AI provider. Connect one under **Connections & settings → AI models**.
+
+**The chat says "Offline is selected in the model menu".** Pick a connected model in the model menu in the chat box. Offline can generate but not draft.
+
+**Chat messages or new runs fail with a server error, and the backend log says "Could not decrypt the saved provider key. Check PROVIDER_ENCRYPTION_KEY."** The encryption key changed since the key was saved, usually because `settings_data` was lost or `PROVIDER_ENCRYPTION_KEY` was changed. Restore the old key, or have people enter their keys and database passwords again.
+
+**A run fails with "The AI provider refused a request…".** The message gives the provider's own reason when it sends one, such as a model that doesn't exist. Fix it under **Connections**, or pick another model. A rejected key shows "The AI provider didn't accept the saved key" instead; enter the key again under **Connections & settings → AI models**.
+
+**"The AI provider kept turning requests away because of its rate limit or quota."** Your provider's limits, not Studio's. Wait a few minutes, or raise the limit with your provider.
+
+**Chat replies take minutes.** Small local models are slow. Studio keeps the connection open while it waits; if replies fail behind a proxy, check that the proxy allows long, unbuffered responses.
+
+## Connections
+
+**"This address isn't allowed on this server."** The address is never allowed (such as a cloud metadata address), or it is private and `SYDA_ALLOW_PRIVATE_NETWORKS=false`. See [Security](../security/#outbound-connections).
+
+**An error mentions `localhost`.** Inside the containers, `localhost` is the Studio server. For a database or model on the same machine, use `host.docker.internal`.
+
+**"Could not resolve this host name. Check it and try again."** The server can't look up that name. Check the spelling, and that the Studio server (not just your computer) can resolve it.
+
+**The connection times out.** The database must be reachable from the Studio server: check firewalls and allow-lists. Otherwise use **Paste DDL**.
+
+## Runs
+
+**A run stays Queued.** Check the worker: `docker compose ps worker` and `docker compose logs worker`. If the worker is busy, runs wait their turn; see `GENERATION_CONCURRENCY` in [Configuration](../configuration/#generation-tuning).
+
+**"You already have 2 runs in progress…" or another limit.** See [Limits](../limits/).
+
+**"The generation database is unavailable. Restart the backend or check DATABASE_URL."** The backend lost its database connection. Check `docker compose ps postgres`, then restart with `docker compose restart backend worker`.
+
+**"The run ran out of memory."** Generate fewer instances or fewer columns per table, or give Docker more memory.
+
+**A run is Failed but has files.** A must-pass test failed. Open the **Evaluation** tab to see which. See [Tests and checks](../../use/tests/).
+
+**"Dataset files unavailable".** The run's record survives but its files don't, for example after the `job_data` volume was removed.
+
+## Documents
+
+**A PDF doesn't show on a phone.** Some mobile browsers can't show a PDF inside a page. Choose **Open PDF** or **Download**.
+
+**A template upload is refused.** The message says why: over 8 MB, a HEIC photo, a password-protected PDF, or a file type Studio can't read. Upload a PDF, JPEG, PNG, Word `.docx` or HTML file.
+
+<Aside type="tip">
+Still stuck? Open an issue on [GitHub](https://github.com/syda-ai/syda/issues) with the message you saw, its reference, and the matching log lines. Remove keys and personal data first.
+</Aside>

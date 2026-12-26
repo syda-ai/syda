@@ -55,7 +55,7 @@ PROVIDERS = [
     },
     {
         "label": "openai",
-        "kwargs": {"provider": "openai", "model": "gpt-5-mini"},
+        "kwargs": {"provider": "openai", "model": "gpt-5.4-mini"},
         "requires_configured": "openai",
     },
     {

@@ -136,3 +136,15 @@ def test_auto_reconcile_normalizes_dotless_absence_source():
     reconciled = _auto_reconcile_scenario_candidate(raw_candidate)
     assert reconciled["checks"][0]["source"] == "Order.status"
     assert "status" in reconciled["schemas"]["Order"]
+
+
+def test_heuristic_fallback_says_offline_was_chosen():
+    response = _heuristic_compile_scenario("Generate 20 claims for healthcare insurance", no_model="offline")
+    assert response.scenario is None
+    assert "Offline is selected in the model menu" in response.message
+    assert "check the model connection" not in response.message
+
+
+def test_heuristic_fallback_says_no_model_is_connected():
+    response = _heuristic_compile_scenario("Generate 20 claims for healthcare insurance", no_model="none")
+    assert "No AI model is connected" in response.message

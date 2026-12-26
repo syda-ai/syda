@@ -36,7 +36,7 @@ PROVIDER_ENV_VARS = {
 
 DEFAULT_MODELS = {
     "anthropic": "claude-haiku-4-5-20251001",
-    "openai": "gpt-5-mini",
+    "openai": "gpt-5.4-mini",
     "gemini": "gemini-flash-latest",
     "grok": "grok-4.3",
     "openai_compatible": "llama3",
@@ -252,8 +252,9 @@ def cmd_generate(
 ):
     """Generate synthetic data from schema(s)."""
     try:
-        from dotenv import load_dotenv
-        load_dotenv()
+        from dotenv import find_dotenv, load_dotenv
+        # usecwd: look for .env from the folder the command runs in, not syda's install folder.
+        load_dotenv(find_dotenv(usecwd=True))
     except ImportError:
         pass
 
@@ -591,10 +592,10 @@ def cmd_db_infer(db_url: str, output_dir: str, tables: Optional[str], fmt: str):
     show_default=True,
     type=click.Choice(["append", "replace", "fail"], case_sensitive=False),
     help=(
-        "Behaviour when target table already has rows (only used with --write-back):\n"
+        "What to do with tables that already exist (only used with --write-back):\n"
         "  append  — add rows (default)\n"
-        "  replace — truncate then insert\n"
-        "  fail    — raise an error if table is non-empty"
+        "  replace — delete their rows, then insert (tables and constraints are kept)\n"
+        "  fail    — stop with an error if a table already exists"
     ),
 )
 @click.option(
@@ -694,8 +695,9 @@ def cmd_db_generate(
 ):
     """Infer schemas from a database, generate synthetic data, and optionally write it back."""
     try:
-        from dotenv import load_dotenv
-        load_dotenv()
+        from dotenv import find_dotenv, load_dotenv
+        # usecwd: look for .env from the folder the command runs in, not syda's install folder.
+        load_dotenv(find_dotenv(usecwd=True))
     except ImportError:
         pass
 

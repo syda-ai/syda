@@ -227,9 +227,9 @@ def test_sandbox_mode_never_runs_model_code_in_process():
     with patch("builtins.exec", side_effect=AssertionError("exec in parent")):
         semantic = _analyze(gen, simple)
     assert semantic == ["note"]  # rejected code falls back to the LLM
-    assert isinstance(gen.generator_manager.column_generators["id"], SandboxedColumnGenerator)
+    assert isinstance(gen.generator_manager.column_generators["t__id"], SandboxedColumnGenerator)
 
-    df = gen._run_local_generation({"id": "integer", "note": "text"}, 4)
+    df = gen._run_local_generation({"id": "integer", "note": "text"}, 4, schema_name="t")
     assert df["id"].tolist() == [1, 2, 3, 4]
 
 
@@ -350,6 +350,7 @@ def test_runner_token_is_enforced(runner_service, monkeypatch):
 
 def test_unreachable_runner_fails_loudly(monkeypatch, tmp_path):
     monkeypatch.setenv("SYDA_CODEGEN_RUNNER_URL", f"unix://{tmp_path}/missing.sock")
+    monkeypatch.setenv("SYDA_CODEGEN_RUNNER_WAIT_SECONDS", "0")
     gen = SandboxedColumnGenerator("id", "def generate_id(row, col_name):\n    return 1\n")
     with pytest.raises(CodegenRunnerUnavailable, match="unreachable"):
         run_generators(frame(2, ("id",)), [gen])
@@ -384,3 +385,104 @@ def test_oversized_chunks_are_split_and_retried(monkeypatch):
         server.shutdown(); server.server_close()
     assert result.values["id"] == list(range(1, 24))
     assert max(s for s in seen_sizes if s <= 5) <= 5 and 23 in seen_sizes
+
+
+def test_runner_refuses_a_negative_content_length(runner_service):
+    import socket as _socket
+
+    path = runner_service()
+    sock = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+    sock.settimeout(5)
+    sock.connect(path)
+    sock.sendall(b"POST /v1/run HTTP/1.1\r\nHost: x\r\nContent-Length: -1\r\n\r\n")
+    status_line = sock.recv(200).split(b"\r\n", 1)[0]
+    sock.close()
+    assert b" 400 " in status_line + b" "
+
+
+def _runner_answering(statuses):
+    """An HTTP runner that answers with each status in turn, then 200."""
+    seen = []
+
+    class Waking(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            status = statuses[len(seen)] if len(seen) < len(statuses) else 200
+            seen.append(status)
+            if status != 200:
+                body = b'{"error": "runner waking up"}'
+                self.send_response(status); self.send_header("Retry-After", "0")
+                self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+                return
+            body = json.dumps({"values": {"id": [i + 1 for i in request["index"]]}, "errors": {}}).encode()
+            self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Waking)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, seen
+
+
+def test_a_waking_runner_is_waited_for(monkeypatch):
+    monkeypatch.setattr("syda.codegen_sandbox.time.sleep", lambda seconds: None)
+    server, seen = _runner_answering([503, 503, 504, 502])
+    try:
+        monkeypatch.setenv("SYDA_CODEGEN_RUNNER_URL", f"http://127.0.0.1:{server.server_address[1]}")
+        gen = SandboxedColumnGenerator("id", "def generate_id(row, col_name):\n    return row.name + 1\n")
+        result = run_generators(frame(4, ("id",)), [gen])
+    finally:
+        server.shutdown(); server.server_close()
+    assert result.values["id"] == [1, 2, 3, 4]
+    assert seen == [503, 503, 504, 502, 200]
+
+
+def test_a_runner_that_never_wakes_fails_with_the_wait_in_the_message(monkeypatch):
+    monkeypatch.setenv("SYDA_CODEGEN_RUNNER_WAIT_SECONDS", "0.3")
+    server, seen = _runner_answering([503] * 1000)
+    try:
+        monkeypatch.setenv("SYDA_CODEGEN_RUNNER_URL", f"http://127.0.0.1:{server.server_address[1]}")
+        gen = SandboxedColumnGenerator("id", "def generate_id(row, col_name):\n    return 1\n")
+        with pytest.raises(CodegenRunnerUnavailable, match=r"503.*after waiting 0s"):
+            run_generators(frame(2, ("id",)), [gen])
+    finally:
+        server.shutdown(); server.server_close()
+    assert len(seen) >= 1
+
+
+def test_a_runner_that_keeps_crashing_is_not_retried_for_long(monkeypatch):
+    monkeypatch.setattr("syda.codegen_sandbox.time.sleep", lambda seconds: None)
+    server, seen = _runner_answering([502] * 1000)
+    try:
+        monkeypatch.setenv("SYDA_CODEGEN_RUNNER_URL", f"http://127.0.0.1:{server.server_address[1]}")
+        gen = SandboxedColumnGenerator("id", "def generate_id(row, col_name):\n    return 1\n")
+        with pytest.raises(CodegenRunnerUnavailable, match="502"):
+            run_generators(frame(2, ("id",)), [gen])
+    finally:
+        server.shutdown(); server.server_close()
+    assert len(seen) == 3
+
+
+def test_a_runner_socket_that_appears_later_is_used(runner_service, monkeypatch):
+    """The worker starts before the runner container: the socket shows up a little later."""
+    import tempfile
+    path = os.path.join(tempfile.mkdtemp(prefix="sl"), "r.sock")
+    monkeypatch.setenv("SYDA_CODEGEN_RUNNER_URL", f"unix://{path}")
+    started = []
+
+    def late_start():
+        import time as _time
+        _time.sleep(1.5)
+        server = codegen_runner_server._UnixHTTPServer(path, codegen_runner_server._Handler)
+        started.append(server)
+        server.serve_forever()
+
+    threading.Thread(target=late_start, daemon=True).start()
+    try:
+        gen = SandboxedColumnGenerator("id", "def generate_id(row, col_name):\n    return row.name + 1\n")
+        assert run_generators(frame(3, ("id",)), [gen]).values["id"] == [1, 2, 3]
+    finally:
+        for server in started:
+            server.shutdown(); server.server_close()

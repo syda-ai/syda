@@ -14,6 +14,7 @@ are treated as semantic and generated via LLM at runtime.
 
 import ast
 import glob
+import re
 import hashlib
 import json
 import os
@@ -116,11 +117,15 @@ class CodegenCache:
         hint_table_name: str = "",
     ) -> None:
         """Write a .py artifact, replacing any previous version for this table."""
-        # Remove stale files for the same table
+        # Remove stale files for the same table: exactly "<table>_<hex hash>.py", so
+        # saving "order" never removes "order_item_<hash>.py".
         if hint_table_name:
+            own = re.compile(re.escape(hint_table_name) + r"_[0-9a-f]+\.py")
             for stale in glob.glob(
-                os.path.join(self.cache_dir, f"{hint_table_name}_*.py")
+                os.path.join(glob.escape(self.cache_dir), f"{glob.escape(hint_table_name)}_*.py")
             ):
+                if not own.fullmatch(os.path.basename(stale)):
+                    continue
                 try:
                     os.remove(stale)
                 except OSError:

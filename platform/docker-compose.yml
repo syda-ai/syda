@@ -22,6 +22,23 @@ x-backend-environment: &backend_environment
   # in the shared `settings_data` volume — back that volume up.
   AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:-}
   PROVIDER_ENCRYPTION_KEY: ${PROVIDER_ENCRYPTION_KEY:-}
+  # Who can sign up and how much each account may use; see platform/README.md.
+  SYDA_REGISTRATION_MODE: ${SYDA_REGISTRATION_MODE:-open}
+  # How people sign in (password, email_code) and the SMTP server for codes.
+  SYDA_SIGN_IN_METHODS: ${SYDA_SIGN_IN_METHODS:-password}
+  SYDA_SIGN_IN_CODES_PER_HOUR: ${SYDA_SIGN_IN_CODES_PER_HOUR:-200}
+  SYDA_PUBLIC_URL: ${SYDA_PUBLIC_URL:-}
+  SYDA_EMAIL_FROM: ${SYDA_EMAIL_FROM:-}
+  SYDA_SMTP_HOST: ${SYDA_SMTP_HOST:-}
+  SYDA_SMTP_PORT: ${SYDA_SMTP_PORT:-}
+  SYDA_SMTP_SECURITY: ${SYDA_SMTP_SECURITY:-starttls}
+  SYDA_SMTP_USERNAME: ${SYDA_SMTP_USERNAME:-}
+  SYDA_SMTP_PASSWORD: ${SYDA_SMTP_PASSWORD:-}
+  SYDA_ALLOW_PRIVATE_NETWORKS: ${SYDA_ALLOW_PRIVATE_NETWORKS:-true}
+  SYDA_MAX_ACTIVE_JOBS_PER_USER: ${SYDA_MAX_ACTIVE_JOBS_PER_USER:-2}
+  SYDA_MAX_JOBS_PER_DAY: ${SYDA_MAX_JOBS_PER_DAY:-100}
+  SYDA_MAX_ROWS_PER_JOB: ${SYDA_MAX_ROWS_PER_JOB:-1000000}
+  SYDA_CHAT_REQUESTS_PER_MINUTE: ${SYDA_CHAT_REQUESTS_PER_MINUTE:-30}
 
 # Model-written code-gen functions run in the codegen-runner container, which
 # has no network and no secrets; the worker reaches it over a Unix socket.
@@ -29,6 +46,11 @@ x-backend-environment: &backend_environment
 x-codegen-environment: &codegen_environment
   SYDA_CODEGEN_POLICY: ${SYDA_CODEGEN_POLICY:-strict}
   SYDA_CODEGEN_ALLOWED_IMPORTS: ${SYDA_CODEGEN_ALLOWED_IMPORTS:-}
+
+# "host.docker.internal" reaches models and databases running on this machine
+# (Docker Desktop provides it; this line adds it on Linux too).
+x-host-gateway: &host_gateway
+  - "host.docker.internal:host-gateway"
 
 x-backend-volumes: &backend_volumes
   - job_data:/app/platform/backend/data/jobs
@@ -61,6 +83,7 @@ services:
       - path: ./backend/.env
         required: false
     volumes: *backend_volumes
+    extra_hosts: *host_gateway
     # Not published to the host; the frontend reaches it at http://backend:8000.
     expose:
       - "8000"
@@ -81,6 +104,7 @@ services:
     environment:
       <<: [*backend_environment, *codegen_environment]
       SYDA_CODEGEN_RUNNER_URL: ${SYDA_CODEGEN_RUNNER_URL:-unix:///run/syda-codegen/runner.sock}
+    extra_hosts: *host_gateway
     env_file:
       - path: ./backend/.env
         required: false

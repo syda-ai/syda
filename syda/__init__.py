@@ -10,6 +10,7 @@ from .generate import SyntheticDataGenerator
 from .run_report import ColumnReport, RunReport, TableReport
 from .scenarios import (
     ScenarioBinding,
+    ScenarioCatalog,
     ScenarioDefinition,
     ScenarioEngine,
     ScenarioValidationError,
@@ -32,6 +33,7 @@ __all__ = [
     "TableReport",
     "ColumnReport",
     "ScenarioBinding",
+    "ScenarioCatalog",
     "ScenarioDefinition",
     "ScenarioEngine",
     "ScenarioValidationError",
@@ -43,7 +45,7 @@ __all__ = [
     "ViolationReport",
 ]
 
-__version__ = "0.4.0"
+__version__ = "1.0.0"
 __author__ = "Rama Krishna Kumar Lingamgunta"
 __email__ = "ramkumar2606@gmail.com"
 __license__ = "MIT"

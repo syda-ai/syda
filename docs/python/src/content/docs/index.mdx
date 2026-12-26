@@ -1,0 +1,74 @@
+---
+title: Syda for Python
+description: Generate realistic, connected synthetic tables and documents from Python with the AI model of your choice.
+template: splash
+hero:
+  title: Synthetic data that fits together
+  tagline: Describe your tables. Syda asks an AI model for realistic rows, keeps every foreign key valid, and can fill PDF and HTML documents from the same data.
+  actions:
+    - text: Get started
+      link: quickstart/
+      icon: right-arrow
+    - text: View on GitHub
+      link: https://github.com/syda-ai/syda
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+## The shortest working example
+
+```python title="first.py"
+from syda import SyntheticDataGenerator
+
+generator = SyntheticDataGenerator()  # uses ANTHROPIC_API_KEY from your environment
+
+results = generator.generate_for_schemas(
+    schemas={
+        "customers": {
+            "id": {"type": "integer", "primary_key": True},
+            "name": "text",
+            "email": "email",
+        }
+    },
+    sample_sizes={"customers": 5},
+)
+print(results["customers"])
+```
+
+`results` is a dictionary of pandas DataFrames, one per table.
+
+## What you can do
+
+<CardGrid>
+  <Card title="Connected tables" icon="puzzle">
+    Link tables with foreign keys. Syda makes parent tables first, so every
+    child row points at a row that exists.
+  </Card>
+  <Card title="Documents from your data" icon="document">
+    Fill HTML templates with generated rows and save them as PDF or HTML.
+    A claim letter shows the same patient as the claims table.
+  </Card>
+  <Card title="Scenarios with lifecycles and checks" icon="list-format">
+    Plan whole lifecycles, such as approved and denied claims, with exact
+    counts per path, ordered dates and rules every row must pass.
+  </Card>
+  <Card title="Ready-made realistic values" icon="star">
+    Fill addresses, people, NPIs, ICD-10 codes, IBANs and test card numbers
+    from real reference data, with no model call.
+  </Card>
+  <Card title="Any major AI model" icon="rocket">
+    Use Anthropic, OpenAI, Azure OpenAI, Gemini, Grok, or any
+    OpenAI-compatible server such as Ollama.
+  </Card>
+</CardGrid>
+
+## Next steps
+
+<CardGrid>
+  <LinkCard title="Install" description="Install Syda and set your provider key." href="install/" />
+  <LinkCard title="Quickstart" description="Make two linked tables in a few minutes." href="quickstart/" />
+  <LinkCard title="How it works" description="Schemas, relationships, documents and scenarios in plain words." href="how-it-works/" />
+  <LinkCard title="Command line" description="Generate data without writing Python." href="reference/cli/" />
+</CardGrid>

@@ -32,6 +32,9 @@ WORKDIR /app/platform/backend
 # Install backend + syda core exactly as pinned in uv.lock
 RUN uv sync --locked --no-cache
 
+# Extensions (scripts/install-extension.sh) may list extra packages they need.
+RUN for f in extensions/*/requirements.txt; do [ ! -f "$f" ] || uv pip install --no-cache --python .venv/bin/python -r "$f"; done
+
 # Run as an unprivileged user with fixed IDs (10001:10001) so shared volumes
 # can rely on them. The data and code-gen socket directories are pre-created so
 # named volumes mounted there inherit this ownership on first use.
@@ -41,7 +44,9 @@ RUN groupadd --system --gid 10001 syda \
     && chown -R syda:syda data /run/syda-codegen
 USER syda
 
-ENV PATH="/app/platform/backend/.venv/bin:$PATH"
+# The syda user can't write to /app; give fontconfig (WeasyPrint PDFs) a writable cache.
+ENV PATH="/app/platform/backend/.venv/bin:$PATH" \
+    XDG_CACHE_HOME=/tmp/.cache
 
 EXPOSE 8000
 

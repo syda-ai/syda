@@ -15,6 +15,7 @@ provides a way to look up generators by column name.
 
 import random
 import threading
+from collections.abc import Mapping
 import pandas as pd
 from typing import Dict, List, Tuple, Any, Callable, Optional, Union
 
@@ -273,7 +274,7 @@ class GeneratorManager:
         df: pd.DataFrame, 
         model_name: str, 
         custom_generators: Dict, 
-        parent_dfs: Optional[Dict] = None
+        parent_dfs: Optional[Mapping] = None
     ) -> pd.DataFrame:
         """
         Apply custom generators to the generated data.

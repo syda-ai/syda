@@ -17,6 +17,7 @@ recursive-include examples *.py *.md *.yml *.yaml *.json *.html *.txt
 
 # Include schema files
 recursive-include syda/schema_versions *.json *.yaml *.yml
+recursive-include syda/ready_made/data *.csv.gz
 
 # Exclude unwanted files
 recursive-exclude * __pycache__

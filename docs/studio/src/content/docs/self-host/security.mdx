@@ -1,0 +1,82 @@
+---
+title: Security
+description: How Syda Studio keeps accounts apart, stores secrets, limits outbound connections, sandboxes AI-written code and documents, and what to set on a shared server.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+This page describes what Studio does to protect your server and your users' data, and which settings matter when people you don't fully trust share one Studio.
+
+## Accounts are kept apart
+
+Each account is its own workspace. Scenarios, chats, runs, downloads, database connections and AI keys belong to the account that made them. Asking for another account's scenario, run or file by its ID gets "not found", the same as an ID that doesn't exist.
+
+## Secrets
+
+- **AI keys, gateway header values and database passwords** are encrypted with `PROVIDER_ENCRYPTION_KEY` before they are stored. Studio never shows them again; for headers, only the names are shown.
+- **Runs don't copy secrets.** A queued run records which provider and model to use; the worker loads the key from the owner's encrypted settings when the run starts.
+- **Sessions** use an HTTP-only cookie (`syda_session`, SameSite Lax) that lasts 30 days and is signed with `AUTH_SECRET_KEY`. Set `COOKIE_SECURE=true` behind HTTPS so it is only sent over HTTPS.
+- **Invite codes** are stored as SHA-256 hashes, and sign-in codes as keyed hashes. Neither can be read back from the database.
+- **Unexpected errors** never show an exception's own text, which can quote a provider's answer, a key or generated data. People see a plain sentence and a short reference; the error's type and where it happened go to the server log under that reference.
+
+When `AUTH_SECRET_KEY` and `PROVIDER_ENCRYPTION_KEY` are empty, Studio generates them and keeps them in the `settings_data` volume. To manage them yourself, set them in `platform/.env` and keep them in your secrets manager. Back up whichever you use: see [Backups and upgrades](../backups-and-upgrades/).
+
+## What leaves your server
+
+Studio sends to the AI provider each person connects:
+
+- what they type in the chat, and the scenario being designed;
+- the structure of databases they attach (tables, columns, comments, sizes), plus example values if they turned those on for the connection;
+- the column summary of a reference sample they attach;
+- document templates they ask Studio to rebuild;
+- the requests that generate the data, and documents read by **Documents read by AI** checks.
+
+Pick a provider your organization approves for this data, or run a local model. Database records are never read, except the opt-in example values, which skip columns that look personal.
+
+## Outbound connections
+
+Database connections and model endpoints (gateway URLs, Azure OpenAI and OpenAI-compatible endpoints) make the server open connections to addresses that people type in. Studio checks every such address:
+
+- **Always refused**: link-local addresses, cloud metadata endpoints, multicast, reserved and unspecified addresses.
+- **Refused when `SYDA_ALLOW_PRIVATE_NETWORKS=false`**: loopback and private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, IPv6 `fc00::/7`, and `100.64.0.0/10`).
+
+A host is refused if any address it resolves to is refused. Hosts are checked when saved and again on every use, and Studio connects to the exact address it checked, so a second DNS answer can't swap in an internal one. Model clients don't follow redirects. A refused host gets "This address isn't allowed on this server."
+
+The default, `true`, lets a self-hosted Studio reach databases and models on your own network. Set it to `false` when people you don't fully trust have accounts, so they can't use Studio to reach services inside your network.
+
+## AI-written code
+
+For big tables, the AI writes small Python functions that fill columns. People control the prompt and can bring their own model endpoint, so Studio treats that code as untrusted and never runs it in the worker. It runs in the separate `codegen-runner` container, which has:
+
+- no network and no database address or keys;
+- a read-only filesystem, all Linux capabilities dropped and `no-new-privileges`;
+- a limit of 64 processes and 2 GB of memory;
+- a fresh child process for every request.
+
+With `SYDA_CODEGEN_POLICY=strict` (the default), the code must also pass a static check (function definitions and allowed imports only), and the child process refuses file, network, import and subprocess operations. `faker` and `numpy` are allowed when installed; `SYDA_CODEGEN_ALLOWED_IMPORTS` adds others.
+
+`isolated` allows any code and any installed package. Use it only when the runner sits inside a stronger boundary. Options, from least to most effort:
+
+- **gVisor**: install it and add `runtime: runsc` to `codegen-runner` in a Compose override file.
+- **Kubernetes**: run the runner as its own deployment with a gVisor or Kata runtime class, a network policy that denies all egress, and resource limits. Point the worker at it with `SYDA_CODEGEN_RUNNER_URL` over HTTP, with `SYDA_CODEGEN_RUNNER_TOKEN`.
+- **Serverless**: run the runner as a function on a platform that puts each instance in a microVM with no network access. The worker sends rows in chunks and splits a chunk the runner refuses as too large.
+
+Any service that implements the runner's `POST /v1/run` API (in `syda/codegen_runner_server.py`) works.
+
+## Documents
+
+- Document templates are rendered with a sandboxed template engine and can't load outside files or addresses.
+- Studio serves generated HTML documents with a `Content-Security-Policy: sandbox` header and shows them in a sandboxed frame, so a template can't run scripts in Studio.
+- PDFs are shown in an ordinary frame, because browsers' PDF viewers don't work in sandboxed frames.
+- An uploaded sample document is not stored. For a fillable PDF form, only the blank form is kept.
+
+## Other protections
+
+- **Only the app is published.** The API and PostgreSQL stay on Compose's internal network. By default the app listens on `127.0.0.1` only.
+- **No framing by other sites.** Every response allows framing only by Studio itself (`frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN`), which blocks clickjacking.
+- **Questions about a run** are answered with read-only queries over that run's own files.
+- **Extensions** run with Studio's full permissions. Install only extensions you trust. See [Extensions](../../extend/extensions/).
+
+<Aside type="tip">
+For a shared server, also restrict who can reach Studio (VPN, firewall or proxy authentication) or use invite-only sign-up. See the [production checklist](../install/#production-checklist).
+</Aside>

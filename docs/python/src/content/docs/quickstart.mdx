@@ -1,0 +1,118 @@
+---
+title: Quickstart
+description: Generate two linked tables, categories and products, with one Python script and look at the CSV files Syda writes.
+---
+
+import { Steps, Aside, CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+Make a small product catalog in a few minutes: 5 categories and 20 products, where every product points at a real category. You need Syda installed and an API key set, as in [Install](../install/).
+
+<Steps>
+
+1. Save this script as `quickstart.py`:
+
+   ```python title="quickstart.py"
+   from dotenv import load_dotenv
+   from syda import SyntheticDataGenerator, ModelConfig
+
+   load_dotenv()  # reads ANTHROPIC_API_KEY from .env, if you use one
+
+   generator = SyntheticDataGenerator(
+       model_config=ModelConfig(
+           provider="anthropic",
+           model_name="claude-haiku-4-5-20251001",
+       )
+   )
+
+   schemas = {
+       "categories": {
+           "__table_description__": "Product categories in an online store",
+           "id": {"type": "number", "description": "Category ID", "primary_key": True},
+           "name": {"type": "text", "description": "Category name (Electronics, Home Decor, Sports, etc.)"},
+           "description": {"type": "text", "description": "What belongs in this category"},
+       },
+       "products": {
+           "__table_description__": "Products for sale, each in one category",
+           "__foreign_keys__": {"category_id": ["categories", "id"]},
+           "id": {"type": "number", "description": "Product ID", "primary_key": True},
+           "name": {"type": "text", "description": "Product name"},
+           "category_id": {"type": "foreign_key", "description": "Category of the product"},
+           "price": {"type": "number", "description": "Price in USD"},
+       },
+   }
+
+   results = generator.generate_for_schemas(
+       schemas=schemas,
+       sample_sizes={"categories": 5, "products": 20},
+       output_dir="output",
+   )
+
+   print(results["products"].head())
+   ```
+
+2. Run it:
+
+   ```bash
+   python quickstart.py
+   ```
+
+   Syda prints what it is doing: the order it will make the tables in (`categories` first, because `products` depends on it), each request to the model, and a check that every foreign key is valid.
+
+3. Open the `output` folder. It holds one CSV per table, a run report named after the time of the run, and a `.syda_cache` folder for [code-gen](../guides/large-datasets/):
+
+   ```text
+   output/
+   ├── categories.csv
+   ├── products.csv
+   ├── run_report_20260609_014948.html
+   └── .syda_cache/
+   ```
+
+</Steps>
+
+## What you get
+
+The model writes the values, so yours will differ. One run gave these first rows:
+
+```csv title="output/categories.csv"
+id,name,description
+1,Electronics,"A comprehensive collection of electronic devices including smartphones, laptops…"
+2,Home Decor,"Interior design and decoration items such as wall art, throw pillows, curtains…"
+3,Sports,"Athletic equipment and apparel including workout gear, running shoes, yoga mats…"
+4,Fashion,"Clothing and accessories including shirts, pants, dresses, jackets, shoes…"
+5,Home & Kitchen,"Essential household items and kitchenware such as cookware, bakeware…"
+```
+
+```csv title="output/products.csv"
+id,name,category_id,price
+1,Wireless Bluetooth Headphones,3,79.99
+2,Stainless Steel Water Bottle,2,24.99
+3,Cotton T-Shirt,1,19.99
+4,Organic Coffee Beans,1,12.49
+5,Yoga Mat with Carrying Strap,4,34.99
+```
+
+Every `category_id` is an `id` from `categories.csv`. The IDs count up from 1 because `id` is a whole-number primary key.
+
+<Aside type="note">
+Syda picks each foreign key value from the parent rows at random, so a product can land in a category that doesn't suit it. When rows must agree with their parent, use a [custom generator](../guides/custom-generators/) or a [scenario](../guides/scenarios/).
+</Aside>
+
+The HTML run report lists each table, how it was made, the model calls, tokens and an estimated cost. See [Save and export](../guides/output/).
+
+## What the script did
+
+- **`ModelConfig`** chose the provider and model. Leave it out and Syda uses Anthropic's `claude-haiku-4-5-20251001`.
+- **`schemas`** described two tables. Each column has a type, and a description helps the model write better values. See [Describe your tables](../guides/schemas/).
+- **`__foreign_keys__`** said that `products.category_id` points at `categories.id`. See [Link tables](../guides/relationships/).
+- **`sample_sizes`** set the rows per table. Tables you leave out get 10 rows.
+- **`output_dir`** saved the files. Without it, you only get the DataFrames back.
+
+## Next
+
+<CardGrid>
+  <LinkCard title="How it works" description="The ideas behind schemas, keys, documents and scenarios." href="../how-it-works/" />
+  <LinkCard title="Describe your tables" description="Dict, YAML, JSON or SQLAlchemy schemas." href="../guides/schemas/" />
+  <LinkCard title="Use the command line" description="The same thing from YAML files, with no Python." href="../reference/cli/" />
+  <LinkCard title="Choose a model" description="OpenAI, Gemini, Grok, Azure OpenAI or Ollama." href="../guides/models/" />
+</CardGrid>

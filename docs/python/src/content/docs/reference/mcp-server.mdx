@@ -1,0 +1,207 @@
+---
+title: MCP server
+description: Use Syda from Claude Desktop, Cursor, Windsurf and other MCP clients, with setup steps, every tool and its options, and the environment variables it reads.
+---
+
+import { Steps, Tabs, TabItem, Aside } from "@astrojs/starlight/components";
+
+Syda includes a [Model Context Protocol](https://modelcontextprotocol.io) server, `syda-mcp`. With it, an AI assistant such as Claude Desktop, Cursor or Windsurf can design a schema from your request and have Syda generate the data. The assistant designs the tables; Syda calls the model, keeps foreign keys valid and reports the cost.
+
+## Set it up
+
+<Steps>
+
+1. Install Syda with the MCP extra. Pick one way:
+
+   <Tabs syncKey="mcp-install">
+     <TabItem label="uvx">
+       Nothing to install up front; [uv](https://docs.astral.sh/uv/) runs the server on demand. Use the `uvx` config below.
+     </TabItem>
+     <TabItem label="pipx">
+       ```bash
+       pipx install "syda[mcp]"
+       ```
+     </TabItem>
+     <TabItem label="Virtual environment">
+       ```bash
+       pip install "syda[mcp]"
+       ```
+       Use the full path to `.venv/bin/syda-mcp` in the config.
+     </TabItem>
+   </Tabs>
+
+2. Add Syda to your client's MCP config:
+
+   <Tabs syncKey="mcp-client">
+     <TabItem label="Claude Desktop">
+       Edit `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) or `%APPDATA%\Claude\claude_desktop_config.json` (Windows):
+
+       ```json
+       {
+         "mcpServers": {
+           "syda": {
+             "command": "uvx",
+             "args": ["--from", "syda[mcp]", "syda-mcp"],
+             "env": { "ANTHROPIC_API_KEY": "sk-ant-..." }
+           }
+         }
+       }
+       ```
+     </TabItem>
+     <TabItem label="Cursor">
+       Edit `.cursor/mcp.json` in your project, or `~/.cursor/mcp.json` for all projects:
+
+       ```json
+       {
+         "mcpServers": {
+           "syda": {
+             "command": "uvx",
+             "args": ["--from", "syda[mcp]", "syda-mcp"],
+             "env": { "ANTHROPIC_API_KEY": "sk-ant-..." }
+           }
+         }
+       }
+       ```
+     </TabItem>
+     <TabItem label="Windsurf">
+       Edit `~/.codeium/windsurf/mcp_config.json`:
+
+       ```json
+       {
+         "mcpServers": {
+           "syda": {
+             "command": "uvx",
+             "args": ["--from", "syda[mcp]", "syda-mcp"],
+             "env": { "ANTHROPIC_API_KEY": "sk-ant-..." }
+           }
+         }
+       }
+       ```
+     </TabItem>
+   </Tabs>
+
+   With pipx, use `"command": "syda-mcp"` and no `args`. With a virtual environment, use the full path, such as `"command": "/path/to/project/.venv/bin/syda-mcp"`.
+
+3. Restart the client. Ask it something like "Generate 50 customers and 200 orders for a coffee subscription business and save them to ~/syda-output".
+
+</Steps>
+
+### API keys
+
+Put the key in the config's `env` block, as above, or in a `.env` file. The server looks for `.env` in the folder it starts in or a folder above it, and, when it runs from a virtual environment, in the folder that holds `.venv`. Clients often start servers in an unrelated folder, so the `env` block is the most reliable.
+
+## Tools
+
+### generate_from_schema
+
+Generates data and returns a preview of each table plus a cost report.
+
+| Argument | Default | Meaning |
+|----------|---------|---------|
+| `schema` | required | Table name → column definitions (format below). |
+| `sample_sizes` | `{}` | Table name → rows. |
+| `default_sample_size` | `10` | Rows for other tables. |
+| `prompts` | `{}` | Table name → instructions. |
+| `output_dir` | none | Save CSVs here. Without it, data stays in memory and only previews come back. |
+| `provider` | from keys | `anthropic`, `openai`, `gemini`, `grok`, `azureopenai` or `openai_compatible`. |
+| `model` | per provider | Model name. |
+| `api_key` | from environment | Key override. For `openai_compatible` it is ignored: put the key in `extra_kwargs` as `api_key`. |
+| `extra_kwargs` | none | Passed to `ModelConfig.extra_kwargs`. Required for `azureopenai` (`azure_endpoint`; `api_version` is optional and defaults to `2024-02-01`) and `openai_compatible` (`base_url`). |
+| `temperature` | `0.8` | 0.0 to 1.0. |
+| `max_tokens` | `8192` | Longest answer per request. |
+| `generation_mode` | `"direct"` | `direct`; `auto` is treated as `direct`; `codegen` is refused unless the server allows it (see below). |
+| `batch_size` | chosen by size | Rows per request. |
+| `max_workers` | `1` | Tables made at the same time. |
+| `preview_rows` | `3` | Rows per table in the reply. |
+
+It returns `ok`, `tables` (previews), `row_counts`, `report` (rows, model calls, tokens, estimated cost, time, and the same per table), `output_files` and a `message`.
+
+The schema format is a dict of tables, each a dict of columns:
+
+```json
+{
+  "customers": {
+    "customer_id": {"type": "integer", "primary_key": true},
+    "email": {"type": "email", "unique": true},
+    "plan": {"type": "string", "enum": ["free", "pro", "enterprise"]}
+  },
+  "orders": {
+    "order_id": {"type": "integer", "primary_key": true},
+    "customer_id": {"type": "foreign_key", "references": {"schema": "customers", "field": "customer_id"}},
+    "amount": {"type": "float", "constraints": {"min": 5, "max": 500}}
+  }
+}
+```
+
+It is the same format as Python [dict schemas](../../guides/schemas/): constraints such as `min` and `max` can go inside `constraints` or next to `type`.
+
+### query_dataset
+
+Runs one read-only SQL query over the CSVs in a folder, so the assistant can answer questions about generated data ("what share of orders are over $100?") or check it (orphaned keys, duplicates).
+
+| Argument | Default | Meaning |
+|----------|---------|---------|
+| `output_dir` | required | Folder with the CSVs. Each `<table>.csv` becomes a table named `<table>`. |
+| `sql` | none | One `SELECT` or `WITH` query in SQLite syntax. Leave it out to list tables, columns and row counts. |
+| `max_rows` | `200` | Most rows returned. |
+
+Writes, `ATTACH` and `PRAGMA` are refused.
+
+### validate_schema
+
+Checks a schema without calling a model: column types, foreign key targets, and circular links. Warns about tables without a primary key. Takes `schema` in the same format.
+
+### infer_schema_from_db
+
+Reads a database's structure and returns a schema ready for `generate_from_schema`, plus its foreign keys.
+
+| Argument | Default | Meaning |
+|----------|---------|---------|
+| `db_url` | see below | SQLAlchemy URL. |
+| `tables` | all | Table names to read. |
+
+Without `db_url`, the server uses `SYDA_DB_URL`, then `DATABASE_URL`, then builds a PostgreSQL URL from `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` and `DB_PORT` (default 5432). Set one of these in the config's `env` so you never type a password in the chat.
+
+### get_providers
+
+Lists the providers, whether each has a key set, and suggested models.
+
+### get_run_report
+
+Points the assistant at the `report` field of the last `generate_from_schema` reply, which holds the run's cost and token details.
+
+## Provider choice
+
+When a tool call names no provider, the server uses the first key it finds:
+
+| Variable | Provider | Model |
+|----------|----------|-------|
+| `ANTHROPIC_API_KEY` | `anthropic` | `claude-haiku-4-5-20251001` |
+| `OPENAI_API_KEY` | `openai` | `gpt-5.4-mini` |
+| `GEMINI_API_KEY` | `gemini` | `gemini-flash-latest` |
+| `GROK_API_KEY` | `grok` | `grok-4.3` |
+| `AZURE_OPENAI_API_KEY` | `azureopenai` | pass `model` and `extra_kwargs` |
+
+## Code-gen at the MCP boundary
+
+Code-gen runs Python that a model wrote. Through MCP, the request comes from an AI assistant, so the server only generates directly. `generation_mode="codegen"` is refused unless the server's environment sets:
+
+```json
+"env": { "SYDA_ALLOW_UNSAFE_CODEGEN": "true" }
+```
+
+<Aside type="danger">
+Only set `SYDA_ALLOW_UNSAFE_CODEGEN` when the server runs inside an isolated environment, such as a container with no secrets and no network. See [Run model-written code safely](../../guides/large-datasets/#run-model-written-code-safely).
+</Aside>
+
+## Environment variables
+
+| Variable | Meaning |
+|----------|---------|
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `GROK_API_KEY`, `AZURE_OPENAI_API_KEY` | Provider keys. |
+| `SYDA_DB_URL`, `DATABASE_URL` | Database for `infer_schema_from_db`. |
+| `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_PORT` | PostgreSQL connection parts, when no URL is set. |
+| `SYDA_ALLOW_UNSAFE_CODEGEN` | `true`, `1` or `yes` allows `generation_mode="codegen"`. |
+| `SYDA_CODEGEN_SANDBOX` | `1`, `true`, `yes` or `on` runs allowed code-gen in the sandbox. |
+
+An example client that calls every tool is in [`examples/mcp`](https://github.com/syda-ai/syda/tree/main/examples/mcp).

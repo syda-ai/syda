@@ -2,46 +2,103 @@ import { useEffect, useState } from "react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   Add01Icon,
-  AlertCircleIcon,
-  CheckmarkCircle02Icon,
   Delete02Icon,
   WorkflowIcon,
 } from "@hugeicons/core-free-icons";
 
-import { Alert, AlertDescription, AlertTitle } from "~/components/ui/alert";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "~/components/ui/card";
+import { Card, CardContent } from "~/components/ui/card";
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldSet, FieldLegend } from "~/components/ui/field";
 import { Input } from "~/components/ui/input";
-import { Skeleton } from "~/components/ui/skeleton";
-import { Spinner } from "~/components/ui/spinner";
 import { Textarea } from "~/components/ui/textarea";
+import { EvaluationsEditor } from "~/components/studio/evaluations-editor";
+import { GenerationSettingsEditor } from "~/components/studio/generation-settings";
 import { SchemaEditor } from "~/components/studio/schema-editor";
-import type { CostEstimate, ScenarioConfiguration } from "~/lib/studio-types";
-
-type ValidationResult = {
-  valid: boolean;
-  executable_checks_count: number;
-  guidance_rules_count: number;
-  workflow_steps_count: number;
-  evaluated_tables_count: number;
-  warnings: string[];
-  schema_errors: string[];
-};
+import { canBeShared, followedTables, instanceNoun, makePerInstance, makeShared, overrideWords, pathShares, pickedBy, rowNoun, tableWords } from "~/lib/scenario-words";
+import type { RowRange, ScenarioConfiguration } from "~/lib/studio-types";
 
 type ScenarioPath = NonNullable<ScenarioConfiguration["paths"]>[number];
 
-function PathStepsEditor({ value, index, onChange }: { value: string[]; index: number; onChange: (next: string[]) => void }) {
-  const [text, setText] = useState(value.join(", "));
-  useEffect(() => { setText(value.join(", ")); }, [value]);
-  return <Field><FieldLabel>Steps in this path</FieldLabel><Input aria-label={`Path ${index + 1} steps`} onBlur={() => onChange(text.split(",").map((step) => step.trim()).filter(Boolean))} onChange={(event) => setText(event.target.value)} value={text} /><FieldDescription>Comma-separated workflow step names, in order.</FieldDescription></Field>;
+/** Min/max rows of one table per lifecycle instance, in words; both empty means the default. */
+function RowRangeInputs({ step, value, onChange, per, follows }: { step: string; value?: RowRange; onChange: (next: RowRange | undefined) => void; per: string; follows?: string }) {
+  const parse = (text: string) => (text.trim() === "" ? undefined : Math.min(1000, Math.max(1, Math.round(Number(text)) || 1)));
+  const update = (min: number | undefined, max: number | undefined) => {
+    if (min === undefined && max === undefined) return onChange(undefined);
+    const low = min ?? 1;
+    onChange({ min: low, max: max === undefined || max === low ? null : Math.max(low, max) });
+  };
+  const fallback = follows ? `Left empty: one per ${rowNoun(follows)}.` : `Left empty: one per ${per}.`;
+  return <div className="space-y-1">
+    <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+      <span className="sr-only font-medium text-foreground sm:not-sr-only">{tableWords(step)}:</span>
+      <Input aria-label={`${step}: fewest rows per ${per}`} className="w-16" inputMode="numeric" min={1} onChange={(event) => update(parse(event.target.value), value?.max ?? undefined)} type="number" value={value?.min ?? ""} />
+      <span>to</span>
+      <Input aria-label={`${step}: most rows per ${per}`} className="w-16" inputMode="numeric" min={1} onChange={(event) => update(value?.min, parse(event.target.value))} placeholder={value ? String(value.min) : undefined} type="number" value={value?.max ?? ""} />
+      <span>per {per}</span>
+    </div>
+    {!value && <p className="text-xs text-muted-foreground">{fallback}</p>}
+  </div>;
 }
 
-function PathWeightEditor({ value, index, onChange }: { value: number; index: number; onChange: (next: number) => void }) {
-  const [text, setText] = useState(String(Number(value.toFixed(4))));
-  useEffect(() => { setText(String(Number(value.toFixed(4)))); }, [value]);
-  return <Input aria-label={`Path ${index + 1} weight`} min={0.001} onBlur={() => { const parsed = Number(text); onChange(Number.isFinite(parsed) && parsed > 0 ? parsed : value); }} onChange={(event) => setText(event.target.value)} step="0.01" type="number" value={text} />;
+/** Which workflow steps a path goes through, as tick boxes in workflow order. */
+function PathStepsEditor({ value, workflow, index, onChange }: { value: string[]; workflow: string[]; index: number; onChange: (next: string[]) => void }) {
+  const unknown = value.filter((step) => !workflow.includes(step));
+  const toggle = (step: string, on: boolean) => {
+    const chosen = new Set(value);
+    if (on) chosen.add(step); else chosen.delete(step);
+    onChange([...workflow.filter((item) => chosen.has(item)), ...unknown.filter((item) => chosen.has(item))]);
+  };
+  return <fieldset className="space-y-1.5">
+    <legend className="text-xs font-medium">Steps in this path</legend>
+    <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+      {[...workflow, ...unknown].map((step) => <label className="flex items-center gap-1.5 text-sm" key={step}>
+        <input aria-label={`Path ${index + 1} includes ${step}`} checked={value.includes(step)} onChange={(event) => toggle(step, event.target.checked)} type="checkbox" />
+        {step}{unknown.includes(step) && <span className="text-xs text-destructive">(not in the workflow)</span>}
+      </label>)}
+    </div>
+  </fieldset>;
+}
+
+/** A path's share in percent. The other paths shrink or grow so the shares still add up to 100. */
+function PathShareEditor({ value, index, alone, onChange }: { value: number; index: number; alone: boolean; onChange: (next: number) => void }) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => { setText(String(value)); }, [value]);
+  const commit = () => {
+    const parsed = Math.round(Number(text));
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 99) { setText(String(value)); return; }
+    if (parsed !== value) onChange(parsed);
+  };
+  return <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+    <Input aria-label={`Path ${index + 1} share in percent`} className="w-16" disabled={alone} inputMode="numeric" max={99} min={1} onBlur={commit} onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") commit(); }} type="number" value={alone ? "100" : text} />
+    <span>%</span>
+  </div>;
+}
+
+/** How many rows a shared table gets in total. */
+function SharedRowsInput({ table, value, onChange }: { table: string; value: number; onChange: (rows: number) => void }) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => { setText(String(value)); }, [value]);
+  const commit = () => {
+    const parsed = Math.round(Number(text));
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 100000) { setText(String(value)); return; }
+    if (parsed !== value) onChange(parsed);
+  };
+  return <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+    <Input aria-label={`${table}: rows in total`} className="w-24" inputMode="numeric" max={100000} min={1} onBlur={commit} onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") commit(); }} type="number" value={text} />
+    <span>rows in total</span>
+  </div>;
+}
+
+const SHARE_COLOURS = ["bg-chart-1", "bg-chart-2", "bg-chart-3", "bg-chart-4", "bg-chart-5"];
+
+function ShareBar({ paths, shares, noun }: { paths: ScenarioPath[]; shares: number[]; noun: string }) {
+  return <div className="space-y-1.5">
+    <div aria-hidden className="flex h-2.5 overflow-hidden rounded-full bg-muted">
+      {shares.map((share, index) => <div className={SHARE_COLOURS[index % SHARE_COLOURS.length]} key={index} style={{ width: `${share}%` }} />)}
+    </div>
+    <p className="text-xs text-muted-foreground">{paths.map((path, index) => `${path.name} ${shares[index]}%`).join(" · ")} of {noun}</p>
+  </div>;
 }
 
 function PathOverridesEditor({ value, onChange }: { value: ScenarioPath["overrides"]; onChange: (next: ScenarioPath["overrides"]) => void }) {
@@ -61,85 +118,47 @@ function PathOverridesEditor({ value, onChange }: { value: ScenarioPath["overrid
     }
   };
 
-  return <div className="space-y-1"><label className="text-xs font-medium">Step overrides (JSON)</label><Textarea aria-label="Step overrides JSON" className="min-h-24 font-mono text-xs" onBlur={apply} onChange={(event) => setText(event.target.value)} value={text} />{error && <p className="text-xs text-destructive">{error}</p>}</div>;
+  const phrases = overrideWords(value);
+  return <div className="space-y-1">
+    <p className="text-xs text-muted-foreground">{phrases.length ? <>Sets: {phrases.join("; ")}.</> : "Sets no values of its own."}</p>
+    <details className="text-xs">
+      <summary className="cursor-pointer font-medium">Advanced: values this path sets (JSON)</summary>
+      <Textarea aria-label="Step overrides JSON" className="mt-1.5 min-h-24 font-mono text-xs" onBlur={apply} onChange={(event) => setText(event.target.value)} value={text} />
+      <p className="mt-1 text-muted-foreground">Keyed by step, for example {'{"Claim": {"status": "denied"}}'}.</p>
+      {error && <p className="text-destructive">{error}</p>}
+    </details>
+  </div>;
 }
 
 export function ScenarioConfigurator({
   scenario,
   onChange,
   section = "all",
+  scenarioId,
 }: {
   scenario: ScenarioConfiguration;
   onChange: (scenario: ScenarioConfiguration) => void;
-  section?: "all" | "overview" | "schema" | "workflow" | "rules" | "checks";
+  /** The saved scenario, so checks can be tried on its last run. */
+  scenarioId?: string;
+  section?: "all" | "overview" | "schema" | "workflow" | "rules" | "evaluations";
 }) {
-  const [estimate, setEstimate] = useState<CostEstimate>();
-  const [estimateLoading, setEstimateLoading] = useState(true);
-  const [validation, setValidation] = useState<ValidationResult>();
-  const [validationLoading, setValidationLoading] = useState(false);
-  const [checksText, setChecksText] = useState(JSON.stringify(scenario.checks ?? [], null, 2));
-  const [checksError, setChecksError] = useState<string>();
-
-  useEffect(() => {
-    setChecksText(JSON.stringify(scenario.checks ?? [], null, 2));
-    setChecksError(undefined);
-  }, [scenario.checks]);
-
-  useEffect(() => {
-    if (section !== "all" && section !== "checks") return;
-    const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
-      setEstimateLoading(true);
-      try {
-        const response = await fetch("/api/estimate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ scenario }),
-          signal: controller.signal,
-        });
-        if (!response.ok) throw new Error("Estimate unavailable");
-        setEstimate(await response.json());
-      } catch (error) {
-        if (!controller.signal.aborted) setEstimate(undefined);
-      } finally {
-        if (!controller.signal.aborted) setEstimateLoading(false);
-      }
-    }, 250);
-    return () => {
-      controller.abort();
-      window.clearTimeout(timer);
-    };
-  }, [scenario, section]);
-
-  const validate = async () => {
-    setValidationLoading(true);
-    try {
-      const response = await fetch("/api/validate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ scenario }),
-      });
-      if (!response.ok) throw new Error(`Validation failed (${response.status})`);
-      setValidation(await response.json());
-    } catch (error) {
-      setValidation({
-        valid: false,
-        executable_checks_count: 0,
-        guidance_rules_count: 0,
-        workflow_steps_count: 0,
-        evaluated_tables_count: 0,
-        warnings: [],
-        schema_errors: [error instanceof Error ? error.message : "Validation failed"],
-      });
-    } finally {
-      setValidationLoading(false);
-    }
+  const updateRowRange = (step: string, range: RowRange | undefined) => {
+    const ranges = { ...scenario.rowsPerInstance };
+    if (range) ranges[step] = range;
+    else delete ranges[step];
+    onChange({ ...scenario, rowsPerInstance: ranges });
   };
 
   const updateWorkflow = (index: number, value: string) => {
     const workflow = [...scenario.workflow];
+    const previous = workflow[index];
     workflow[index] = value;
-    onChange({ ...scenario, workflow });
+    const ranges = { ...scenario.rowsPerInstance };
+    if (previous in ranges) {
+      ranges[value] = ranges[previous];
+      delete ranges[previous];
+    }
+    onChange({ ...scenario, workflow, rowsPerInstance: ranges });
   };
 
   const updateRule = (index: number, value: string) => {
@@ -148,22 +167,34 @@ export function ScenarioConfigurator({
     onChange({ ...scenario, rules });
   };
 
-  const applyChecks = () => {
-    try {
-      const parsed: unknown = JSON.parse(checksText);
-      if (!Array.isArray(parsed)) throw new Error("Checks must be a JSON array.");
-      onChange({ ...scenario, checks: parsed as NonNullable<ScenarioConfiguration["checks"]> });
-      setChecksError(undefined);
-    } catch (error) {
-      setChecksError(error instanceof Error ? error.message : "Invalid JSON.");
-    }
-  };
-
   const updatePath = (index: number, changes: Partial<ScenarioPath>) => {
     const paths = [...(scenario.paths ?? [])];
     paths[index] = { ...paths[index], ...changes };
     onChange({ ...scenario, paths });
   };
+
+  const setShare = (index: number, share: number) => {
+    const paths = scenario.paths ?? [];
+    const shares = pathShares(paths);
+    const othersTotal = shares.reduce((sum, value, at) => (at === index ? sum : sum + value), 0);
+    const rest = 100 - share;
+    const next = paths.map((path, at) => {
+      if (at === index) return { ...path, weight: share / 100 };
+      const portion = othersTotal ? (shares[at] / othersTotal) * rest : rest / (paths.length - 1);
+      return { ...path, weight: Math.max(0.0001, portion / 100) };
+    });
+    onChange({ ...scenario, paths: next });
+  };
+
+  const noun = instanceNoun(scenario);
+  const follows = followedTables(scenario);
+  const shares = pathShares(scenario.paths ?? []);
+  const laterTables = scenario.workflow.slice(1).map((step) => step.replace(/_/g, " "));
+  const sharedTables = Object.keys(scenario.sharedTables ?? {});
+  // Without paths, a rule that leaves tables out for some outcomes splits instances by the share the assistant set.
+  const inferredShare = !(scenario.paths?.length) && scenario.checks?.some((check) => check.kind === "absence_by_value")
+    ? scenario.secondaryMetric?.value?.match(/^\s*(\d+(?:\.\d+)?)\s*%\s*$/)?.[1]
+    : undefined;
 
   return (
     <div className="flex flex-col gap-4">
@@ -179,7 +210,7 @@ export function ScenarioConfigurator({
               <Textarea id="scenario-description" value={scenario.description} onChange={(event) => onChange({ ...scenario, description: event.target.value })} />
             </Field>
             <Field>
-              <FieldLabel htmlFor="record-count">Scenario instances</FieldLabel>
+              <FieldLabel htmlFor="record-count">How many {noun.many}?</FieldLabel>
               <Input
                 id="record-count"
                 min={1}
@@ -187,12 +218,11 @@ export function ScenarioConfigurator({
                 value={scenario.recordCount}
                 onChange={(event) => onChange({ ...scenario, recordCount: Math.max(1, Number(event.target.value) || 1) })}
               />
-              <FieldDescription>Each instance follows the full workflow and stays linked across its tables.</FieldDescription>
+              <FieldDescription>{laterTables.length
+                ? <>Each {noun.one} is one complete story: Syda makes its own rows in {laterTables.join(", ")}, all linked to it. Set how many rows each {noun.one} gets in Workflow.</>
+                : <>Each {noun.one} is one complete story.</>}{sharedTables.length > 0 && <> {sharedTables.map(tableWords).join(", ")} {sharedTables.length === 1 ? "is a shared table" : "are shared tables"}: made once, and every {noun.one} picks from {sharedTables.length === 1 ? "it" : "them"}.</>}</FieldDescription>
             </Field>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field><FieldLabel htmlFor="metric-label">Key metric</FieldLabel><Input id="metric-label" value={scenario.secondaryMetric?.label ?? ""} onChange={(event) => onChange({ ...scenario, secondaryMetric: { ...scenario.secondaryMetric, label: event.target.value } })} /></Field>
-              <Field><FieldLabel htmlFor="metric-value">Target value</FieldLabel><Input id="metric-value" value={scenario.secondaryMetric?.value ?? ""} onChange={(event) => onChange({ ...scenario, secondaryMetric: { ...scenario.secondaryMetric, value: event.target.value } })} /></Field>
-            </div>
+            <GenerationSettingsEditor onChange={onChange} scenario={scenario} />
           </FieldGroup>
         </CardContent>
       </Card>}
@@ -208,14 +238,21 @@ export function ScenarioConfigurator({
           <FieldSet>
             <FieldLegend>Workflow steps</FieldLegend>
             <FieldGroup className="gap-2">
+              <FieldDescription>Steps happen in this order for each {noun.one}. For each later step, set how many rows one {noun.one} gets.</FieldDescription>
               {scenario.workflow.map((step, index) => (
-                <Field key={index} orientation="horizontal">
+                <div className="space-y-2 rounded-lg border p-2.5" key={index}>
+                <Field orientation="horizontal">
                   <Badge variant="outline">{index + 1}</Badge>
                   <Input aria-label={`Workflow step ${index + 1}`} value={step} onChange={(event) => updateWorkflow(index, event.target.value)} />
-                  <Button aria-label={`Remove ${step}`} disabled={scenario.workflow.length <= 2} onClick={() => onChange({ ...scenario, workflow: scenario.workflow.filter((_, itemIndex) => itemIndex !== index) })} size="icon-sm" type="button" variant="ghost">
+                  <Button aria-label={`Remove ${step}`} disabled={scenario.workflow.length <= 2} onClick={() => { const ranges = { ...scenario.rowsPerInstance }; delete ranges[step]; onChange({ ...scenario, workflow: scenario.workflow.filter((_, itemIndex) => itemIndex !== index), rowsPerInstance: ranges }); }} size="icon-sm" type="button" variant="ghost">
                     <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
                   </Button>
                 </Field>
+                {index > 0
+                  ? <RowRangeInputs follows={follows[step]} onChange={(range) => updateRowRange(step, range)} per={noun.one} step={step} value={scenario.rowsPerInstance?.[step]} />
+                  : <p className="text-xs text-muted-foreground">One row per {noun.one}: this is the {noun.one} itself.</p>}
+                {canBeShared(scenario, step) && <Button onClick={() => onChange(makeShared(scenario, step))} size="xs" type="button" variant="ghost">Make it a shared table</Button>}
+                </div>
               ))}
               <Button onClick={() => onChange({ ...scenario, workflow: [...scenario.workflow, `Step ${scenario.workflow.length + 1}`] })} size="sm" type="button" variant="outline">
                 <HugeiconsIcon data-icon="inline-start" icon={Add01Icon} strokeWidth={2} />
@@ -224,14 +261,35 @@ export function ScenarioConfigurator({
             </FieldGroup>
           </FieldSet>
           <FieldSet>
+            <FieldLegend>Shared tables</FieldLegend>
+            <FieldDescription>Made once for the whole dataset, not per {noun.one}. Rows that link to a shared table pick one of its rows, so every {noun.one} picks from the same products, plans or doctors.</FieldDescription>
+            {sharedTables.length === 0
+              ? <p className="text-xs text-muted-foreground">None yet. Use "Make it a shared table" on a step.</p>
+              : <div className="mt-2 space-y-2">{sharedTables.map((table) => {
+                const pickers = pickedBy(scenario, table).filter((name) => name !== table);
+                return <div className="space-y-2 rounded-lg border p-2.5" key={table}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-medium">{table}</span>
+                    <SharedRowsInput onChange={(rows) => onChange({ ...scenario, sharedTables: { ...scenario.sharedTables, [table]: rows } })} table={table} value={scenario.sharedTables?.[table] ?? 1} />
+                  </div>
+                  <p className="text-xs text-muted-foreground">{pickers.length
+                    ? `Each ${pickers.map(rowNoun).join(" and each ")} picks one ${rowNoun(table)}.`
+                    : `Nothing links to ${tableWords(table)} yet, so no rows pick from it.`}</p>
+                  <Button onClick={() => onChange(makePerInstance(scenario, table))} size="xs" type="button" variant="ghost">Make it a workflow step again</Button>
+                </div>;
+              })}</div>}
+          </FieldSet>
+          <FieldSet>
             <FieldLegend>Scenario paths</FieldLegend>
-            <FieldDescription>Use weighted branches for normal and edge cases. Leave empty to use the full workflow for every instance.</FieldDescription>
-            <div className="mt-3 space-y-3">{(scenario.paths ?? []).map((path, index) => <div className="space-y-3 border p-3" key={index}>
-              <div className="grid gap-2 sm:grid-cols-[1fr_110px_auto]"><Input aria-label={`Path ${index + 1} name`} onChange={(event) => updatePath(index, { name: event.target.value })} value={path.name} /><PathWeightEditor index={index} onChange={(weight) => updatePath(index, { weight })} value={path.weight} /><Button aria-label={`Remove path ${path.name}`} onClick={() => onChange({ ...scenario, paths: (scenario.paths ?? []).filter((_, pathIndex) => pathIndex !== index) })} size="icon-sm" type="button" variant="ghost"><HugeiconsIcon icon={Delete02Icon} strokeWidth={2} /></Button></div>
-              <PathStepsEditor index={index} onChange={(steps) => updatePath(index, { steps })} value={path.steps} />
+            <FieldDescription>Split your {noun.many} between outcomes, for example most claims paid and some denied. A path can skip steps and set values. Leave empty to send every {noun.one} through the whole workflow.</FieldDescription>
+            {inferredShare && <FieldDescription>No paths yet, so Syda sends {inferredShare}% of {noun.many} down the outcome that skips tables ({scenario.secondaryMetric.label || "the assistant's rate"}). Add paths to set the shares yourself.</FieldDescription>}
+            {(scenario.paths?.length ?? 0) > 0 && <div className="mt-3"><ShareBar noun={noun.many} paths={scenario.paths ?? []} shares={shares} /></div>}
+            <div className="mt-3 space-y-3">{(scenario.paths ?? []).map((path, index) => <div className="space-y-3 rounded-lg border p-3" key={index}>
+              <div className="flex flex-wrap items-center gap-2"><span aria-hidden className={`size-2.5 shrink-0 rounded-full ${SHARE_COLOURS[index % SHARE_COLOURS.length]}`} /><Input aria-label={`Path ${index + 1} name`} className="min-w-0 flex-1 basis-48" onChange={(event) => updatePath(index, { name: event.target.value })} value={path.name} /><PathShareEditor alone={(scenario.paths?.length ?? 0) < 2} index={index} onChange={(share) => setShare(index, share)} value={shares[index]} /><Button aria-label={`Remove path ${path.name}`} className="ml-auto" onClick={() => onChange({ ...scenario, paths: (scenario.paths ?? []).filter((_, pathIndex) => pathIndex !== index) })} size="icon-sm" type="button" variant="ghost"><HugeiconsIcon icon={Delete02Icon} strokeWidth={2} /></Button></div>
+              <PathStepsEditor index={index} onChange={(steps) => updatePath(index, { steps })} value={path.steps} workflow={scenario.workflow} />
               <PathOverridesEditor onChange={(overrides) => updatePath(index, { overrides })} value={path.overrides} />
             </div>)}</div>
-            <Button onClick={() => onChange({ ...scenario, paths: [...(scenario.paths ?? []), { name: `path_${(scenario.paths?.length ?? 0) + 1}`, steps: [...scenario.workflow], weight: 1, overrides: {} }] })} size="sm" type="button" variant="outline"><HugeiconsIcon data-icon="inline-start" icon={Add01Icon} strokeWidth={2} />Add path</Button>
+            <Button onClick={() => { const paths = scenario.paths ?? []; const total = paths.reduce((sum, path) => sum + path.weight, 0); onChange({ ...scenario, paths: [...paths, { name: `path_${paths.length + 1}`, steps: [...scenario.workflow], weight: paths.length ? total / paths.length : 1, overrides: {} }] }); }} size="sm" type="button" variant="outline"><HugeiconsIcon data-icon="inline-start" icon={Add01Icon} strokeWidth={2} />Add path</Button>
           </FieldSet>
         </CardContent>
       </Card>}
@@ -239,7 +297,8 @@ export function ScenarioConfigurator({
       {(section === "all" || section === "rules") && <Card>
         <CardContent>
           <FieldSet>
-            <FieldLegend>Custom rules</FieldLegend>
+            <FieldLegend>Rules in words</FieldLegend>
+            <FieldDescription>The AI follows these while generating. To check one against every row, add it under Evaluations.</FieldDescription>
             <FieldGroup className="gap-2">
               {scenario.rules.map((rule, index) => (
                 <Field key={index} orientation="horizontal">
@@ -256,60 +315,11 @@ export function ScenarioConfigurator({
               </Button>
             </FieldGroup>
           </FieldSet>
-          <FieldSet className="mt-5">
-            <FieldLegend>Executable checks</FieldLegend>
-            <FieldDescription>Supported checks: allowed field values, timestamp order between two Table.field values, and a table’s absence when a source field has a chosen value. Free-text rules without a matching check are guidance only.</FieldDescription>
-            <Textarea aria-label="Executable checks JSON" className="min-h-36 font-mono text-xs" onBlur={applyChecks} onChange={(event) => setChecksText(event.target.value)} value={checksText} />
-            {checksError && <p className="text-xs text-destructive">{checksError}</p>}
-          </FieldSet>
         </CardContent>
       </Card>}
 
-      {(section === "all" || section === "checks") && <div className="grid gap-4 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle>Estimated run cost</CardTitle>
-                      </CardHeader>
-          <CardContent>
-            {estimateLoading ? (
-              <div className="flex flex-col gap-2"><Skeleton className="h-5 w-32" /><Skeleton className="h-4 w-full" /></div>
-            ) : estimate ? (
-              <dl className="grid grid-cols-2 gap-3 text-xs">
-                <div><dt className="text-muted-foreground">Provider</dt><dd className="mt-1 font-medium">{estimate.provider}</dd></div>
-                <div><dt className="text-muted-foreground">Model</dt><dd className="mt-1 font-medium">{estimate.model}</dd></div>
-                <div><dt className="text-muted-foreground">Estimated tokens</dt><dd className="mt-1 font-medium tabular-nums">{(estimate.estimatedInputTokens + estimate.estimatedOutputTokens).toLocaleString()}</dd></div>
-                <div><dt className="text-muted-foreground">Estimated cost</dt><dd className="mt-1 font-medium tabular-nums">{estimate.estimatedCostUsd === null ? "Unavailable" : `$${estimate.estimatedCostUsd.toFixed(4)}`}</dd></div>
-                <FieldDescription className="col-span-2">{estimate.note}</FieldDescription>
-              </dl>
-            ) : (
-              <Alert variant="destructive"><HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} /><AlertTitle>Estimate unavailable</AlertTitle><AlertDescription>Check the backend connection before generating.</AlertDescription></Alert>
-            )}
-          </CardContent>
-        </Card>
+      {(section === "all" || section === "evaluations") && <EvaluationsEditor onChange={onChange} scenario={scenario} scenarioId={scenarioId} />}
 
-        <Card>
-          <CardHeader>
-            <CardTitle>Preflight validation</CardTitle>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-3">
-            {validation && (
-              <Alert variant={validation.valid ? "default" : "destructive"}>
-                <HugeiconsIcon icon={validation.valid ? CheckmarkCircle02Icon : AlertCircleIcon} strokeWidth={2} />
-                <AlertTitle>{validation.valid ? "Configuration is valid" : "Configuration needs attention"}</AlertTitle>
-                <AlertDescription>
-                  {validation.valid
-                    ? `${validation.evaluated_tables_count} tables and ${validation.workflow_steps_count} steps validated; ${validation.executable_checks_count} executable checks are defined. ${validation.guidance_rules_count} free-text rules are guidance, not checked against rows.${validation.warnings.length ? ` ${validation.warnings.join(" ")}` : ""}`
-                    : [...validation.schema_errors, ...validation.warnings].join(" ")}
-                </AlertDescription>
-              </Alert>
-            )}
-            <Button disabled={validationLoading} onClick={validate} type="button" variant="outline">
-              {validationLoading ? <Spinner data-icon="inline-start" /> : <HugeiconsIcon data-icon="inline-start" icon={CheckmarkCircle02Icon} strokeWidth={2} />}
-              {validationLoading ? "Validating…" : "Validate configuration"}
-            </Button>
-          </CardContent>
-        </Card>
-      </div>}
     </div>
   );
 }

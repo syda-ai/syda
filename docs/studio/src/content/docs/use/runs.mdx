@@ -1,0 +1,96 @@
+---
+title: Runs and results
+description: Follow a Syda Studio run, browse the generated data, read the evaluation report, download the dataset or export it to a database.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+A **run** is one generation of a scenario. This page covers what a run's status means, how to look at the data and its test results, and how to get the data out.
+
+## Start a run
+
+Choose **Generate dataset** on a chat card (after **Review plan**) or in the scenario editor. Runs happen on the server, so you can close the page and come back.
+
+## Status
+
+| Status | Meaning |
+| :--- | :--- |
+| **Queued** | Waiting for a generation worker. |
+| **Generating** | Writing the tables. The percentage shows progress. |
+| **Checking** | Running the tests. |
+| **Complete** | No test failed. |
+| **Needs review** | A report-only test failed. The files are kept. |
+| **Failed** | A must-pass test failed, or generation stopped with an error. The run page says why. |
+| **Cancelled** | You chose **Cancel run**. |
+
+If a run fails for a reason that may pass, such as a busy AI provider, Studio queues it again by itself, up to 3 attempts in all by default.
+
+## Find your runs
+
+- A scenario's runs are on the **Runs** tab of the [scenario editor](../scenario-editor/).
+- **All runs** (from the **Scenarios** page) lists every run. Search by scenario, chat or run ID, and filter by status.
+- The chat shows a run card for each run started from it.
+
+The **Scenarios** page lists each scenario with its latest result, grouped by the chat that designed it. A scenario that was never generated says **Not run yet**.
+
+## The run page
+
+![A run page on the Generated data tab, showing the Customer table and its checks](../../../assets/screens/run-data.webp)
+
+The top of the page has the run's actions: **Cancel run** while it is going, **Edit scenario** (or **Save as scenario** if the run's scenario isn't saved), and, once the files are ready, **Export to database**, **Download dataset** and **JSON**. It has up to four tabs.
+
+### Overview
+
+The **Run summary** (requested instances, records generated, tables and duration), the workflow, the rules, and the documents if there are any.
+
+### Generated data
+
+Every table, 50 rows a page, in the order they were generated. Column headers show each column's type, or the table a link points at.
+
+- Select a linked value to open the row it points at.
+- Select a row number to open the **Scenario instance** panel: the whole story that row belongs to, across tables.
+- Rows that failed a check are highlighted. A button per failing rule jumps to the next failing row.
+
+### Documents
+
+Only for scenarios that make documents. Step through the documents, open one on its own or download it. See [Documents](../documents/#look-at-generated-documents).
+
+### Evaluation
+
+![The Evaluation tab: path coverage, integrity and the evaluation report](../../../assets/screens/run-evaluation.webp)
+
+The result of every test:
+
+- **Data generation complete**: the requested scenario instances, the rows generated and the number of tables.
+- **Re-test with current tests** (for a run of a saved scenario): runs the scenario's current tests on these files without generating again. See [Tests and checks](../tests/#re-test-a-finished-run).
+- **Evaluation report**: whether it passed, each path's expected and actual instances, the causal consistency and referential integrity scores, the total violations, and a table of every test with its value and violations.
+- **Few different values**: columns where a big run repeated a few values. The report names a [ready-made value](../ready-made-values/) to use instead.
+- The rows that failed each check, with the rule and the reason. The first 200 are shown; **Show … more** loads up to 1,000 more.
+
+**Download JSON** and **Download HTML** save the full report, including every failed row.
+
+## Download the dataset
+
+**Download dataset** gives you CSV files: one file for a single table, or a zip with one CSV per table and any documents. **JSON** gives the same data as JSON files.
+
+The CSV columns are the ones in your schema, plus `scenario_instance_id` and `scenario_path`, which tie each row to its scenario instance and path. Codes with leading zeros, such as ZIP `02139`, stay text.
+
+## Export to a database
+
+**Export to database** writes every generated table into a saved database connection.
+
+1. Choose the **Connection**. Add one first under [Connections](../connections/#databases) if the list is empty.
+2. Enter the **Password** if it isn't saved.
+3. Choose what happens **If a table already exists**:
+   - **Append rows**: add the new rows.
+   - **Replace table (drops existing data)**: delete the table's rows and write the new ones.
+   - **Stop without writing**: stop if any table exists.
+4. Choose **Export**.
+
+Studio checks the destination's columns before it writes anything, then writes all tables in one transaction, parents before children. If an insert fails, existing rows are restored.
+
+<Aside type="caution">
+On databases that commit table creation at once (MySQL and Oracle), a failed export can leave newly created tables behind, empty. Rollback only covers tables that support transactions.
+</Aside>
+
+The internal columns `scenario_instance_id` and `scenario_path` are left out unless your schema declares them.

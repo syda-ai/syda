@@ -146,10 +146,11 @@ def test_schema_diagnostic_cap_keeps_exact_totals_and_reports_omissions():
     assert "20 additional schema violation details omitted" in semantic.detail
 
 
-@pytest.mark.parametrize("code,expected_status", [("I10", "complete"), ("INVALID", "failed")])
-def test_generation_withholds_files_when_reference_code_check_fails(monkeypatch, tmp_path, code, expected_status):
+@pytest.mark.parametrize("code,failed", [("I10", False), ("INVALID", True)])
+def test_must_pass_reference_code_check_marks_the_run_failed_and_keeps_files(monkeypatch, tmp_path, code, failed):
     scenario = ScenarioConfiguration.model_validate({
         "title": "Diagnosis codes", "description": "Reference list quality gate",
+        "evaluations": {"semantic_correctness": {"mustPass": True}},
         "recordCount": 1, "secondaryMetric": {"label": "Tables", "value": "1"},
         "workflow": ["Encounter"], "rules": [],
         "schemas": {"Encounter": {
@@ -172,12 +173,13 @@ def test_generation_withholds_files_when_reference_code_check_fails(monkeypatch,
         update_job=lambda job_id, update: updates.append(update),
     )
     final = updates[-1]
-    assert final["status"] == expected_status
-    assert bool(list(tmp_path.glob("*.csv"))) == (expected_status == "complete")
-    if expected_status == "failed":
-        assert final["download_url"] is None
+    assert final["status"] == "complete"
+    assert list(tmp_path.glob("*.csv"))
+    assert final["download_url"]
+    if failed:
         assert final["stats"]["violations"][0]["rule"] == "schema.code.enum"
         assert final["stats"]["evaluationResult"] == "fail"
+        assert final["current_stage"].startswith("Failed: Semantic correctness must pass")
 
 
 def test_model_generation_sets_an_output_token_limit(monkeypatch, tmp_path):
@@ -206,3 +208,32 @@ def test_model_generation_sets_an_output_token_limit(monkeypatch, tmp_path):
             output_dir=tmp_path, update_job=lambda *_: None,
         )
     assert seen["max_tokens"] == 20000
+
+
+@pytest.mark.parametrize("auto_fix,attempts", [(True, 2), (False, 0)])
+def test_model_runs_auto_fix_rows_that_break_checks_and_report_it(monkeypatch, tmp_path, auto_fix, attempts):
+    from syda.scenarios import ScenarioEngine
+
+    seen = {}
+    original = ScenarioEngine.generate
+
+    def recording_generate(self, definition, count, **kwargs):
+        seen["attempts"] = kwargs.get("repair_attempts")
+        result = original(self, definition, count, **{**kwargs, "repair_attempts": 0})
+        result.repairs = {"T": {"retried": 3, "fixed": 2, "stillFailing": 1}} if kwargs.get("repair_attempts") else {}
+        return result
+
+    monkeypatch.setattr(generation, "SyntheticDataGenerator", lambda model_config: generation._LocalTableGenerator())
+    monkeypatch.setattr(ScenarioEngine, "generate", recording_generate)
+    scenario = ScenarioConfiguration.model_validate({
+        "title": "Fix", "description": "Auto-fix", "recordCount": 2, "autoFix": auto_fix,
+        "secondaryMetric": {"label": "Tables", "value": "1"}, "workflow": ["T"], "rules": [],
+        "schemas": {"T": {"id": {"type": "integer", "constraints": {"primary_key": True}}, "note": "text"}},
+    })
+    updates = []
+    generation.run_generation(
+        "test-job", scenario, {"id": "anthropic", "model": "m", "key": "k"},
+        output_dir=tmp_path, update_job=lambda _job, update: updates.append(update),
+    )
+    assert seen["attempts"] == attempts
+    assert updates[-1]["stats"]["autoFix"] == ({"retried": 3, "fixed": 2, "stillFailing": 1} if auto_fix else None)
