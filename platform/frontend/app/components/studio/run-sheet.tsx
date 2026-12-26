@@ -5,6 +5,8 @@ import { cn } from "cn";
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import type { GenerationJob, SchemaTable } from "~/lib/studio-types";
+import { StatusMessage } from "~/components/studio/status";
+import { statusHint } from "~/lib/http-errors";
 
 const PAGE_SIZE = 50;
 // ponytail: syda's default instance_id_field; scenarios can't override it yet. Violations name rows by it.
@@ -22,7 +24,7 @@ async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(url, { signal });
   if (!response.ok) {
     const body = await response.json().catch(() => undefined) as { detail?: unknown } | undefined;
-    throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (${response.status})`);
+    throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed. ${statusHint(response.status)}`);
   }
   return response.json() as Promise<T>;
 }
@@ -137,7 +139,7 @@ export function RunSheet({ job }: { job: GenerationJob }) {
               const fk = foreignKeys(schemas[activeTab])[column];
               return <th className="sticky top-0 z-10 min-w-36 max-w-56 border-r border-b bg-muted px-3 py-2 text-left align-top font-normal" key={column} scope="col">
                 <span className="block font-semibold text-foreground">{column}</span>
-                <span className={cn("block font-mono text-[11px]", fk ? "text-primary" : "text-muted-foreground")}>{fk ? `→ ${resolve(fk.table)}` : def?.type ?? "—"}</span>
+                <span className={cn("block font-mono text-[11px]", fk ? "text-link" : "text-muted-foreground")}>{fk ? `→ ${resolve(fk.table)}` : def?.type ?? "—"}</span>
                 {def?.description && <span className="mt-0.5 line-clamp-2 block text-[11px] leading-snug whitespace-normal text-muted-foreground" title={def.description}>{def.description}</span>}
               </th>;
             })}
@@ -148,7 +150,7 @@ export function RunSheet({ job }: { job: GenerationJob }) {
             const key = pk(activeTab, page.data.columns);
             const open = panel?.table === activeTab && text(row[panel.column]) === panel.value;
             const fks = foreignKeys(schemas[activeTab]);
-            return <tr className={cn(open && "bg-primary/5")} key={number}>
+            return <tr className={cn(open && "bg-selected")} key={number}>
               <td className="border-r border-b p-0 text-center">
                 <button aria-label={`Open the scenario instance of row ${number + 1}${failures.length ? `, fails ${failures.map((failure) => failure.rule).join(", ")}` : ""}`} className={cn("min-h-9 min-w-11 text-[11px]", failures.length ? "font-semibold text-destructive" : "text-muted-foreground")} onClick={() => setPanel({ table: activeTab, column: key, value: text(row[key]) })} title={failures.map((failure) => failure.error).join("\n") || undefined} type="button">{number + 1}</button>
               </td>
@@ -157,7 +159,7 @@ export function RunSheet({ job }: { job: GenerationJob }) {
                 const value = row[column];
                 return <td className={cn("max-w-64 truncate border-r border-b px-3 py-1.5 focus:outline-2 focus:outline-ring", failures.length && "bg-destructive/10", column === key && "font-mono text-muted-foreground")} key={column} tabIndex={-1} title={text(value)}>
                   {fk && value != null
-                    ? <button aria-label={`Open ${resolve(fk.table)} ${text(value)}`} className="-ml-1.5 min-h-7 rounded-md px-1.5 text-primary underline underline-offset-2" onClick={() => openRow({ table: fk.table, column: fk.column, value: text(value) })} type="button">{text(value)}</button>
+                    ? <button aria-label={`Open ${resolve(fk.table)} ${text(value)}`} className="-ml-1.5 min-h-7 rounded-md px-1.5 font-semibold text-link underline decoration-[1.5px] underline-offset-3" onClick={() => openRow({ table: fk.table, column: fk.column, value: text(value) })} type="button">{text(value)}</button>
                     : text(value)}
                 </td>;
               })}
@@ -184,10 +186,10 @@ export function RunSheet({ job }: { job: GenerationJob }) {
           })}
         </div>
         <span className="flex-1" />
-        <span className={cn("text-xs font-semibold", rules.size || orphaned ? "text-destructive" : "text-primary")}>
+        <span className={cn("text-xs font-semibold", rules.size || orphaned ? "text-destructive" : "text-success")}>
           {metrics.filter((metric) => metric.status === "pass").length}/{metrics.length} checks pass · {orphaned.toLocaleString()} orphaned rows
         </span>
-        {[...rules].map(([rule, targets]) => <Button key={rule} onClick={() => jumpToRule(rule)} size="xs" title="Jump to the next failing row" variant="ghost">
+        {[...rules].map(([rule, targets]) => <Button key={rule} onClick={() => jumpToRule(rule)} size="xs" title="Jump to the next failing row" variant="secondary">
           <span className="text-destructive">{rule}</span> <span className="text-muted-foreground">{targets.length}</span>
         </Button>)}
       </div>
@@ -216,7 +218,7 @@ function InstancePanel({ jobId, refTo, tables, pk, failuresOf, onOpen, onClose }
       <Button aria-label="Close panel" onClick={onClose} size="icon-sm" variant="ghost">×</Button>
     </div>
     {page.isPending ? <p className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner /> Loading row…</p>
-      : page.isError ? <p className="text-xs text-destructive" role="alert">{page.error.message}</p>
+      : page.isError ? <StatusMessage tone="destructive">{page.error.message}</StatusMessage>
       : !row ? <p className="text-xs text-muted-foreground">This row is not in the run.</p>
       : instance ? tables.map((table) => <InstanceRecords failuresOf={failuresOf} instance={instance} jobId={jobId} key={table} onOpen={onOpen} pk={pk} selected={refTo} table={table} />)
       : <dl className="grid grid-cols-[minmax(0,0.8fr)_minmax(0,1.4fr)] gap-x-2.5 gap-y-1 text-xs">
@@ -242,8 +244,8 @@ function InstanceRecords({ jobId, table, instance, selected, pk, failuresOf, onO
       const value = text(row[key]);
       const isSelected = same(selected.table, table) && text(row[selected.column]) === selected.value;
       const failures = failuresOf(table, row);
-      return <button aria-current={isSelected || undefined} className={cn("flex flex-col gap-0.5 rounded-md px-2 py-1.5 text-left text-xs", isSelected ? "bg-primary/10 ring-1 ring-primary" : "bg-muted/50 hover:bg-muted", failures.length && "ring-1 ring-destructive/60")} key={index} onClick={() => onOpen({ table, column: key, value })} type="button">
-        <span className="font-mono text-primary">{key} {value}</span>
+      return <button aria-current={isSelected || undefined} className={cn("flex flex-col gap-0.5 rounded-md px-2 py-1.5 text-left text-xs", isSelected ? "bg-selected ring-[1.5px] ring-foreground" : "bg-muted/50 hover:bg-muted", failures.length && "ring-1 ring-destructive/60")} key={index} onClick={() => onOpen({ table, column: key, value })} type="button">
+        <span className="font-mono text-link">{key} {value}</span>
         <span className="text-muted-foreground">{Object.entries(row).filter(([column, cell]) => column !== key && !META.includes(column) && cell != null).map(([column, cell]) => `${column}: ${text(cell)}`).join(" · ")}</span>
         {failures.map((failure, index) => <span className="text-destructive" key={index}><strong>{failure.rule}:</strong> {failure.error}</span>)}
       </button>;

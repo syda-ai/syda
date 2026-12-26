@@ -11,6 +11,8 @@ import { Skeleton } from "~/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "~/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/components/ui/tabs";
 import type { DatasetPreview } from "~/lib/studio-types";
+import { StatusMessage } from "~/components/studio/status";
+import { statusHint } from "~/lib/http-errors";
 
 const PAGE_SIZE = 25;
 const COMPACT_PAGE_SIZE = 5;
@@ -26,7 +28,7 @@ export function DataPreview({ jobId, complete, showDownloads = true, compact = f
     queryFn: async ({ signal }) => {
       if (!jobId) throw new Error("Run ID is missing.");
       const response = await fetch(`/api/preview/${jobId}?limit=${pageSize}&offset=${offset}`, { signal });
-      if (!response.ok) throw new Error(`Preview failed (${response.status})`);
+      if (!response.ok) throw new Error(`Preview failed. ${statusHint(response.status)}`);
       return response.json() as Promise<DatasetPreview>;
     },
   });
@@ -54,7 +56,7 @@ export function DataPreview({ jobId, complete, showDownloads = true, compact = f
 
   const preview = previewQuery.data;
   if (previewQuery.isError || !preview) {
-    if (compact) return <p className="rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive" role="alert">Dataset preview is unavailable. Open the run to retry.</p>;
+    if (compact) return <StatusMessage tone="destructive">Dataset preview is unavailable. Open the run to retry.</StatusMessage>;
     return (
       <Card><CardContent><Empty><EmptyHeader><EmptyTitle>Preview unavailable</EmptyTitle><EmptyDescription>{previewQuery.error?.message ?? "The dataset could not be loaded."}</EmptyDescription></EmptyHeader></Empty></CardContent></Card>
     );
@@ -76,7 +78,7 @@ export function DataPreview({ jobId, complete, showDownloads = true, compact = f
         setOffset(0);
       }}
     >
-      <TabsList variant="line" className="max-w-full overflow-x-auto">
+      <TabsList variant="line" className="max-w-full justify-start overflow-x-auto">
         {tableNames.map((name) => (
           <TabsTrigger key={name} value={name}>{name}<Badge variant="outline">{preview.tables[name].rowCount.toLocaleString()}</Badge></TabsTrigger>
         ))}
@@ -147,8 +149,8 @@ export function DataPreview({ jobId, complete, showDownloads = true, compact = f
                     <TableCell>{doc.name}</TableCell>
                     <TableCell>{doc.table}</TableCell>
                     <TableCell className="space-x-3 text-right">
-                      <a className="text-xs underline-offset-4 hover:underline" href={doc.url} rel="noreferrer" target="_blank">Preview</a>
-                      <a className="text-xs underline-offset-4 hover:underline" href={`${doc.url}?download=true`}>Download</a>
+                      <a className="text-xs font-semibold text-link underline decoration-[1.5px] underline-offset-3" href={doc.url} rel="noreferrer" target="_blank">Preview</a>
+                      <a className="text-xs font-semibold text-link underline decoration-[1.5px] underline-offset-3" href={`${doc.url}?download=true`}>Download</a>
                     </TableCell>
                   </TableRow>
                 ))}

@@ -1,0 +1,157 @@
+---
+title: Large datasets
+description: Generate thousands to millions of rows with code-gen mode, batching, parallel tables, the code cache and the code-gen sandbox, and track what it costs.
+---
+
+import { Tabs, TabItem, Aside, CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+Asking a model for every row works for tens or hundreds of rows. For tens of thousands it is slow and costly. This page shows the two ways Syda makes rows, how it picks between them, and the settings that matter at scale.
+
+## Two ways to make rows
+
+**Direct mode** asks the model for the rows themselves, in batches. Without a `batch_size`, a table of up to 50 rows is one request; up to 200 rows, 50 per request; up to 1,000, 100 per request; above that, 200. Short answers are topped up and failed requests (rate limits, timeouts, server errors) are retried up to `max_retries` times with growing waits.
+
+**Code-gen mode** asks the model once per table to write a small Python function for each column it can fill with code: IDs, numbers, dates, codes, picks from a list. Syda runs the functions locally for every row. Columns that need real writing (notes, descriptions, names the model judges need it) are **semantic**: the model writes their values in batches of up to 50.
+
+| | Direct | Code-gen |
+|---|---|---|
+| Model calls | Grow with rows | One per table, plus batches for semantic columns |
+| Best for | Up to a few hundred rows, rich text in every column | Thousands of rows and more |
+| Every row unique text | Yes | Only in semantic columns |
+
+## How Syda picks
+
+`generation_mode` decides, per table:
+
+- `"auto"` (default): code-gen when a table has more rows than `codegen_threshold` (500), direct otherwise.
+- `"direct"`: always direct.
+- `"codegen"`: always code-gen.
+
+```python
+from syda import ModelConfig, SyntheticDataGenerator
+
+generator = SyntheticDataGenerator(model_config=ModelConfig(
+    provider="anthropic",
+    model_name="claude-haiku-4-5-20251001",
+    generation_mode="auto",
+    codegen_threshold=500,
+))
+
+results = generator.generate_for_schemas(
+    schemas={"Product": "schemas/product.yml", "Order": "schemas/order.yml"},
+    sample_sizes={"Product": 2_000, "Order": 20_000},
+    output_dir="output",
+)
+```
+
+Override the mode for one call with `generate_for_schemas(..., generation_mode="direct")`.
+
+## Keep a column with the model
+
+Code-gen decides on its own which columns need the model. To make sure a column is always written by the model, add `force_llm: true`:
+
+```yaml
+tagline:
+  type: text
+  description: One-sentence marketing tagline
+  force_llm: true
+```
+
+## Settings that matter at scale
+
+| Setting | Where | What it does |
+|---------|-------|--------------|
+| `generation_mode` | `ModelConfig`, `generate_for_schemas` | `auto`, `direct` or `codegen`. |
+| `codegen_threshold` | `ModelConfig` | Rows above which `auto` uses code-gen. Default 500. |
+| `batch_size` | `ModelConfig`, `generate_for_schemas` | Rows per request in direct mode. Default: chosen by table size. |
+| `max_retries` | `ModelConfig` | Retries per request for rate limits and timeouts. Default 3. |
+| `max_workers` | `ModelConfig`, `generate_for_schemas` | Tables made at the same time. Default 1. Tables with no link between them run in parallel; a rate limit hit by one pauses all. |
+| `max_tokens` | `ModelConfig` | Output limit per request. Raise it for wide tables. |
+| `codegen_sandbox` | `ModelConfig` | Run model-written code in an isolated process. See below. |
+| `cache_dir` | `generate_for_schemas` | Where the code cache lives. Default: `<output_dir>/.syda_cache`. |
+
+## Memory and output
+
+With an `output_dir`, each table is written to disk as soon as it is finished, and only the columns other tables need for their foreign keys stay in memory. In direct mode, a table of more than 10,000 rows is written in chunks while it is generated. `generate_for_schemas` still returns full DataFrames for every table: it reads finished tables back from disk at the end.
+
+## Reuse code with the cache
+
+In code-gen mode, Syda saves the functions the model wrote as plain Python files:
+
+```text
+output/.syda_cache/
+└── Product_1a1922f2fcf45b1e.py
+```
+
+The name is the table name as you wrote it, then a hash of the schema and the table's prompt. The next run with the same schema and prompt uses the file and skips the model call. Change the schema or prompt and Syda writes a new file. You can edit the functions; Syda picks up your changes. A column with no `generate_<column>` function in the file goes to the model.
+
+The cache is on when you pass `output_dir` or `cache_dir`, and off otherwise.
+
+## Run model-written code safely
+
+By default, code-gen runs the model's functions inside your Python process. That is fine when you choose the model and write the prompts. When other people control the prompts or the model endpoint, turn on the sandbox:
+
+<Tabs>
+  <TabItem label="Python">
+    ```python
+    ModelConfig(generation_mode="codegen", codegen_sandbox=True)
+    ```
+  </TabItem>
+  <TabItem label="Environment">
+    ```bash
+    export SYDA_CODEGEN_SANDBOX=1
+    ```
+  </TabItem>
+</Tabs>
+
+The sandbox runs the functions in a fresh child process that inherits none of your environment variables, in an empty temporary folder, with CPU, file and process limits, and a memory limit where the system supports one (macOS doesn't). A static check allows only functions and an allowlist of imports, and an audit hook blocks file, network, import, subprocess and `exec` calls before the code runs. A column whose code is refused goes to the model instead.
+
+| Variable | What it does |
+|----------|--------------|
+| `SYDA_CODEGEN_SANDBOX` | `1` turns the sandbox on. |
+| `SYDA_CODEGEN_ALLOWED_IMPORTS` | Extra modules the code may import. `faker` and `numpy` are allowed when installed. |
+| `SYDA_CODEGEN_RUNNER_URL` | Send the code to a separate runner (`unix:///path.sock` or `http(s)://host:port`) instead of a local child process. `python -m syda.codegen_runner_server` is a ready-made runner. |
+| `SYDA_CODEGEN_RUNNER_TOKEN` | Bearer token sent to the runner. |
+
+<Aside type="caution">
+The [MCP server](../../reference/mcp-server/) refuses code-gen unless you set `SYDA_ALLOW_UNSAFE_CODEGEN=true`, because there the prompt comes from an AI assistant. Only set it inside an isolated environment.
+</Aside>
+
+## See time, tokens and cost
+
+After each run, `generator.last_report` holds a report:
+
+```python
+results = generator.generate_for_schemas(schemas=schemas, sample_sizes={"Order": 20_000})
+
+report = generator.last_report
+report.print_summary()
+print(report.estimated_cost_usd, report.total_input_tokens, report.total_output_tokens)
+print(report.tables["Order"].mode, report.tables["Order"].llm_calls)
+```
+
+`print_summary()` prints one line per table: rows, mode, model calls, tokens and estimated cost. With `output_dir`, Syda also writes the same report as `run_report_<UTC time>.html`, with each column's strategy (Direct LLM, Code-gen, Semantic LLM or FK sampler) and the code the model wrote. Costs are estimates from public model prices.
+
+## From the command line
+
+```bash
+# Direct mode, 50 rows per request
+syda generate --schema schemas/product.yml --rows 300 --batch-size 50 --output-dir output
+
+# Code-gen starts on its own above 500 rows
+syda generate --schema schemas/ --rows 5000 --output-dir output --workers 4
+
+# Force code-gen for any size
+syda generate --schema schemas/product.yml --rows 200 --large-dataset --output-dir output
+```
+
+## Scenarios
+
+Scenario tables follow the same `generation_mode` and `codegen_threshold`, with an extra limit on semantic columns: the model writes them for at most 200 rows per table. See [Scenarios](../scenarios/#large-scenario-tables).
+
+## Next
+
+<CardGrid>
+  <LinkCard title="Save and export" description="Files, formats and the run report." href="../output/" />
+  <LinkCard title="Load into a database" description="Write large datasets back to a database." href="../databases/" />
+</CardGrid>

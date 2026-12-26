@@ -1,24 +1,42 @@
 """Per-user conversation history for AI-assisted scenario design."""
 
+import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
+from .agent import is_answering
 from .auth import require_authenticated
+from .. import chat_drafts, chat_names
 from ..database import get_db
-from ..models.entities import ChatConversation
+from ..models.entities import ChatConversation, utcnow
 from ..models.scenario import ScenarioConfiguration
 from ..models.user import User
 
 router = APIRouter(prefix="/conversations", tags=["Conversations"])
 
+# During a deploy the old API process can still be finishing a reply that this one doesn't
+# know about, so a chat changed this recently still counts as being answered.
+ANSWERING_ELSEWHERE_FOR = timedelta(minutes=5)
+
 
 class ConversationCreate(BaseModel):
     title: str = Field(min_length=1, max_length=160)
+
+
+MAX_SCHEMA_SOURCE_BYTES = 2_000_000
+
+
+class SchemaSource(BaseModel):
+    """Table structure attached in the chat box (a saved connection or pasted DDL)."""
+
+    name: str = Field(min_length=1, max_length=160)
+    schemas: dict[str, dict[str, Any]] = Field(max_length=200)
 
 
 class ConversationUpdate(BaseModel):
@@ -26,6 +44,8 @@ class ConversationUpdate(BaseModel):
     messages: list[dict[str, Any]] | None = None
     runs: list[dict[str, Any]] | None = None
     scenario_draft: ScenarioConfiguration | None = Field(default=None, alias="scenarioDraft")
+    # Sent as null to detach the tables; left out to keep them.
+    schema_source: SchemaSource | None = Field(default=None, alias="schemaSource")
 
 
 def _owned_conversation(db: Session, conversation_id: str, user: User) -> ChatConversation:
@@ -55,7 +75,11 @@ def list_conversations(
         .limit(limit)
         .all()
     )
-    return [conversation.to_dict(include_content=False) for conversation in conversations]
+    started = chat_names.started_when_shared(db, user.id)
+    return [
+        {**conversation.to_dict(include_content=False), "startedAt": started.get(conversation.id)}
+        for conversation in conversations
+    ]
 
 
 @router.post("", status_code=201)
@@ -83,7 +107,14 @@ def get_conversation(
     db: Session = Depends(get_db),
     user: User = Depends(require_authenticated),
 ):
-    return _owned_conversation(db, conversation_id, user).to_dict()
+    record = _owned_conversation(db, conversation_id, user)
+    conversation = record.to_dict()
+    # Whether a reply to the last message may still come: this process is writing one, or the
+    # chat changed so recently that another process (an older version mid-deploy) may be.
+    updated = record.updated_at.replace(tzinfo=None) if record.updated_at else None
+    recent = updated is not None and utcnow().replace(tzinfo=None) - updated < ANSWERING_ELSEWHERE_FOR
+    conversation["answering"] = is_answering(conversation_id) or recent
+    return conversation
 
 
 @router.put("/{conversation_id}")
@@ -105,10 +136,37 @@ def update_conversation(
         if conversation.scenario_draft != draft:
             conversation.scenario_draft = draft
             conversation.draft_version = (conversation.draft_version or 0) + 1
-    conversation.updated_at = datetime.now(timezone.utc)
+    if "schema_source" in request.model_fields_set:
+        source = request.schema_source.model_dump() if request.schema_source else None
+        if source and len(json.dumps(source)) > MAX_SCHEMA_SOURCE_BYTES:
+            raise HTTPException(status_code=413, detail="These tables are too large to keep with the chat. Attach fewer tables.")
+        conversation.schema_source = source
+    if request.model_fields_set <= {"title"}:
+        # A rename is no activity: keep the time (and so the place in the list), past the column's onupdate.
+        flag_modified(conversation, "updated_at")
+    else:
+        conversation.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(conversation)
     return conversation.to_dict(include_content=False)
+
+
+@router.put("/{conversation_id}/drafts/{draft_id}")
+def replace_draft(
+    conversation_id: str,
+    draft_id: str,
+    scenario: ScenarioConfiguration,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_authenticated),
+):
+    """Replace one of the chat's scenarios, e.g. to undo the evaluation changes the agent made."""
+    conversation = _owned_conversation(db, conversation_id, user)
+    if not any(entry["draftId"] == draft_id for entry in chat_drafts.stored(conversation)):
+        raise HTTPException(status_code=404, detail="This chat has no such scenario")
+    chat_drafts.save(db, conversation, draft_id, scenario.model_dump(by_alias=True))
+    conversation.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return {"draftId": draft_id, "scenario": scenario.model_dump(by_alias=True)}
 
 
 @router.delete("/{conversation_id}", status_code=204)

@@ -1,0 +1,104 @@
+---
+title: Custom generators
+description: Write a Python function that fills a column, for totals, fixed distributions, values computed from other columns, or data from earlier tables.
+---
+
+import { Aside, CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+A custom generator is a Python function that fills one column. Use one when a value follows a rule the model shouldn't guess: a total that must add up, statuses in fixed proportions, or a value built from other columns.
+
+## Write and register a generator
+
+A generator takes the row and the column name and returns the value for that row:
+
+```python
+import random
+
+def order_status(row, col_name):
+    return random.choices(
+        ["Pending", "Shipped", "Delivered", "Cancelled"],
+        weights=[0.1, 0.2, 0.65, 0.05],
+    )[0]
+
+def total_with_tax(row, col_name):
+    return round(row["subtotal"] * 1.08, 2)
+```
+
+Register generators by table name, then column name:
+
+```python
+results = generator.generate_for_schemas(
+    schemas=schemas,
+    custom_generators={
+        "Order": {
+            "status": order_status,
+            "total": total_with_tax,
+        },
+    },
+)
+```
+
+A short rule fits in a lambda:
+
+```python
+custom_generators = {
+    "Customer": {"loyalty_tier": lambda row, col: random.choice(["Bronze", "Silver", "Gold"])},
+}
+```
+
+It works the same when a schema is a SQLAlchemy model: use the key you gave that model in `schemas`.
+
+## How generators run
+
+1. The model (or code-gen) makes the whole table first, including the columns you have generators for.
+2. Syda then runs your generators in the order you listed them, once per row. Each one replaces the column's values.
+3. The `row` is a pandas Series with every column of that row. It already holds the values of generators that ran before, so `total` above can read a `subtotal` another generator set.
+
+The column must be in the schema. Generators for columns that aren't there are skipped.
+
+<Aside type="caution">
+If a generator raises an error, Syda prints it and keeps the model's values for that column. Watch the output for `Error applying custom generator`.
+</Aside>
+
+## Read earlier tables
+
+Add a third argument, `parent_dfs`, to get the tables made before this one, as a dict of DataFrames keyed by table name:
+
+```python
+def unit_price(row, col_name, parent_dfs=None):
+    products = parent_dfs["Product"]
+    match = products[products["id"] == row["product_id"]]
+    return float(match["price"].iloc[0]) if len(match) else None
+
+custom_generators = {"OrderItem": {"unit_price": unit_price}}
+```
+
+Here `unit_price` copies the price of the product each line points at. Make sure the parent is made first: it is when there is a foreign key to it; otherwise add `__depends_on__` to the schema. See [Link tables](../relationships/#make-a-table-later-without-a-key).
+
+<Aside type="caution">
+With `output_dir`, finished tables are written to disk and only the columns that foreign keys point at stay in memory. A table no foreign key points at stays as an empty DataFrame. In the example, `Product.price` would be missing. Run without `output_dir`, or read the parent's CSV inside the generator.
+</Aside>
+
+## Ready-made values as generators
+
+`syda.ready_made.generator()` gives you a generator that fills a column from real reference data, such as `us_address.city` or `npi.number`. See [Ready-made values](../ready-made-values/#use-one-in-your-own-code).
+
+## When to use something else
+
+| You want | Use |
+|----------|-----|
+| A realistic city, ZIP, name, email, NPI or ICD-10 code | A [ready-made generator](../ready-made-values/) in the schema |
+| Values copied from a parent row | A [foreign key](../relationships/) to that column |
+| Children that belong to the right parent, totals that add up across tables, dates in order | A [scenario](../scenarios/) with checks |
+| Free text that reads well | A `description` and a prompt, and let the model write it |
+
+## Example on GitHub
+
+The [retail example](https://github.com/syda-ai/syda/tree/main/examples/structured_and_unstructured/retail_yml) computes tax and totals for receipts and builds item lists from earlier tables.
+
+## Next
+
+<CardGrid>
+  <LinkCard title="Ready-made values" description="Real places, people and codes." href="../ready-made-values/" />
+  <LinkCard title="Large datasets" description="Code-gen mode and the code cache." href="../large-datasets/" />
+</CardGrid>

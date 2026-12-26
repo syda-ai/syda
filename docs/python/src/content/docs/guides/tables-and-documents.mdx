@@ -1,0 +1,137 @@
+---
+title: Tables and documents together
+description: Generate tables and documents in one run, with each document showing the same names, dates and amounts as the rows it belongs to.
+---
+
+import { Aside, CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+A document is most useful when it matches your data: the enrollment letter names a patient who is in `patient.csv`, with the same date of birth. You get this by giving the document table foreign keys to the tables it draws from, and generating everything in one call.
+
+## How a document picks up table values
+
+A document table is an ordinary table with a [template](../documents/). Its foreign keys work like any other:
+
+- Syda makes the parent tables first.
+- Each foreign key column copies a value from a parent row.
+- All foreign keys to the same parent come from the **same parent row**, so `patient_name` and `date_of_birth` belong to one patient.
+- The model fills the other fields, such as the letter's body text.
+
+The foreign key can point at any column, not only an ID. Point at `patient_name` to put the name itself in the document.
+
+## Example: patients and enrollment letters
+
+```python title="letters.py"
+import os
+from syda import SyntheticDataGenerator, ModelConfig
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+schemas = {
+    "patient": {
+        "patient_id": {"type": "integer", "primary_key": True},
+        "patient_name": {"type": "text", "description": "Full name"},
+        "date_of_birth": {"type": "date", "description": "Adults aged 25 to 80"},
+        "gender": {"type": "text", "enum": ["F", "M"]},
+    },
+    "EnrollmentLetter": {
+        "__template__": True,
+        "__description__": "Health plan enrollment confirmation letter",
+        "__template_source__": os.path.join(HERE, "templates", "enrollment_letter.html"),
+        "__input_file_type__": "html",
+        "__output_file_type__": "pdf",
+        "__foreign_keys__": {
+            "patient_name": ["patient", "patient_name"],
+            "date_of_birth": ["patient", "date_of_birth"],
+        },
+        "patient_name": {"type": "text", "description": "Member full name"},
+        "date_of_birth": {"type": "date", "description": "Member date of birth"},
+        "member_id": {"type": "text", "description": "Member ID, format MBR-XXXXXX"},
+        "plan_name": {"type": "text", "description": "Plan name, e.g. HealthFirst Gold PPO"},
+        "effective_date": {"type": "date", "description": "Plan start date"},
+    },
+}
+
+generator = SyntheticDataGenerator(
+    model_config=ModelConfig(provider="anthropic", model_name="claude-haiku-4-5-20251001")
+)
+results = generator.generate_for_schemas(
+    schemas=schemas,
+    sample_sizes={"patient": 10, "EnrollmentLetter": 3},
+    output_dir="output",
+)
+```
+
+The output folder then holds both, next to the run report and `.syda_cache/` folder that every run with `output_dir` writes:
+
+```text
+output/
+├── patient.csv
+└── EnrollmentLetter/
+    ├── document_1.pdf
+    ├── document_2.pdf
+    └── document_3.pdf
+```
+
+Each letter names a patient from `patient.csv`, with that patient's date of birth.
+
+## Draw from several tables
+
+A document can have foreign keys to several parents. Each parent gets its own row choice:
+
+```python
+"ClinicalNote": {
+    "__template__": True,
+    "__template_source__": os.path.join(HERE, "templates", "clinical_note.html"),
+    "__input_file_type__": "html",
+    "__output_file_type__": "pdf",
+    "__foreign_keys__": {
+        "patient_name": ["patient", "patient_name"],
+        "date_of_birth": ["patient", "date_of_birth"],
+        "provider_name": ["provider", "provider_name"],
+        "specialty": ["provider", "specialty"],
+        "diagnosis_code": ["diagnosis", "diagnosis_code"],
+        "visit_date": ["diagnosis", "visit_date"],
+    },
+    # ...one field for each placeholder
+}
+```
+
+<Aside type="note">
+Each parent is picked on its own. In this example the diagnosis row is not tied to the patient row, so a note can show a diagnosis that belongs to another patient in `diagnosis.csv`. When every value must come from one chain of records, use a [scenario](../scenarios/), which keeps each instance's rows together.
+</Aside>
+
+## Build lists and totals with custom generators
+
+Some document fields need more than one value, such as the items on a receipt. Mark the field as an `array` and fill it with a [custom generator](../custom-generators/) that reads earlier tables through `parent_dfs`:
+
+```python
+def receipt_items(row, col_name, parent_dfs=None):
+    products = parent_dfs["Product"]
+    picked = products.sample(3)
+    return [
+        {"product_name": p["name"], "quantity": 1, "unit_price": float(p["price"])}
+        for _, p in picked.iterrows()
+    ]
+
+results = generator.generate_for_schemas(
+    schemas=schemas,
+    custom_generators={"Receipt": {"items": receipt_items}},
+)
+```
+
+Add `__depends_on__: [Product]` to the receipt schema so `Product` is made first. Then loop over the list in the template with `{% for item in items %}`.
+
+`parent_dfs` always holds every row and column of the earlier tables. With `output_dir`, finished tables are kept small in memory, and one your generator reads is loaded back from its file for that table.
+
+## Full examples
+
+- [Healthcare claims](../../examples/healthcare-claims/): five tables and four document types, including clinical notes and explanations of benefits.
+- [Retail receipts](https://github.com/syda-ai/syda/tree/main/examples/structured_and_unstructured/retail_yml): YAML schemas with a receipt template and item lists.
+- [CRM proposals and contracts](https://github.com/syda-ai/syda/tree/main/examples/structured_and_unstructured/crm_sqlalchemy): SQLAlchemy template models.
+
+## Next
+
+<CardGrid>
+  <LinkCard title="Make documents" description="Template keys and Jinja2." href="../documents/" />
+  <LinkCard title="Custom generators" description="Your own code for any column." href="../custom-generators/" />
+</CardGrid>

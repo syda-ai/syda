@@ -1,6 +1,7 @@
 """Database-owned queue, execution leases, and attempt-fenced updates."""
 import logging
 import os
+import re
 import uuid
 import httpx
 from datetime import datetime, timedelta, timezone
@@ -175,19 +176,72 @@ def retryable(error):
     return False
 
 
+def provider_refusal(error):
+    """A message for people when the AI provider refused a request, else None.
+
+    Only the provider's own structured error message is used (never the exception text,
+    which can quote a request), with addresses and anything key-like taken out.
+    """
+    seen = set()
+    while error is not None and id(error) not in seen and len(seen) < 8:
+        seen.add(id(error))
+        code, body = getattr(error, "status_code", None), getattr(error, "body", None)
+        if isinstance(code, int) and 400 <= code < 500 and code != 429:
+            if code in (401, 403):
+                return f"The AI provider didn't accept the saved key (HTTP {code}). Check it under Connections → AI models."
+            detail = body.get("error", body) if isinstance(body, dict) else None
+            message = detail.get("message") if isinstance(detail, dict) else None
+            if not isinstance(message, str) or not message.strip():
+                return f"The AI provider refused a request (HTTP {code})."
+            message = re.sub(r"https?://\S+", "", message)
+            message = re.sub(r"\b[\w-]*(?:key|token|secret|sk-)[\w-]*\b|\b[A-Za-z0-9_-]{24,}\b", "…", message, flags=re.I)
+            message = " ".join(message.split())[:240].rstrip(" .")
+            return f"The AI provider refused a request (HTTP {code}): {message}."
+        error = error.__cause__ or error.__context__
+    return None
+
+
+def _status_codes(error):
+    seen = set()
+    while error is not None and id(error) not in seen and len(seen) < 8:
+        seen.add(id(error))
+        code = getattr(error, "status_code", None)
+        if isinstance(code, int):
+            yield code
+        error = error.__cause__ or error.__context__
+
+
+def run_failure(error, stage, job_id):
+    """What a failed run says: what went wrong in plain words, never an exception's name or text."""
+    public = getattr(error, "public_message", None) or provider_refusal(error)
+    if public:
+        return public
+    if isinstance(error, MemoryError):
+        return "The run ran out of memory. Try fewer instances, or fewer columns per table."
+    if 429 in set(_status_codes(error)):
+        return "The AI provider kept turning requests away because of its rate limit or quota. Try again in a few minutes."
+    if retryable(error):
+        return "The AI provider didn't answer after several tries. Try again in a few minutes."
+    table = re.match(r"Generating (.+?) records", stage or "")
+    what = f"generating the {table.group(1)} table" if table else "generating this run"
+    return f"Something went wrong while {what}. Try again; if it keeps happening, report run {str(job_id)[:8]}."
+
+
 def fail_attempt(job_id, token, error):
     with database.SessionLocal() as db:
         job = db.get(JobRecord, job_id)
         if not job or job.attempt_token != token or job.status not in ACTIVE:
             return
         retry = retryable(error) and job.attempt_count < MAX_ATTEMPTS
+        # Only errors written for users (e.g. a document that failed to render)
+        # reach the UI; anything else may quote a provider response or secret.
         delay = min(60, 5 * 2 ** (job.attempt_count - 1))
         db.query(JobRecord).filter(
             JobRecord.id == job_id, JobRecord.attempt_token == token,
             JobRecord.status.in_(ACTIVE),
         ).update({
             JobRecord.status: "queued" if retry else "failed",
-            JobRecord.current_stage: "Temporary provider failure; waiting to retry" if retry else f"Generation failed ({type(error).__name__})",
+            JobRecord.current_stage: "Temporary provider failure; waiting to retry" if retry else run_failure(error, job.current_stage, job_id),
             JobRecord.retry_at: now() + timedelta(seconds=delay) if retry else None,
             JobRecord.next_dispatch_at: now() + timedelta(seconds=delay) if retry else None,
             JobRecord.attempt_token: None, JobRecord.download_url: None,

@@ -1,0 +1,138 @@
+---
+title: Install
+description: Install the syda package, add the MCP extra if you need it, and give Syda an API key for your AI provider.
+---
+
+import { Steps, Tabs, TabItem, Aside } from "@astrojs/starlight/components";
+
+Install the `syda` package from PyPI and tell it which AI provider to use. After this page you can run the [quickstart](../quickstart/).
+
+## Requirements
+
+- Python 3.10 or newer.
+- An API key for one AI provider (Anthropic, OpenAI, Azure OpenAI, Gemini or Grok), or a local OpenAI-compatible server such as Ollama.
+
+## Install the package
+
+<Steps>
+
+1. Create and turn on a virtual environment:
+
+   ```bash
+   python -m venv .venv
+   source .venv/bin/activate   # Windows: .venv\Scripts\activate
+   ```
+
+2. Install Syda:
+
+   ```bash
+   pip install syda
+   ```
+
+3. Check that the command-line tool works:
+
+   ```bash
+   syda version
+   ```
+
+</Steps>
+
+The install gives you the Python library and two commands: `syda` (the [command-line tool](../reference/cli/)) and `syda-mcp` (the [MCP server](../reference/mcp-server/)). `syda-mcp` only runs once you add the `mcp` extra below.
+
+### Extras
+
+| Extra | Install | Adds |
+|-------|---------|------|
+| `mcp` | `pip install "syda[mcp]"` | The MCP server for Claude Desktop, Cursor and Windsurf. |
+
+### Documents need two system libraries
+
+Making PDF and HTML documents uses [WeasyPrint](https://doc.courtbouillon.org/weasyprint/stable/first_steps.html) and `python-magic`. Both need libraries from your operating system:
+
+<Tabs syncKey="os">
+  <TabItem label="macOS">
+    ```bash
+    brew install pango libmagic
+    ```
+  </TabItem>
+  <TabItem label="Debian / Ubuntu">
+    ```bash
+    sudo apt install libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 libmagic1
+    ```
+  </TabItem>
+  <TabItem label="Windows">
+    Follow the WeasyPrint install guide linked above. For libmagic, see the
+    [python-magic install notes](https://github.com/ahupp/python-magic#installation).
+  </TabItem>
+</Tabs>
+
+You only need these for [documents](../guides/documents/). Tables work without them.
+
+## Set your API key
+
+Syda reads the key from an environment variable. Set the one for your provider:
+
+| Provider | `provider` value | Environment variable |
+|----------|------------------|----------------------|
+| Anthropic | `anthropic` | `ANTHROPIC_API_KEY` |
+| OpenAI | `openai` | `OPENAI_API_KEY` |
+| Azure OpenAI | `azureopenai` | `AZURE_OPENAI_API_KEY` |
+| Google Gemini | `gemini` | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) |
+| xAI Grok | `grok` | `GROK_API_KEY` |
+| OpenAI-compatible (Ollama and others) | `openai_compatible` | none: pass `base_url` and `api_key` in `extra_kwargs` |
+
+<Tabs syncKey="os">
+  <TabItem label="macOS">
+    ```bash
+    export ANTHROPIC_API_KEY="sk-ant-..."
+    ```
+  </TabItem>
+  <TabItem label="Debian / Ubuntu">
+    ```bash
+    export ANTHROPIC_API_KEY="sk-ant-..."
+    ```
+  </TabItem>
+  <TabItem label="Windows">
+    ```powershell
+    $env:ANTHROPIC_API_KEY = "sk-ant-..."
+    ```
+  </TabItem>
+</Tabs>
+
+### Or keep keys in a `.env` file
+
+Put the key in a file named `.env` in your project folder:
+
+```bash title=".env"
+ANTHROPIC_API_KEY=sk-ant-...
+```
+
+The `syda` command and the MCP server read `.env` from the current folder (or a folder above it) on their own. In your own Python code, load it first. `python-dotenv` comes with Syda:
+
+```python
+from dotenv import load_dotenv
+
+load_dotenv()
+```
+
+<Aside type="caution">
+Add `.env` to your `.gitignore` so the key never ends up in your repository.
+</Aside>
+
+### Or pass the key in code
+
+```python
+from syda import SyntheticDataGenerator, ModelConfig
+
+generator = SyntheticDataGenerator(
+    model_config=ModelConfig(provider="openai", model_name="gpt-5.4-mini"),
+    openai_api_key="sk-...",
+)
+```
+
+The generator also takes `anthropic_api_key`, `gemini_api_key` and `grok_api_key`. For Azure OpenAI and OpenAI-compatible servers, put the key in `extra_kwargs={"api_key": "..."}`. See [Choose a model](../guides/models/).
+
+## Next
+
+- [Quickstart](../quickstart/): make your first dataset.
+- [Choose a model](../guides/models/): settings for each provider.

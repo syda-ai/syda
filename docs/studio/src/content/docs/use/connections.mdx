@@ -1,0 +1,102 @@
+---
+title: Connections
+description: Connect AI providers, company gateways, local models and databases to Syda Studio. Keys and passwords are stored encrypted per account.
+---
+
+import { Steps, Aside } from "@astrojs/starlight/components";
+
+**Connections** are the outside services Studio uses: **AI models** to draft scenarios and write data, and **databases** to read table structure from and export data to. Open them with **Connections & settings** at the bottom of the sidebar. Each account has its own connections; nobody else on the server can see or use them.
+
+## AI models
+
+![The AI models card with Anthropic connected](../../../assets/screens/connections.webp)
+
+The **AI models** card lists the providers Studio supports, each **Connected** or **Not connected**:
+
+| Provider | Model picked first when you connect |
+| :--- | :--- |
+| OpenAI | `gpt-4o-mini` |
+| Anthropic | `claude-sonnet-5-5` |
+| Google Gemini | `gemini-2.5-flash` |
+| xAI | `grok-4` |
+| Azure OpenAI | your deployment |
+| Other compatible API | any service with an OpenAI-compatible API, such as Ollama, vLLM or LM Studio |
+
+Studio picks the model in this table first if the provider lists it; you can choose another. The line at the top says which provider and model chats use. Switch between connected models with the [model menu in the chat box](../chat/#choose-the-model).
+
+### Connect a provider
+
+<Steps>
+
+1. Choose **Connect** next to the provider. Or choose **Add by API key**, paste a key, and let **Detect provider** work out whose it is.
+2. Paste your **API key** (`sk-ant-...`, `sk-...` and so on).
+3. Choose **Verify connection**. Studio checks the key with the provider and lists its models.
+4. Pick a model and choose **Save and use this model**.
+
+</Steps>
+
+Your key is encrypted and never shown again. To change a connection, choose **Edit**; leave the key empty to keep the saved one. **Remove** deletes it. Runs that already started keep the provider they started with.
+
+### Advanced options
+
+Open **Advanced options** in the connect form for models you don't reach directly with a provider key:
+
+- **Custom base URL (optional)**: a company AI gateway or proxy (LiteLLM, Portkey, Kong or your own) that accepts the same requests as the provider. For OpenAI, include `/v1` (`https://gateway.example.com/v1`). For Anthropic and Gemini, give the root the API paths are added to (`https://gateway.example.com`).
+- **Custom headers (optional)**: up to 10, for gateway sign-in or routing, such as `x-portkey-api-key`. Values are encrypted like keys; only their names are shown again. With headers, the API key is optional.
+- **Endpoint URL** and **API version** for Azure OpenAI, or **Base URL** for another compatible API.
+- **Timeout (s)**, **Retries**, **Temperature** and **Top P**, sent with every request.
+
+For a fine-tuned model, a gateway alias or an Azure deployment, choose **Other model name…** in the model list and type the name. Studio checks a name that isn't in the provider's list with one short test request before saving it.
+
+### A model on the same computer
+
+Inside Studio's containers, `localhost` means the Studio server, not your computer. To reach a model server on the machine that runs Studio, use `host.docker.internal`. For a local [Ollama](https://ollama.com/):
+
+1. Choose **Connect** next to **Other compatible API**.
+2. Enter any API key of at least 3 characters (Ollama ignores it) and the base URL `http://host.docker.internal:11434/v1`.
+3. Verify, then pick the model.
+
+On Linux, the model server must listen on more than `127.0.0.1` (for Ollama, set `OLLAMA_HOST=0.0.0.0`, and firewall the port from other machines). This needs private network access, which is on by default; see [Security](../../self-host/security/#outbound-connections).
+
+<Aside type="note">
+Small local models are much slower than hosted ones. A chat reply can take several minutes.
+</Aside>
+
+## Databases
+
+Studio works with **PostgreSQL**, **MySQL**, **Oracle** and **SQL Server**. It reads table structure, comments and approximate table sizes, not your records, unless you turn on example values.
+
+### Add a database
+
+<Steps>
+
+1. Under **Databases**, choose **Add database**.
+2. Pick the **Database type**, then fill in **Host**, **Port**, **Database / service name**, **Username** and **Password**. **Connection name** is optional. The host must be reachable from the Studio server, not just from your computer.
+3. Optionally tick **Use example values from this database**. See below.
+4. Choose **Test & save**. Studio connects, counts the tables and saves the connection.
+
+</Steps>
+
+The password is stored encrypted and never shown again.
+
+Each saved database has **Edit**, **View tables** and **Remove**. **View tables** shows the structure; **Use schema in new chat** starts a chat with it attached. In any chat, the **Database** menu in the chat box lists your saved databases.
+
+### Example values
+
+With **Use example values from this database** on, Studio also reads the values of short-list columns, such as status or plan codes, so generated data uses your real codes. It reads at most 30 values per column and skips columns that look personal (names, emails, addresses, IDs, notes). It is off by default.
+
+### Paste DDL instead
+
+If Studio can't reach your database, choose **Paste DDL**. Pick the **Database type** and paste `CREATE TABLE` statements, for example from `pg_dump --schema-only`, `mysqldump --no-data`, SQL Developer, or SSMS "Script Table as". Choose **Read schema**. Studio parses the script and never runs it. Scripts can be up to 2 MB.
+
+### Exporting
+
+[Export to database](../runs/#export-to-a-database) on a run page writes the generated tables into a saved connection. Use a database user that may create tables and insert rows, and delete rows if you choose **Replace table**.
+
+## When a connection fails
+
+- **"This address isn't allowed on this server."** The server's administrator has blocked private network addresses, or the address is never allowed (such as a cloud metadata address). See [Security](../../self-host/security/#outbound-connections).
+- **An error about `localhost`.** Use `host.docker.internal` for a service on the machine that runs Studio.
+- **"The … driver is not installed on the server."** Ask the administrator to install the database driver in the Studio image.
+
+More fixes are on [Troubleshooting](../../self-host/troubleshooting/).

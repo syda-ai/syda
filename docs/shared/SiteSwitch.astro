@@ -1,0 +1,8 @@
+---
+// Header: a link to the other Syda docs site, then the usual social icons.
+import Default from "@astrojs/starlight/components/SocialIcons.astro";
+const target = import.meta.env.SYDA_OTHER_LABEL;
+const href = import.meta.env.SYDA_OTHER_URL;
+---
+{href && <a class="syda-site-switch" href={href}>{target} <span aria-hidden="true">→</span></a>}
+<Default />

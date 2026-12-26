@@ -1,0 +1,139 @@
+---
+title: Extensions
+description: Add API routes, database tables, pages, sidebar links and event handlers to Syda Studio without changing its code.
+---
+
+import { Steps, Aside } from "@astrojs/starlight/components";
+
+An **extension** adds features to Studio without changing Studio's code. It can add API routes, database tables, pages, sidebar links and components in a few named places, and it can react to events such as a new account or a finished run. Studio runs the same without any extension installed.
+
+A working example lives in [`platform/examples/extensions/hello`](https://github.com/syda-ai/syda/tree/main/platform/examples/extensions/hello): a page that greets you and counts your finished runs.
+
+<Aside type="caution">
+Extensions run inside Studio with its full permissions, including the database. Install only extensions you trust.
+</Aside>
+
+## Install one
+
+<Steps>
+
+1. From the repository root, copy the extension into your checkout. Its name is the folder name:
+
+   ```bash
+   platform/scripts/install-extension.sh path/to/my_extension
+   ```
+
+2. Rebuild and restart:
+
+   ```bash
+   cd platform
+   docker compose up -d --build
+   ```
+
+</Steps>
+
+The script copies the extension's `backend/` folder to `platform/backend/extensions/<name>/` and its `frontend/` folder to `platform/frontend/app/extensions/<name>/`. Git ignores both, so your checkout stays clean. To remove an extension, delete those two folders and rebuild.
+
+For local development, run the script, then restart the backend and the frontend dev server.
+
+## Layout
+
+```text
+my_extension/
+├── backend/                  # a Python package
+│   ├── __init__.py           # defines register(studio)
+│   ├── requirements.txt      # optional: extra packages, installed in the image
+│   └── migrations/           # optional: Alembic revisions for its own tables
+└── frontend/
+    ├── extension.tsx         # sidebar links and slot components
+    ├── routes.ts             # optional: extra pages
+    └── my-page.tsx
+```
+
+The name must be lowercase letters, digits or `_`, start with a letter, and be up to 40 characters.
+
+## Backend
+
+Studio imports each package in `platform/backend/extensions/` when it starts and calls its `register(studio)`. Installed Python packages can also register through the `syda_studio.extensions` entry point group.
+
+```python title="backend/__init__.py"
+from pathlib import Path
+from fastapi import APIRouter
+
+router = APIRouter(prefix="/my-extension")
+
+@router.get("")
+def summary():
+    return {"ok": True}
+
+def register(studio):
+    studio.add_router(router)                      # served at /api/my-extension, signed-in users only
+    studio.add_feature("my-extension")             # listed at GET /api/features
+    studio.add_migrations(Path(__file__).parent / "migrations")
+    studio.on("job.finished", lambda job_id, user_id, status: ...)
+```
+
+| Call | What it does |
+| :--- | :--- |
+| `add_router(router, authenticated=True)` | Serves a FastAPI router under `/api`. Pass `authenticated=False` only for routes that must work signed out. |
+| `add_feature(name)` | Lists a feature at `GET /api/features` (signed-in users), so pages can show or hide things. |
+| `add_migrations(folder)` | Runs the Alembic revisions in `folder` after Studio's own, on every start. They use their own version table, `alembic_version_<name>`, so removing the extension leaves Studio's schema alone. Start with `down_revision = None`. |
+| `on(event, handler)` | Calls `handler(**arguments)` when Studio announces `event`. |
+
+### Events
+
+| Event | Arguments | When |
+| :--- | :--- | :--- |
+| `user.registered` | `user` | After a new account is created. |
+| `job.before_create` | `db`, `user`, `scenario`, `total_rows` | Before a run is queued, inside its transaction. Raise an `HTTPException` to refuse the run; its message is shown to the person. `total_rows` is `None` when no row limit is set. |
+| `job.finished` | `job_id`, `user_id`, `status` | When a run ends as `complete` or `failed`, not when it is queued for a retry. Runs in the worker. |
+
+An error in a `job.before_create` handler stops the run. Errors in other handlers are logged and never break the action that triggered them.
+
+`job.before_create` is the place for your own usage rules, such as a monthly quota per account.
+
+Extension code can use Studio's modules, for example `app.database`, `app.models.user.User` and `app.api.auth.require_authenticated`. Import them inside your package; don't import `app.main`.
+
+If an extension fails to import or register, Studio stops with a message naming it, rather than running without it.
+
+## Frontend
+
+Studio builds every `app/extensions/<name>/extension.tsx` into the app:
+
+```tsx title="frontend/extension.tsx"
+import { Sparkles } from "lucide-react";
+import type { StudioExtension } from "~/lib/extensions";
+
+const extension: StudioExtension = {
+  name: "my_extension",
+  nav: [{ to: "/my-page", label: "My page", icon: Sparkles }],
+  slots: {
+    "run.actions": ({ jobId, status }) => status === "complete" ? <MyButton jobId={jobId} /> : null,
+  },
+};
+export default extension;
+```
+
+Sidebar links from `nav` appear under **Connections & settings**.
+
+`routes.ts` adds pages. Paths are relative to the site root; files are relative to the extension folder. Pages show inside the signed-in Studio layout unless you set `studio: false`.
+
+```ts title="frontend/routes.ts"
+import type { ExtensionRoute } from "~/routes";
+export default [{ path: "my-page", file: "my-page.tsx" }] satisfies ExtensionRoute[];
+```
+
+### Slots
+
+Slots are the places where extensions can add components:
+
+| Slot | Where | Props |
+| :--- | :--- | :--- |
+| `connections.end` | End of the Connections page | none |
+| `run.actions` | Next to a run's **Download dataset** button | `jobId`, `status`, `filesAvailable` |
+
+Frontend extensions can import Studio's components (`~/components/...`) and any package Studio already depends on. They can't add npm packages.
+
+## Test
+
+`platform/backend/tests/test_extensions.py` loads the example extension and checks its route, table, events and feature flag, and that Studio refuses to start with a broken extension. Use it as a model for your own tests.
