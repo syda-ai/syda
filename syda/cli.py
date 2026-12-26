@@ -36,7 +36,7 @@ PROVIDER_ENV_VARS = {
 
 DEFAULT_MODELS = {
     "anthropic": "claude-haiku-4-5-20251001",
-    "openai": "gpt-5-mini",
+    "openai": "gpt-5.4-mini",
     "gemini": "gemini-flash-latest",
     "grok": "grok-4.3",
     "openai_compatible": "llama3",

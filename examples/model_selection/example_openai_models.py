@@ -35,7 +35,7 @@ print("--------------Testing openai gpt-5----------------")
 sample_sizes={'Patient': 15, 'Claim': 15}
 model_config = ModelConfig(
     provider="openai",
-    model_name="gpt-5",
+    model_name="gpt-5.5",
     temperature=0.7,
     max_completion_tokens=16000  # Larger value for more complete responses
 )
@@ -46,7 +46,7 @@ output_dir = os.path.join(
         os.path.dirname(os.path.abspath(__file__)),
         "output",
         "test_openai_models",
-        "gpt-5"
+        "gpt-5.5"
 )
 # Generate and save to CSV
 results = generator.generate_for_schemas(
@@ -58,10 +58,10 @@ results = generator.generate_for_schemas(
 print(f"Data saved to {output_dir}")
 
 
-print("--------------Testing openai gpt-5-pro----------------")
+print("--------------Testing openai gpt-5.5-pro----------------")
 model_config = ModelConfig(
     provider="openai",
-    model_name="gpt-5-pro",
+    model_name="gpt-5.5-pro",
     max_completion_tokens=100000  # Larger value for more complete responses
 )
 
@@ -71,7 +71,7 @@ output_dir = os.path.join(
         os.path.dirname(os.path.abspath(__file__)),
         "output",
         "test_openai_models",
-        "gpt-5-pro"
+        "gpt-5.5-pro"
 )
 sample_sizes={'Patient': 100, 'Claim': 200}
 # Generate and save to CSV
