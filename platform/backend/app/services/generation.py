@@ -864,7 +864,7 @@ def generation_options(scenario) -> tuple[dict, dict]:
     settings["codegen_threshold"] = chosen.codegen_threshold
     if chosen.max_tokens is not None:
         settings["max_tokens"] = min(chosen.max_tokens, cap)
-    for field in ("temperature", "top_p", "top_k", "seed"):
+    for field in ("temperature", "top_p"):
         value = getattr(chosen, field)
         if value is not None:
             settings[field] = value

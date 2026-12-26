@@ -5,7 +5,7 @@ description: Generate a five-table CRM dataset straight from SQLAlchemy model cl
 
 import { Aside } from "@astrojs/starlight/components";
 
-If your app already has SQLAlchemy models, you don't need to write schemas. Pass the model classes to `generate_for_schemas`, keyed by their `__tablename__`, and Syda reads the columns, keys, docstrings and comments.
+If your app already has SQLAlchemy models, you don't need to write schemas. Pass the model classes to `generate_for_sqlalchemy_models` and Syda reads the columns, keys, docstrings and comments.
 
 Source: [`examples/structured_only/example_sqlalchemy_models.py`](https://github.com/syda-ai/syda/blob/main/examples/structured_only/example_sqlalchemy_models.py)
 
@@ -91,14 +91,8 @@ generator = SyntheticDataGenerator(
     )
 )
 
-results = generator.generate_for_schemas(
-    schemas={
-        "customers": Customer,
-        "contacts": Contact,
-        "products": Product,
-        "orders": Order,
-        "order_items": OrderItem,
-    },
+results = generator.generate_for_sqlalchemy_models(
+    sqlalchemy_models=[Customer, Contact, Product, Order, OrderItem],
     prompts={
         "customers": "Diverse customer organizations for a B2B SaaS company, across technology, healthcare and finance.",
         "products": "Software services, support packages and consulting for a cloud software company.",
@@ -115,11 +109,7 @@ results = generator.generate_for_schemas(
 print(results["customers"]["status"].value_counts())
 ```
 
-Key each model by its `__tablename__` (`customers`, not `Customer`), because foreign keys such as `ForeignKey("customers.id")` name tables that way. Prompts, sample sizes and custom generators use the same keys.
-
-<Aside type="caution">
-The source script calls `generate_for_sqlalchemy_models`. That method currently fails with `ValueError: Unsupported schema type: tuple`. Pass the models to `generate_for_schemas` as shown above instead.
-</Aside>
+Results are keyed by each model's `__tablename__` (`customers`, not `Customer`), the names foreign keys such as `ForeignKey("customers.id")` use. Prompts, sample sizes and custom generators use the same names. The models can be in any order; Syda makes parents first.
 
 ## What Syda reads from a model
 

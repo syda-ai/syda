@@ -35,7 +35,7 @@ Column values come from four places:
 3. **Ready-made values.** Some values are hard to invent correctly: a city that matches its ZIP code, a valid NPI, an ICD-10 code with its description. Name a **ready-made generator** for a column (`generator: us_address.city`) and Syda fills it from bundled reference data, with no model call.
 4. **Your own code.** A **custom generator** is a Python function you write for a column, for totals, distributions or anything with a fixed rule.
 
-After the values arrive, Syda tidies them: whole-number primary keys count from 1, repeated values in unique columns get a number added, numbers are kept within `min` and `max`, and text is cut to its maximum length. Foreign key columns are then filled from the parent tables, as the next section explains.
+After the values arrive, Syda tidies them: text is cut to its maximum length, numbers are kept within `min` and `max`, whole-number primary keys count from 1, and repeated values in unique columns get a number added (still within the maximum length). Foreign key columns are then filled from the parent tables, as the next section explains.
 
 More: [Large datasets](../guides/large-datasets/), [Ready-made values](../guides/ready-made-values/), [Custom generators](../guides/custom-generators/).
 

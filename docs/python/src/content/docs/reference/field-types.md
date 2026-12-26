@@ -43,8 +43,8 @@ sku:
 
 | Constraint | Applies to | Shorthand next to `type` | What Syda does |
 |------------|-----------|:---:|----------------|
-| `primary_key` | any | yes | Asks for unique values. Whole-number keys (`integer`, `int`, `number`, `float`) are numbered 1, 2, 3… in each table. Other keys get a numbered suffix if any repeat. |
-| `unique` | any | yes | Asks for unique values. If any repeat, every value in the column is cut to its first 20 characters and given `_` and its row number, counting from 0 (`dup_0`, `dup_1`). |
+| `primary_key` | any | yes | Asks for unique values. Whole-number keys (`integer`, `int`, `number`, `float`) are numbered 1, 2, 3… in each table. Other keys are made unique as for `unique`. |
+| `unique` | any | yes | Asks for unique values. Each repeat gets `_` and its row number, counting from 0 (`dup_3`), before the `@` in an email, and is shortened to stay within `max_length`; the first copy is kept. Repeated whole numbers move to the next free number. |
 | `not_null` | any | yes | Asks for a value in every row. |
 | `nullable` | any | yes | `false` asks for a value in every row, like `not_null: true`. |
 | `enum` | text, numbers | yes | Asks for one of the listed values. Not enforced; add an `allowed_values` [scenario check](../scenario-format/#checks) when it must hold. Limits [ready-made](../../guides/ready-made-values/) places and countries. |

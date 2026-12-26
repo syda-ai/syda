@@ -121,9 +121,7 @@ results = generator.generate_for_schemas(
 
 Add `__depends_on__: [Product]` to the receipt schema so `Product` is made first. Then loop over the list in the template with `{% for item in items %}`.
 
-<Aside type="caution">
-When you pass `output_dir`, each finished table is written to disk and only the columns that foreign keys point at stay in memory; a table no foreign key points at stays as an empty DataFrame. `parent_dfs` sees those slimmed tables, so in this example `Product` would have no rows. Run without `output_dir`, or read the parent CSV (`output/product.csv`) inside your generator.
-</Aside>
+`parent_dfs` always holds every row and column of the earlier tables. With `output_dir`, finished tables are kept small in memory, and one your generator reads is loaded back from its file for that table.
 
 ## Full examples
 

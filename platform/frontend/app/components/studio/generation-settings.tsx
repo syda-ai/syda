@@ -5,7 +5,7 @@ import { Input } from "~/components/ui/input";
 import { DEFAULT_ROWS_PER_CALL, DEFAULT_THRESHOLD, METHODS, methodSummary, parseSetting, withGeneration } from "~/lib/generation-settings";
 import type { GenerationSettings, ScenarioConfiguration } from "~/lib/studio-types";
 
-type NumberKey = "codegenThreshold" | "rowsPerCall" | "temperature" | "topP" | "topK" | "maxTokens" | "seed";
+type NumberKey = "codegenThreshold" | "rowsPerCall" | "temperature" | "topP" | "maxTokens";
 
 /** A number setting typed freely and saved (clamped) when the field loses focus. Empty means the default. */
 function NumberSetting({ id, label, help, placeholder, min, max, integer = true, value, onCommit }: {
@@ -88,13 +88,11 @@ export function GenerationSettingsEditor({ scenario, onChange }: { scenario: Sce
 
       <fieldset className="flex flex-col gap-3">
         <legend className="mb-1 text-sm font-medium">Model settings</legend>
-        <p className="text-xs text-muted-foreground">Leave empty to use the AI provider's settings from Connections. Some models, such as Claude Sonnet 5.5, ignore temperature, top-p and top-k.</p>
+        <p className="text-xs text-muted-foreground">Leave empty to use the AI provider's settings from Connections. Some models, such as Claude Sonnet 5.5, ignore temperature and top-p.</p>
         <div className="grid gap-4 sm:grid-cols-2">
           <NumberSetting help="0 gives the most predictable values, 1 the most varied." id="gen-temperature" integer={false} label="Temperature" max={1} min={0} onCommit={number("temperature")} placeholder="From connection" value={settings.temperature} />
           <NumberSetting help="Only the likeliest words that add up to this share are used (0 to 1)." id="gen-top-p" integer={false} label="Top-p" max={1} min={0} onCommit={number("topP")} placeholder="From connection" value={settings.topP} />
-          <NumberSetting help="Only the k likeliest words are used. Anthropic and Gemini." id="gen-top-k" label="Top-k" max={500} min={1} onCommit={number("topK")} placeholder="Provider default" value={settings.topK} />
           <NumberSetting help="Longest answer per AI request. The server's own limit still applies." id="gen-max-tokens" label="Max output tokens" max={200_000} min={256} onCommit={number("maxTokens")} placeholder="Server limit" value={settings.maxTokens} />
-          <NumberSetting help="The same seed tends to give the same answers. OpenAI only." id="gen-seed" label="Seed" max={2_147_483_647} min={0} onCommit={number("seed")} placeholder="None" value={settings.seed} />
         </div>
       </fieldset>
     </div>

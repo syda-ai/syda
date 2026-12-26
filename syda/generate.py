@@ -32,6 +32,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import networkx as nx
 from typing import Dict, List, Optional, Callable, Union, Type, Any, Tuple, cast
+from collections.abc import Mapping
 from pydantic import BaseModel, create_model, TypeAdapter, Field, model_validator
 from pydantic_ai import ToolOutput
 from .schemas import ModelConfig
@@ -48,6 +49,43 @@ from .codegen_sandbox import (
 from .run_report import RunReport, TableReport, ColumnReport
 
 _STREAM_THRESHOLD = 10_000  # rows; above this, chunks are written directly to disk when output_dir is set
+
+
+class _GeneratedTables(Mapping):
+    """The tables made so far, complete, as custom generators see them (``parent_dfs``).
+
+    With an output folder, a finished table is written to disk and then slimmed
+    or dropped from memory to keep memory low. Reading such a table here loads
+    it back from its file once, so a generator always gets every row and column.
+    """
+
+    def __init__(self, results: Dict[str, Any], written: set, output_dir: Optional[str], ext: str):
+        self._results = results
+        self._written = written
+        self._output_dir = output_dir
+        self._ext = ext
+        self._loaded: Dict[str, pd.DataFrame] = {}
+
+    def _from_disk(self, name: str) -> bool:
+        return bool(self._output_dir) and name in self._written
+
+    def __getitem__(self, name: str) -> pd.DataFrame:
+        if self._from_disk(name):
+            if name not in self._loaded:
+                path = os.path.join(cast(str, self._output_dir), f"{name.lower()}.{self._ext}")
+                self._loaded[name] = load_dataframe(path)
+            return self._loaded[name]
+        return self._results[name]
+
+    def __iter__(self):
+        yield from self._results
+        yield from (name for name in self._written if name not in self._results and self._from_disk(name))
+
+    def __len__(self) -> int:
+        return sum(1 for _ in self)
+
+    def __contains__(self, name: object) -> bool:
+        return name in self._results or (isinstance(name, str) and self._from_disk(name))
 
 
 def _mark_codegen(fn):
@@ -242,16 +280,12 @@ class SyntheticDataGenerator:
             Dictionary mapping schema names to schema definitions
         """
         schemas = {}
-        
         for model_class in sqlalchemy_models:
-            # Use our SchemaLoader to load the model
-            schema_dict = self.schema_loader.load_schema(model_class)
-            
-            # Determine the table name (either from tablename attribute or class name)  
+            # Keyed by table name (``__tablename__``, else the class name). The model
+            # class itself is passed on: generate_for_schemas loads SQLAlchemy models
+            # directly, so foreign keys and column details are read the same way.
             schema_name = getattr(model_class, "__tablename__", getattr(model_class, "__name__", str(model_class)))
-            schemas[schema_name] = schema_dict
-        # print("schemas", schemas)
-        # exit(0)
+            schemas[schema_name] = model_class
         return schemas
     
     def generate_for_sqlalchemy_models(
@@ -265,6 +299,9 @@ class SyntheticDataGenerator:
         custom_generators: Optional[Dict[str, Dict[str, Callable]]] = None,
         output_format: str = 'csv',
         batch_size: Optional[int] = None,
+        cache_dir: Optional[str] = None,
+        max_workers: Optional[int] = None,
+        generation_mode: Optional[str] = None,
     ) -> Dict[str, pd.DataFrame]:
         """
         Generate synthetic data for multiple relational SQLAlchemy models with automatic 
@@ -278,8 +315,8 @@ class SyntheticDataGenerator:
         2. Calls generate_for_schemas to handle the data generation
         
         Args:
-            sqlalchemy_models: A list of SQLAlchemy model classes, a single SQLAlchemy model class, 
-                    or a string pattern to match class names
+            sqlalchemy_models: A list of SQLAlchemy model classes or a single model class.
+                    Results are keyed by each model's ``__tablename__``.
             prompts: Optional dictionary mapping table names to custom prompts
             sample_sizes: Optional dictionary mapping table names to sample sizes
             output_dir: Optional directory to save files (one per table)
@@ -288,6 +325,7 @@ class SyntheticDataGenerator:
             custom_generators: Optional dictionary specifying custom generators for SQLAlchemy models and columns.
                               Format: {"TableName": {"column_name": generator_function}}
             output_format: Format to use when saving files ('csv' or 'json')
+            batch_size, cache_dir, max_workers, generation_mode: as in generate_for_schemas
             
         Returns:
             Dictionary mapping table names to DataFrames of generated data
@@ -317,6 +355,9 @@ class SyntheticDataGenerator:
             default_prompt=default_prompt,
             output_format=output_format,
             batch_size=batch_size,
+            cache_dir=cache_dir,
+            max_workers=max_workers,
+            generation_mode=generation_mode,
         )
         
     def _process_foreign_keys(
@@ -692,6 +733,7 @@ class SyntheticDataGenerator:
         is_template: bool,
         run_report: Optional["RunReport"],
         generation_mode: Optional[str] = None,
+        written: Optional[set] = None,
     ) -> Tuple[str, "pd.DataFrame", "TableReport", bool]:
         """Generate data for a single table. Thread-safe for parallel execution.
 
@@ -706,8 +748,11 @@ class SyntheticDataGenerator:
         if _eff_mode == 'auto':
             _eff_mode = 'direct' if sample_size <= self.model_config.codegen_threshold else 'codegen'
 
+        # Tables with custom generators are not streamed: streaming skips the
+        # post-processing step where those generators run.
         stream_path: Optional[str] = None
-        if output_dir and sample_size > _STREAM_THRESHOLD and _eff_mode == 'direct':
+        if (output_dir and sample_size > _STREAM_THRESHOLD and _eff_mode == 'direct'
+                and not custom_generators.get(schema_name)):
             stream_path = os.path.join(output_dir, f"{schema_name.lower()}.{ext}")
             os.makedirs(output_dir, exist_ok=True)
             print(f"[syda] Streaming {sample_size:,} rows → {stream_path}")
@@ -778,7 +823,8 @@ class SyntheticDataGenerator:
         schema_custom_generators = custom_generators.get(schema_name, {})
         print(f"Applying custom generators for schema {schema_name}")
         df = self.generator_manager.apply_custom_generators(
-            df, schema_name, schema_custom_generators, parent_dfs=results)
+            df, schema_name, schema_custom_generators,
+            parent_dfs=_GeneratedTables(results, written or set(), output_dir, ext))
 
         # Resolve self-referencing foreign keys (e.g. Employee.manager_id -> Employee.id)
         for fk_col, (p_schema, p_col) in extracted_foreign_keys.get(schema_name, {}).items():
@@ -916,6 +962,7 @@ class SyntheticDataGenerator:
                 is_template=schema_name in _template_names,
                 run_report=run_report,
                 generation_mode=generation_mode,
+                written=streamed_schemas,
             )
 
         for lvl_idx, level_tables in enumerate(levels):
@@ -961,7 +1008,7 @@ class SyntheticDataGenerator:
             # ── Free parent tables whose last FK child just finished ───────────
             for parent, last_lvl in parent_last_level.items():
                 if last_lvl == lvl_idx and parent in results:
-                    if output_dir:
+                    if output_dir and parent in streamed_schemas:
                         del results[parent]
                         print(f"[syda] Freed '{parent}' from memory (all FK children generated)")
                     # In-memory callers expect full DataFrames in the public result.
@@ -1755,7 +1802,13 @@ Every column must appear exactly once: in "functions" (simple) or in "semantic".
     def _enforce_uniqueness(
         self, df: pd.DataFrame, table_schema: Dict, metadata: Dict, chunk_offset: int = 0
     ) -> pd.DataFrame:
-        """Ensure PKs are sequential and unique columns have no duplicates."""
+        """Ensure PKs are sequential and unique columns have no duplicates.
+
+        Only the repeated values change; the first copy of each value is kept.
+        New values stay within the column's max_length (and min/max for numbers).
+        Run this after _apply_constraints, so cutting values short can't bring
+        duplicates back.
+        """
         for col_name, col_meta in metadata.items():
             if col_name not in df.columns:
                 continue
@@ -1768,14 +1821,58 @@ Every column must appear exactly once: in "functions" (simple) or in "semantic".
             col_type = table_schema.get(col_name, 'text')
             if isinstance(col_type, dict):
                 col_type = col_type.get('type', 'text')
+            numeric = col_type in ('integer', 'int', 'number', 'float')
 
-            if col_type in ('integer', 'int', 'number', 'float') and is_pk:
+            if numeric and is_pk:
                 df[col_name] = range(chunk_offset + 1, chunk_offset + len(df) + 1)
-            elif df[col_name].duplicated().any():
-                for i in range(len(df)):
-                    original = str(df.iloc[i][col_name]) if df.iloc[i][col_name] is not None else ""
-                    prefix = original[:20]
-                    df.iloc[i, df.columns.get_loc(col_name)] = f"{prefix}_{chunk_offset + i}"
+                continue
+            repeated = df[col_name].duplicated(keep='first')
+            if not repeated.any():
+                continue
+            loc = df.columns.get_loc(col_name)
+            if numeric:
+                values = pd.to_numeric(df[col_name], errors='coerce')
+                taken = set(values.dropna().tolist())
+                low = constraints.get('min')
+                high = constraints.get('max')
+                start = int(values.max()) + 1 if values.notna().any() else 1
+                if low is not None:
+                    start = max(start, int(math.ceil(low)))
+                candidates = (n for n in range(start, start + 10 * len(df) + 1) if high is None or n <= high)
+                if high is not None:
+                    # Above the top is not allowed: look for free numbers inside [min, max].
+                    bottom = int(math.ceil(low)) if low is not None else int(high) - 10 * len(df)
+                    candidates = (n for n in range(bottom, int(high) + 1))
+                for pos in repeated.to_numpy().nonzero()[0]:
+                    for n in candidates:
+                        if n not in taken:
+                            taken.add(n)
+                            df.iloc[pos, loc] = n
+                            break
+                continue
+
+            max_len = constraints.get('max_length') or constraints.get('length')
+            max_len = int(max_len) if max_len else None
+            taken = set(str(v) for v in df[col_name] if v is not None and not pd.isna(v))
+            for pos in repeated.to_numpy().nonzero()[0]:
+                value = df.iloc[pos, loc]
+                original = "" if value is None or pd.isna(value) else str(value)
+                # The number goes before the @ in an address, so it stays an address.
+                name, at, domain = original.partition("@")
+                n = chunk_offset + pos
+                for _ in range(1000):
+                    suffix = f"_{n}{at}{domain}"
+                    if max_len is None:
+                        candidate = name + suffix
+                    elif len(suffix) < max_len:
+                        candidate = name[:max_len - len(suffix)] + suffix
+                    else:
+                        candidate = str(n)[-max_len:]
+                    if candidate not in taken:
+                        break
+                    n += len(df) + 1
+                taken.add(candidate)
+                df.iloc[pos, loc] = candidate
         return df
 
     def _apply_constraints(self, df: pd.DataFrame, table_schema: Dict, metadata: Dict) -> pd.DataFrame:
@@ -1930,8 +2027,8 @@ Every column must appear exactly once: in "functions" (simple) or in "semantic".
                                 values.extend(values[:sample_size - len(values)])
                     df[col] = values[:sample_size]
 
-            df = self._enforce_uniqueness(df, table_schema, metadata, chunk_offset=0)
             df = self._apply_constraints(df, table_schema, metadata)
+            df = self._enforce_uniqueness(df, table_schema, metadata, chunk_offset=0)
             df = self._apply_type_generators(df, table_schema, schema_name=schema_name)
             df = self._convert_column_types(df, table_schema)
             return df
@@ -1973,8 +2070,8 @@ Every column must appear exactly once: in "functions" (simple) or in "semantic".
                           f"topping up {remaining} more rows (attempt {topup_attempts})...")
 
             chunk = cast(pd.DataFrame, pd.concat(parts, ignore_index=True).iloc[:sz])
-            chunk = self._enforce_uniqueness(chunk, table_schema, metadata, chunk_offset=offset)
             chunk = self._apply_constraints(chunk, table_schema, metadata)
+            chunk = self._enforce_uniqueness(chunk, table_schema, metadata, chunk_offset=offset)
             chunk = self._apply_type_generators(chunk, table_schema, schema_name=schema_name)
             chunk = self._convert_column_types(chunk, table_schema)
             return chunk

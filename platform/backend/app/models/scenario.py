@@ -92,9 +92,7 @@ class GenerationSettings(BaseModel):
     )
     temperature: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     top_p: Optional[float] = Field(default=None, ge=0.0, le=1.0, alias="topP")
-    top_k: Optional[int] = Field(default=None, ge=1, le=500, alias="topK")
     max_tokens: Optional[int] = Field(default=None, ge=256, le=200_000, alias="maxTokens")
-    seed: Optional[int] = Field(default=None, ge=0, le=2**31 - 1)
 
     model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
 

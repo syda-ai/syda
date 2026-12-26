@@ -60,7 +60,7 @@ PDF output needs the system libraries listed in [Install](../../install/#documen
        ```yaml title="schemas/medical_report.yml"
        __template__: true
        __description__: Medical report for a patient visit
-       __template_source__: templates/medical_report.html
+       __template_source__: ../templates/medical_report.html
        __input_file_type__: html
        __output_file_type__: pdf
 
@@ -114,7 +114,7 @@ PDF output needs the system libraries listed in [Install](../../install/#documen
 The values behind the documents are in `results["MedicalReport"]` as a DataFrame. Syda does not write a CSV for a document table.
 
 <Aside type="caution">
-A relative `__template_source__` is read from the folder you run Python in, not from the schema file's folder. Use an absolute path, or build one from `__file__` as in the dict example.
+In a YAML or JSON schema file, a relative `__template_source__` is read from the schema file's folder when the template is there (`../templates/receipt.html`), and otherwise from the folder you run Python in. In a dict or a SQLAlchemy model it is always read from the folder you run Python in, so build the path from `__file__` as in the dict example.
 </Aside>
 
 ## Template keys

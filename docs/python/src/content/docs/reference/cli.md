@@ -37,7 +37,7 @@ When you don't pass `--provider`, `syda generate` and `syda db generate` pick th
 
 For Azure OpenAI, pass your endpoint as `--base-url` and your deployment name as `--model`.
 
-Both commands also load a `.env` file, but they look for it in the folder where the `syda` package is installed and the folders above it, not in your current folder. To be sure your key is found, export it in your shell.
+Both commands also load a `.env` file from the folder you run them in, or the nearest folder above it that has one. A key already set in your shell wins over the file.
 
 ## syda generate
 
@@ -150,7 +150,7 @@ syda db generate --db-url URL [options]
 | `--output-dir`, `-o DIR` | | Also write files here. |
 | `--format`, `-f` | `csv` | `csv` or `json`, with `--output-dir`. |
 | `--write-back`, `-w` | off | Insert the rows into the database, parents first. |
-| `--if-exists` | `append` | With `--write-back`: `append`, `replace` (delete existing rows, then insert) or `fail`. |
+| `--if-exists` | `append` | With `--write-back`: `append`, `replace` (delete existing rows, then insert; tables and constraints are kept) or `fail` (stop if a table already exists, even an empty one). |
 | `--provider`, `-p`, `--model`, `-m`, `--api-key`, `--base-url`, `--prompt`, `--temperature`, `--max-tokens`, `--batch-size`, `--large-dataset`, `--workers` | | As in `syda generate`. |
 
 ```bash

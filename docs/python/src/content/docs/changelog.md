@@ -30,6 +30,10 @@ The highlights below are the library changes waiting for the next release. Every
 
 ### Fixed
 
+- `generate_for_sqlalchemy_models` works again, and takes `cache_dir`, `max_workers` and `generation_mode`.
+- Custom generators see every row and column of earlier tables in `parent_dfs`, also with `output_dir`.
+- Unique columns with a `max_length` stay unique, only repeats are renamed, and emails keep their domain.
+- The `syda` command reads `.env` from the folder it runs in.
 - `extra_kwargs` connection settings (`base_url`, `default_headers`, `timeout`, `max_retries`) reach every provider again, so gateway setups work.
 - The foreign key check now also works when results are written to `output_dir`, and raises on orphaned keys.
 - Boolean columns written by a model are no longer empty.

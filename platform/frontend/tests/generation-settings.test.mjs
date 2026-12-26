@@ -26,6 +26,6 @@ test("summaries in words", () => {
 });
 
 test("a saved scenario's empty settings don't count as changed", () => {
-  const saved = { ...base, generation: { method: "codegen", codegenThreshold: 500, rowsPerCall: null, temperature: 0.3, topP: null, topK: null, maxTokens: null, seed: null } };
+  const saved = { ...base, generation: { method: "codegen", codegenThreshold: 500, rowsPerCall: null, temperature: 0.3, topP: null, maxTokens: null } };
   assert.deepEqual(withGeneration(saved, {}).generation, { method: "codegen", temperature: 0.3 });
 });

@@ -142,9 +142,9 @@ Put `min`, `max`, `decimals`, `pattern` and `format` inside `constraints`. Writt
 Constraints go into the request to the model. (In [code-gen mode](../large-datasets/) the request leaves out `pattern`, `decimals`, `not_null` and `nullable`.) Some are also enforced after the rows come back:
 
 - Whole-number primary keys (`integer`, `int`, `number`, `float`) are numbered 1, 2, 3… in each table.
-- If any other `unique` or `primary_key` column has a repeat, every value in it is cut to 20 characters and given its row number (`Acme Corp_0`, `Bright Labs_1`…), so no two match.
 - `max_length` and `length` cut longer text.
 - `min` and `max` clamp numeric columns.
+- Then, in any other `unique` or `primary_key` column, each repeat gets its row number added (`Acme Corp_7`); the first copy stays as it was. The number goes before the `@` in an email (`jane_7@example.com`), and the value is shortened to make room so it still fits `max_length`. Repeated whole numbers move to the next free number.
 
 Other constraints, such as `enum` and `pattern`, guide the model but are not enforced. When values must be exact, use a [custom generator](../custom-generators/) or a [scenario check](../scenarios/#check-the-rules).
 

@@ -107,7 +107,7 @@ Put the key in a file named `.env` in your project folder:
 ANTHROPIC_API_KEY=sk-ant-...
 ```
 
-The MCP server reads `.env` from the current folder (or a folder above it) on its own. The `syda` command also loads a `.env`, but it looks upward from where Syda is installed, not from the current folder. So it finds your project's `.env` when the virtual environment is inside the project folder, as in the steps above. In your own Python code, load it first. `python-dotenv` comes with Syda:
+The `syda` command and the MCP server read `.env` from the current folder (or a folder above it) on their own. In your own Python code, load it first. `python-dotenv` comes with Syda:
 
 ```python
 from dotenv import load_dotenv

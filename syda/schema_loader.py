@@ -94,6 +94,13 @@ class SchemaLoader:
             if not os.path.exists(schema_source):
                 raise ValueError(f"Schema file not found: {schema_source}")
             schema_dict = self._load_schema_file(schema_source)
+            # A relative template path is read from the schema file's folder when the
+            # template is there; otherwise it stays relative to the current folder.
+            template = schema_dict.get('__template_source__') if isinstance(schema_dict, dict) else None
+            if isinstance(template, str) and template and not os.path.isabs(template):
+                beside = os.path.join(os.path.dirname(os.path.abspath(schema_source)), template)
+                if os.path.exists(beside):
+                    schema_dict['__template_source__'] = os.path.normpath(beside)
             try:
                 validate_schema(schema_dict)
             except ValueError as e:

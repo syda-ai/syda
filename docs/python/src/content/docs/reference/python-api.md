@@ -84,14 +84,13 @@ generate_for_sqlalchemy_models(
     custom_generators=None,
     output_format="csv",
     batch_size=None,
+    cache_dir=None,
+    max_workers=None,
+    generation_mode=None,
 ) -> dict[str, pandas.DataFrame]
 ```
 
-`sqlalchemy_models` is a model class or a list of them. Tables are keyed by `__tablename__`. The other arguments work as in `generate_for_schemas`; set `max_workers` and `generation_mode` on `ModelConfig` instead.
-
-:::caution
-This method currently fails with `ValueError: Unsupported schema type: tuple`. Pass the models to `generate_for_schemas` instead, keyed by `__tablename__`: `generate_for_schemas(schemas={"customers": Customer, "orders": Order})`.
-:::
+`sqlalchemy_models` is a model class or a list of them. Tables are keyed by `__tablename__`, so prompts, sample sizes and custom generators use those names too. The other arguments work as in `generate_for_schemas`. You can also pass the models to `generate_for_schemas` yourself, keyed by `__tablename__`: `generate_for_schemas(schemas={"customers": Customer, "orders": Order})`.
 
 ### last_report
 

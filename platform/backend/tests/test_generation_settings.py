@@ -36,12 +36,12 @@ def test_unset_settings_keep_studio_defaults(monkeypatch):
 def test_chosen_settings_reach_the_model_config_and_engine(monkeypatch):
     monkeypatch.setenv("GENERATION_MAX_TOKENS", "16384")
     scenario = _scenario(method="codegen", codegenThreshold=200, rowsPerCall=20,
-                         temperature=0.2, topP=0.9, topK=40, maxTokens=4000, seed=7)
+                         temperature=0.2, topP=0.9, maxTokens=4000)
     settings, engine = generation.generation_options(scenario)
     config = provider_model_config(PROVIDER, **settings)
     assert config.generation_mode == "codegen"
     assert config.codegen_threshold == 200
-    assert (config.temperature, config.top_p, config.top_k, config.max_tokens, config.seed) == (0.2, 0.9, 40, 4000, 7)
+    assert (config.temperature, config.top_p, config.max_tokens) == (0.2, 0.9, 4000)
     assert engine == {"batch_size": 20}
 
 
@@ -70,3 +70,10 @@ def test_settings_round_trip_in_the_saved_format():
     dumped = scenario.model_dump(by_alias=True, exclude_none=True)
     assert dumped["generation"] == {"method": "direct", "codegenThreshold": 500, "rowsPerCall": 25}
     assert ScenarioConfiguration.model_validate(dumped).generation.rows_per_call == 25
+
+
+def test_scenarios_saved_with_top_k_or_seed_still_load():
+    """Top-k and Seed were removed from Studio; scenarios saved with them must still open."""
+    settings, _ = generation.generation_options(_scenario(temperature=0.3, topK=40, seed=7))
+    assert settings["temperature"] == 0.3
+    assert "top_k" not in settings and "seed" not in settings

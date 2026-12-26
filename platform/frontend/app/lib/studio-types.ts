@@ -40,9 +40,7 @@ export interface GenerationSettings {
   rowsPerCall?: number | null;
   temperature?: number | null;
   topP?: number | null;
-  topK?: number | null;
   maxTokens?: number | null;
-  seed?: number | null;
 }
 
 export interface DocumentReview { name: string; table: string; rule: string; sample?: number }

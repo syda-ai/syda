@@ -27,7 +27,7 @@ export function withGeneration(scenario: ScenarioConfiguration, patch: Partial<G
   const kept: GenerationSettings = {};
   if (merged.method && merged.method !== "auto") kept.method = merged.method;
   if (merged.codegenThreshold != null && merged.codegenThreshold !== DEFAULT_THRESHOLD) kept.codegenThreshold = merged.codegenThreshold;
-  for (const key of ["rowsPerCall", "temperature", "topP", "topK", "maxTokens", "seed"] as const) {
+  for (const key of ["rowsPerCall", "temperature", "topP", "maxTokens"] as const) {
     if (merged[key] != null) kept[key] = merged[key];
   }
   const next = { ...scenario };
