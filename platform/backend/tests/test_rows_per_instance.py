@@ -211,3 +211,32 @@ def test_lines_of_a_document_are_not_timed_as_a_later_event():
     link = lambda parent: {"p": "foreign_key", "__foreign_keys__": {"p": f"{parent}.id"}}
     assert _is_detail_table("order_items", link("orders")) and _is_detail_table("ClaimLine", link("Claim"))
     assert not _is_detail_table("ClaimPayment", link("Claim")) and not _is_detail_table("Order", link("Customer"))
+
+
+def _shop_with_invoices():
+    from app.agents.scenario_agent import DOMAIN_TEMPLATES
+
+    retail = next(t for t in DOMAIN_TEMPLATES if t["title"] == "E-commerce orders")
+    schemas = {name: dict(schema) for name, schema in retail["schemas"].items()}
+    schemas["Invoice"] = {
+        "invoice_id": {"type": "integer", "constraints": {"primary_key": True}},
+        "order_id": "foreign_key",
+        "issued_on": "date",
+        "__foreign_keys__": {"order_id": "Order.order_id"},
+    }
+    return list(retail["schemas"]), schemas
+
+
+def test_copied_starter_tables_the_user_never_named_are_found():
+    from app.agents.scenario_agent import _table_named, _unrequested_starter_tables
+
+    starter, schemas = _shop_with_invoices()
+    # Product stays: every order links to one.
+    assert _unrequested_starter_tables(starter, schemas, "An online shop with customers, orders and invoices", []) == ["Payment", "Refund"]
+    # A broad request keeps the whole starter.
+    assert _unrequested_starter_tables(starter, schemas, "An e-commerce dataset with invoices", []) == []
+    # A table a document attaches to stays, with the tables it links to.
+    assert _unrequested_starter_tables(starter, schemas, "customers, orders and invoices", ["Refund"]) == []
+    assert _table_named("InvoiceLine", "invoices and their invoice lines")
+    assert not _table_named("Order", "a reorder report")
+

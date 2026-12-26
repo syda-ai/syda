@@ -951,6 +951,34 @@ def _starter_tables_named(candidate_data: dict[str, Any], context: str) -> Optio
     return keep
 
 
+def _table_named(table: str, context: str) -> bool:
+    """True when the user's words name the table: "invoice lines" names InvoiceLine."""
+    words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", table).replace("_", " ").split()
+    pattern = r"[\s_-]?".join(re.escape(word) for word in words)
+    return bool(words) and re.search(rf"\b{pattern}(?:s|es)?\b", context, re.IGNORECASE) is not None
+
+
+def _unrequested_starter_tables(
+    starter_tables: list[str], schemas: dict[str, Any], context: str, attached: list[str]
+) -> list[str]:
+    """Starter tables a model-written table set copied in although the user never asked for them.
+
+    Only when the user named at least two of the tables, so a broad request
+    ("an e-commerce dataset with invoices") keeps the whole starter. Tables
+    the model added itself, tables documents attach to, and every table a
+    kept one links to stay.
+    """
+    named = [table for table in schemas if _table_named(table, context)]
+    if len(named) < 2:
+        return []
+    keep: list[str] = []
+    for table in [*named, *attached, *(t for t in schemas if t not in starter_tables)]:
+        if table in schemas:
+            keep += [name for name, _, _ in ancestry(schemas, table)]
+    kept = set(keep)
+    return [table for table in schemas if table in starter_tables and table not in kept]
+
+
 def _rules_without_tables(rules: list[str], removed: list[str]) -> list[str]:
     """Drop free-text rules that talk about removed tables (e.g. "payments")."""
     if not removed:
@@ -1405,6 +1433,21 @@ async def compile_scenario_agent(
                             if any(step in kept for step in path["steps"])
                         ]
                 candidate_data.update(changes)
+                if keep_tables is None and isinstance(changes.get("schemas"), dict):
+                    # The model wrote the whole table set; starter tables it copied in
+                    # that the user never asked for go, with their paths, checks and rules.
+                    attached = [
+                        table for request in documents for table in candidate_data["schemas"]
+                        if table.lower() in {str(request.get("attach_to") or "").lower(),
+                                             str(request.get("attach_to") or "").lower().rstrip("s")}
+                    ]
+                    unrequested = _unrequested_starter_tables(
+                        starter_tables, candidate_data["schemas"], conversation_context, attached
+                    )
+                    if unrequested:
+                        candidate_data = _keep_starter_tables(
+                            candidate_data, [t for t in candidate_data["schemas"] if t not in unrequested]
+                        )
                 candidate_data = _auto_reconcile_scenario_candidate(candidate_data)
                 document_errors = _apply_document_requests(candidate_data, documents)
                 if document_errors:

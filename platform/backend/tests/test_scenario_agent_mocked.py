@@ -582,3 +582,50 @@ def test_tools_are_withdrawn_after_two_calls_that_change_nothing(monkeypatch):
     assert response.scenario is not None
     assert len(offered) == 4  # create, two empty updates, then a reply with no tools offered
     assert offered[-1] == []
+
+
+def test_a_model_written_table_set_drops_starter_tables_nobody_asked_for(monkeypatch):
+    from pydantic_ai.messages import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+
+    retail = next(t for t in DOMAIN_TEMPLATES if t["title"] == "E-commerce orders")
+    schemas = {name: dict(schema) for name, schema in retail["schemas"].items()}
+    schemas["Invoice"] = {
+        "invoice_id": {"type": "integer", "constraints": {"primary_key": True}},
+        "order_id": "foreign_key",
+        "issued_on": "date",
+        "__foreign_keys__": {"order_id": "Order.order_id"},
+    }
+    patch = {
+        "title": "Online shop invoices",
+        "description": "Customers, their orders and an invoice for each order.",
+        "schemas": json.dumps(schemas),
+        "workflow": ["Customer", "Order", "Invoice", "Payment", "Refund"],
+        "sharedTables": {"Product": 50},
+        "rules": ["Refund amounts cannot exceed original payment", "Invoices are issued on or after the order date"],
+        "checks": [
+            {"name": "refund reasons", "kind": "allowed_values", "table": "Refund", "field": "reason",
+             "values": ["damaged", "late", "changed mind"]},
+        ],
+    }
+    calls = []
+
+    def respond(messages, info):
+        calls.append(messages)
+        if len(calls) == 1:
+            return ModelResponse(parts=[ToolCallPart("create_scenario_draft", patch)])
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"message": "Drafted."})])
+
+    _fake_llm(monkeypatch, FunctionModel(respond))
+    response = asyncio.run(compile_scenario_agent(
+        prompt="An online shop with customers, orders and invoices",
+        provider_selection={"agent_model": True, "id": "gemini", "model": "mock", "key": "test"},
+    ))
+
+    scenario = response.scenario
+    assert scenario is not None
+    assert set(scenario.schemas) == {"Customer", "Product", "Order", "Invoice"}
+    assert "Payment" not in scenario.workflow and "Refund" not in scenario.workflow
+    assert not any("refund" in rule.lower() or "payment" in rule.lower() for rule in scenario.rules)
+    assert not any("Refund" in json.dumps(check.model_dump()) for check in scenario.checks or [])
