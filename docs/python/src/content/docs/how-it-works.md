@@ -28,14 +28,14 @@ More: [Describe your tables](../guides/schemas/), [Field types](../reference/fie
 
 ## How values are made
 
-Every value comes from one of four places:
+Column values come from four places:
 
 1. **The AI model.** By default Syda sends the schema and your prompt to the model and asks for rows in batches of up to 50, 100 or 200 rows, depending on how many rows you asked for. This is **direct mode**. It suits free text and anything that needs judgment.
 2. **Code the model writes.** For big tables, asking for every row is slow and costly. In **code-gen mode** the model writes a small Python function per column (IDs, numbers, dates, codes), and Syda runs those functions locally for every row. Columns that need real writing, such as notes, still go to the model. In the default `auto` mode, tables over 500 rows use code-gen.
 3. **Ready-made values.** Some values are hard to invent correctly: a city that matches its ZIP code, a valid NPI, an ICD-10 code with its description. Name a **ready-made generator** for a column (`generator: us_address.city`) and Syda fills it from bundled reference data, with no model call.
 4. **Your own code.** A **custom generator** is a Python function you write for a column, for totals, distributions or anything with a fixed rule.
 
-After the values arrive, Syda tidies them: whole-number primary keys count from 1, unique columns lose duplicates, numbers are kept within `min` and `max`, and text is cut to its maximum length.
+After the values arrive, Syda tidies them: whole-number primary keys count from 1, repeated values in unique columns get a number added, numbers are kept within `min` and `max`, and text is cut to its maximum length. Foreign key columns are then filled from the parent tables, as the next section explains.
 
 More: [Large datasets](../guides/large-datasets/), [Ready-made values](../guides/ready-made-values/), [Custom generators](../guides/custom-generators/).
 
@@ -57,7 +57,7 @@ More: [Make documents](../guides/documents/), [Tables and documents together](..
 
 Plain generation makes each table on its own terms. A **scenario** describes a business process instead: a claim is submitted, then paid or denied. You list the **steps** (one table each), the **paths** through them with weights (75% approved, 25% denied), and how many rows each step gets.
 
-Syda first builds a **plan** without calling any model: which instance takes which path, how many rows each table gets, every key and every timestamp in order. Then the model fills in the remaining columns, row by row, seeing the rows from earlier steps of the same instance. Every row carries `scenario_instance_id` and `scenario_path`, so you can follow one lifecycle across tables.
+Syda first builds a **plan** without calling any model: which instance takes which path, how many rows each table gets, every key and every timestamp in order. Then the model fills in the remaining columns. Each row is written knowing the rows from earlier steps of the same instance. Every workflow row carries `scenario_instance_id` and `scenario_path`, so you can follow one lifecycle across tables.
 
 More: [Scenarios](../guides/scenarios/), [Scenario format](../reference/scenario-format/).
 

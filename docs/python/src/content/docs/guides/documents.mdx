@@ -107,6 +107,8 @@ PDF output needs the system libraries listed in [Install](../../install/#documen
        └── document_5.pdf
    ```
 
+   `output/` also gets a run report and a `.syda_cache/` folder. See [Save and export](../output/#what-the-output-folder-holds).
+
 </Steps>
 
 The values behind the documents are in `results["MedicalReport"]` as a DataFrame. Syda does not write a CSV for a document table.
@@ -122,16 +124,16 @@ A relative `__template_source__` is read from the folder you run Python in, not 
 | `__template__` | `true` marks the table as documents. |
 | `__template_source__` | Path to the template file. Required. |
 | `__input_file_type__` | `html` (or `htm`), `rtf` or `txt`. |
-| `__output_file_type__` | `pdf` or `html` for HTML templates; `pdf`, `rtf` or `txt` for the others. |
+| `__output_file_type__` | `pdf` or `html` for HTML templates; `pdf` or `txt` for text templates; `pdf` or `rtf` for RTF templates. |
 
 How each input becomes each output:
 
 | Template | Output | How |
 |----------|--------|-----|
 | HTML | HTML | Filled template saved as is. |
-| HTML | PDF | Filled template turned into a PDF with WeasyPrint. If WeasyPrint can't run, Syda saves HTML instead and says so. |
+| HTML | PDF | Filled template turned into a PDF with WeasyPrint. If WeasyPrint can't run, Syda keeps the filled HTML as `document_<n>.pdf.html` and prints `WeasyPrint not installed. Saving as HTML only.` |
 | Text | PDF | Text placed in a `<pre>` block and turned into a PDF with WeasyPrint. |
-| RTF | PDF | Converted with `libreoffice --headless`, which must be installed. If it fails, the RTF is kept. |
+| RTF | PDF | Converted with `libreoffice --headless --convert-to pdf`. The `libreoffice` command must be on your `PATH`. If the conversion fails, the RTF is kept. |
 
 ## Use Jinja2 in HTML templates
 
@@ -151,7 +153,7 @@ HTML templates are rendered with [Jinja2](https://jinja.palletsprojects.com/temp
 </table>
 ```
 
-A list such as `items` comes from an `array` column filled by a [custom generator](../custom-generators/). Values are HTML-escaped. If Jinja2 can't render a template, Syda falls back to replacing plain `{{ name }}` placeholders and prints the reason. Text and RTF templates only get plain placeholder replacement.
+A list such as `items` comes from an `array` column filled by a [custom generator](../custom-generators/). Values are HTML-escaped when the template file name ends in `.html`; a `.htm` file is not escaped. If Jinja2 can't render a template, Syda prints the reason and falls back to plain replacement: each placeholder written exactly as `{{ name }}`, with one space inside the braces, is replaced by its value, without escaping. Text and RTF templates only get this plain replacement, so `{{name}}` without spaces stays as it is.
 
 ## SQLAlchemy models as templates
 

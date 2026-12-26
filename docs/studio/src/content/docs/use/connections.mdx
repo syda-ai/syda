@@ -13,7 +13,7 @@ import { Steps, Aside } from "@astrojs/starlight/components";
 
 The **AI models** card lists the providers Studio supports, each **Connected** or **Not connected**:
 
-| Provider | Default model when you connect |
+| Provider | Model picked first when you connect |
 | :--- | :--- |
 | OpenAI | `gpt-4o-mini` |
 | Anthropic | `claude-sonnet-5-5` |
@@ -22,7 +22,7 @@ The **AI models** card lists the providers Studio supports, each **Connected** o
 | Azure OpenAI | your deployment |
 | Other compatible API | any service with an OpenAI-compatible API, such as Ollama, vLLM or LM Studio |
 
-The line at the top says which provider and model chats use. Switch between connected models with the [model menu in the chat box](../chat/#choose-the-model).
+Studio picks the model in this table first if the provider lists it; you can choose another. The line at the top says which provider and model chats use. Switch between connected models with the [model menu in the chat box](../chat/#choose-the-model).
 
 ### Connect a provider
 
@@ -53,7 +53,7 @@ For a fine-tuned model, a gateway alias or an Azure deployment, choose **Other m
 Inside Studio's containers, `localhost` means the Studio server, not your computer. To reach a model server on the machine that runs Studio, use `host.docker.internal`. For a local [Ollama](https://ollama.com/):
 
 1. Choose **Connect** next to **Other compatible API**.
-2. Enter any API key (Ollama ignores it) and the base URL `http://host.docker.internal:11434/v1`.
+2. Enter any API key of at least 3 characters (Ollama ignores it) and the base URL `http://host.docker.internal:11434/v1`.
 3. Verify, then pick the model.
 
 On Linux, the model server must listen on more than `127.0.0.1` (for Ollama, set `OLLAMA_HOST=0.0.0.0`, and firewall the port from other machines). This needs private network access, which is on by default; see [Security](../../self-host/security/#outbound-connections).
@@ -91,7 +91,7 @@ If Studio can't reach your database, choose **Paste DDL**. Pick the **Database t
 
 ### Exporting
 
-[Export to database](../runs/#export-to-a-database) on a run page writes the generated tables into a saved connection. Use a database user that may create tables and insert rows.
+[Export to database](../runs/#export-to-a-database) on a run page writes the generated tables into a saved connection. Use a database user that may create tables and insert rows, and delete rows if you choose **Replace table**.
 
 ## When a connection fails
 

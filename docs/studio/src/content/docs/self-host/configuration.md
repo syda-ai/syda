@@ -12,7 +12,7 @@ With Docker Compose there are two files, both in the `platform/` folder:
 - **`platform/.env`** is read by Docker Compose. It holds the settings in the first sections below. Compose passes only these named settings into the containers.
 - **`platform/backend/.env`** (optional) is loaded into the `backend` and `worker` containers as is. Use it for the settings under [Generation tuning](#generation-tuning) and [Other settings](#other-settings). Start from `platform/backend/.env.example`.
 
-For the settings Compose passes from `platform/.env`, that value wins over one in `platform/backend/.env`. After changing either file, run `docker compose up -d` to apply it.
+For the settings Compose passes from `platform/.env`, Compose's value wins over one in `platform/backend/.env`, even when you leave the setting out of `platform/.env`: Compose then passes its own default, so a value for it in `platform/backend/.env` has no effect. After changing either file, run `docker compose up -d` to apply it.
 
 Neither file is copied into the images, and neither should go into version control.
 
@@ -46,7 +46,7 @@ When these are empty, Studio generates them on first start and keeps them in the
 | `SYDA_SIGN_IN_CODES_PER_HOUR` | `200` | Sign-in code emails the whole server may send in an hour. |
 | `SYDA_EMAIL_FROM` | none | Sender of sign-in emails, for example `Syda Studio <no-reply@example.com>`. |
 | `SYDA_SMTP_HOST` | none | Your mail provider's SMTP server. |
-| `SYDA_SMTP_PORT` | `587`, or `465` with `tls` | SMTP port. |
+| `SYDA_SMTP_PORT` | `587`; `465` with `tls`; `25` with `none` | SMTP port. |
 | `SYDA_SMTP_SECURITY` | `starttls` | `starttls`, `tls` (TLS from the start) or `none`. |
 | `SYDA_SMTP_USERNAME`, `SYDA_SMTP_PASSWORD` | none | SMTP credentials, if your server needs them. |
 
@@ -75,7 +75,9 @@ See [Sign-in and accounts](../sign-in/) for how these work together.
 | :--- | :--- | :--- |
 | `SYDA_CODEGEN_POLICY` | `strict` | `strict`: AI-written code must pass a static check (function definitions and allowed imports only), and may not open files, use the network, import other modules or start processes. `isolated`: any code and any installed package; use it only when the runner sits inside a stronger boundary. |
 | `SYDA_CODEGEN_ALLOWED_IMPORTS` | none | Extra modules strict mode allows, comma-separated, if installed in the image. |
-| `SYDA_CODEGEN_RUNNER_URL` | the bundled runner's socket | Where the worker sends code to run: `unix:///path.sock` or `http(s)://host:port`. |
+| `SYDA_CODEGEN_RUNNER_URL` | `unix:///run/syda-codegen/runner.sock`, the bundled runner | Where the worker sends code to run: `unix:///path.sock` or `http(s)://host:port`. `isolated` needs it set; without it Studio uses `strict`. |
+
+The runner has its own limits per request: `SYDA_CODEGEN_SANDBOX_TIMEOUT` (CPU seconds, default `120`) and `SYDA_CODEGEN_SANDBOX_MEMORY_MB` (default `1024`). Compose doesn't pass them to the `codegen-runner` container, so set them on that service in a Compose override file.
 
 See [Security](../security/#ai-written-code).
 
@@ -105,7 +107,7 @@ These also go in `platform/backend/.env`.
 | `SYDA_CODEGEN_RUNNER_WAIT_SECONDS` | `180` | How long the worker keeps retrying a runner that isn't answering. |
 | `SYDA_STUDIO_EXTENSIONS_DIR` | `platform/backend/extensions` | Folder the backend loads [extensions](../../extend/extensions/) from. |
 
-Compose already sets `DATABASE_URL`, `CORS_ORIGINS` and the data folders for the containers. You only need them when you run the backend outside Compose:
+Compose already sets `DATABASE_URL` and `CORS_ORIGINS`, and mounts the data volumes at the default data folders. You only need these when you run the backend outside Compose:
 
 | Variable | Default outside Compose | What it does |
 | :--- | :--- | :--- |

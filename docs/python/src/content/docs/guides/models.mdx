@@ -50,7 +50,7 @@ Syda works with six kinds of provider. You pick one with `ModelConfig` and pass 
     generator = SyntheticDataGenerator(model_config=config)
     ```
 
-    Key: `AZURE_OPENAI_API_KEY`, or `extra_kwargs["api_key"]`. `azure_endpoint` is required. `api_version` defaults to `2024-02-01`. Add `azure_deployment` if it differs from `model_name`.
+    Key: `AZURE_OPENAI_API_KEY`, or `extra_kwargs["api_key"]`. An endpoint is required: `azure_endpoint`, or `base_url`. `api_version` defaults to `2024-02-01`. Add `azure_deployment` if it differs from `model_name`.
   </TabItem>
   <TabItem label="Gemini">
     ```python
@@ -113,7 +113,7 @@ generator = SyntheticDataGenerator(
 )
 ```
 
-The generator takes `openai_api_key`, `anthropic_api_key`, `gemini_api_key` and `grok_api_key`. For any provider you can also set `extra_kwargs={"api_key": ...}`.
+The generator takes `openai_api_key`, `anthropic_api_key`, `gemini_api_key` and `grok_api_key`. It copies the key into the matching environment variable (`OPENAI_API_KEY` and so on) of the running Python process. For any provider you can also set `extra_kwargs={"api_key": ...}`.
 
 ## Model settings
 

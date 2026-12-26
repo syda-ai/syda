@@ -132,8 +132,8 @@ ScenarioStep(
 )
 ```
 
-- **Timestamps.** A step with `timestampField` gets dates that follow the step order within each instance. `timeOffsetDays` sets how many days after the start a step happens (by default, its position in the list). Instances start at irregular times over the last year, or one day apart from `start_at` when you pass it.
-- **Row counts.** `recordsPerInstance` and `maxRecordsPerInstance` count rows per instance, not per parent row. Counts are drawn with a seed from the scenario name, so the same scenario always plans the same rows.
+- **Timestamps.** A step with `timestampField` gets dates that follow the step order within each instance. `timeOffsetDays` sets the step's offset in days from the instance's start (by default, its position in the list). Each instance moves at its own pace, 1 to 3 times these offsets. Instances start at irregular times: over about the last year, or, when you pass `start_at`, over one day per instance from that date (the first instance starts on it).
+- **Row counts.** `recordsPerInstance` and `maxRecordsPerInstance` count rows per instance, not per parent row. Counts are drawn with a seed from the scenario and step names, so the same scenario always plans the same rows.
 - **One row per parent row.** `repeatWith="order"` gives a step one row for every row of the `order` step in the same instance, such as one payment per order. It can't be combined with explicit counts.
 
 Python accepts both the camelCase names shown and snake_case (`timestamp_field`, `records_per_instance`).
@@ -188,7 +188,7 @@ from syda import ScenarioBinding
 ScenarioBinding(name="ship_to_home", source="customers.state", targets=["orders.ship_state"])
 ```
 
-The model doesn't generate the targets. The source must come from a step with one row per instance, before its targets.
+The model doesn't generate the targets. The source must come from a step with one row per instance, and that step can't come after its targets.
 
 ## Ready-made values in scenarios
 
@@ -257,7 +257,7 @@ for r in results:
     print(r["name"], r["violations"])
 ```
 
-`tables` is a dict of pandas DataFrames keyed by table name.
+`tables` is a dict of pandas DataFrames keyed by table name. Checks that compare two tables (`temporal_order` across tables, `absence_by_value`) match rows by the `scenario_instance_id` column. Without it in both tables, those checks report a violation that the table or field is missing.
 
 <Aside type="tip">
 `rules` takes plain-language rules (`"Payments are made within 30 days"`) that are added to the model's instructions. They help, but nothing checks them. Use `checks` for anything that must be true.
@@ -265,9 +265,9 @@ for r in results:
 
 ## Large scenario tables
 
-The generator's `generation_mode` applies to scenarios too. In `auto` mode, a scenario table with more rows than `codegen_threshold` (500 by default) is filled by code the model writes. Each function sees the row's planned values, its path and fields of the records it links to (for example `row["Patient.age"]`), so a denied claim can get an amount of 0.
+The generator's `generation_mode` applies to scenarios too. In `auto` mode, a scenario table with more rows than `codegen_threshold` (500 by default) is filled by code the model writes. Each function sees the row's planned values, its path (`row["scenario_path"]`) and fields of the latest record of each other table in the row's context, named `<table>.<field>` (for example `row["Patient.age"]`), so a denied claim can get an amount of 0.
 
-Free text that code can't write goes to the model for at most 200 rows per table, spread over every path and status, and the other rows reuse text from a row with the same path and status. So 500 rows and 500,000 rows cost about the same. Use `generation_mode="direct"` when every row needs its own text. `result.code_columns` lists the columns code made in each table. See [Large datasets](../large-datasets/).
+Free text that code can't write goes to the model for at most 200 rows per table, spread over every path and status, and the other rows reuse text from a row with the same path and status. So 500 rows and 500,000 rows take about the same number of model calls. Use `generation_mode="direct"` when every row needs its own text. `result.code_columns` lists the columns code made in each table. See [Large datasets](../large-datasets/).
 
 ## Options for `generate`
 

@@ -20,6 +20,8 @@ Source: [`examples/structured_only/example_dict_schemas.py`](https://github.com/
 
 ## The script
 
+This is a shorter version of the source script, with briefer descriptions and prompts. The tables, columns, row counts and custom generators are the same.
+
 ```python title="shop.py"
 import random
 from dotenv import load_dotenv
@@ -122,8 +124,11 @@ print(orders["status"].value_counts())
 
 ## Output
 
+The source script writes to `output/example_dict_schemas/ecommerce/` next to itself. The version above writes:
+
 ```text
 output/shop/
+├── .syda_cache/
 ├── customer.csv
 ├── product.csv
 ├── order.csv

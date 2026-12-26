@@ -9,6 +9,8 @@ The highlights below are the library changes waiting for the next release. Every
 
 ### New
 
+- **Scenarios.** `ScenarioEngine` plans whole business processes across tables: exact counts per path, matching keys, ordered timestamps and checks after generation. See [Scenarios](../guides/scenarios/).
+- **`query_dataset` MCP tool.** Ask questions about a generated dataset: it loads the CSV files in `output_dir` and runs one read-only SQL query. See [MCP server](../reference/mcp-server/).
 - **Ready-made values.** Name a generator for a column (`generator: person.email`) and Syda fills it from bundled reference data: real US and international places, people whose names fit their country, NPIs, ICD-10 codes, IBANs, routing numbers and test card numbers, with related columns agreeing. `syda.ready_made.catalog()`, `fill()` and `generator()` for code. See [Ready-made values](../guides/ready-made-values/).
 - **Totals that add up.** A new check kind, `sum_matches`, says a number is the sum of the rows linked to it, and generation makes it true. See [Scenarios](../guides/scenarios/#check-the-rules).
 - **Shared catalog tables.** `ScenarioDefinition.catalogs` makes tables such as products once for the whole dataset; every instance picks from them.

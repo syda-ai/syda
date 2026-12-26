@@ -9,7 +9,7 @@ Every run returns your data as pandas DataFrames. Add an `output_dir` and Syda a
 
 ## Work with the DataFrames
 
-`generate_for_schemas` and `generate_for_sqlalchemy_models` return a dict of DataFrames keyed by table name:
+`generate_for_schemas` returns a dict of DataFrames keyed by table name:
 
 ```python
 results = generator.generate_for_schemas(schemas=schemas, sample_sizes={"Customer": 20, "Order": 50})
@@ -55,14 +55,14 @@ output/
 │   ├── document_1.pdf
 │   └── document_2.pdf
 ├── run_report_20260609_014948.html   run report (UTC time)
-└── .syda_cache/                      code written in code-gen mode
-    └── order_1e5b150c058c6126.py
+└── .syda_cache/                      code written in code-gen mode (empty otherwise)
+    └── Order_1e5b150c058c6126.py
 ```
 
 - **Tables**: one file per table.
 - **Documents**: a folder per [document table](../documents/), named exactly like the table, with `document_<n>.pdf` or `.html`. Document tables have no CSV; their values are in `results`.
 - **Run report**: rows, mode, model calls, tokens and estimated cost per table and column. A new one is written each run. See [Large datasets](../large-datasets/#see-time-tokens-and-cost).
-- **Code cache**: model-written column functions you can read and edit. See [Large datasets](../large-datasets/#reuse-code-with-the-cache).
+- **Code cache**: model-written column functions you can read and edit, one `<table>_<hash>.py` file per table, with the table name as you wrote it. See [Large datasets](../large-datasets/#reuse-code-with-the-cache).
 
 <Aside type="note">
 Files are overwritten when you run again with the same `output_dir`. Run reports pile up, one per run.
@@ -70,7 +70,7 @@ Files are overwritten when you run again with the same `output_dir`. Run reports
 
 ## Scenario output
 
-`ScenarioEngine.generate(..., output_dir="output", output_format="csv")` writes one file per table in the same way, and only after every check passes. Tables a run leaves empty (a step no path reaches) are not written. Each row includes `scenario_instance_id` and `scenario_path`. The result also has `path_counts`, `instance_ids`, `repairs` and `code_columns`. See [Scenarios](../scenarios/).
+`ScenarioEngine.generate(..., output_dir="output", output_format="csv")` writes one file per table in the same way, and only after every check passes. Tables a run leaves empty (a step no path reaches) are not written. Each workflow row includes `scenario_instance_id` and `scenario_path`; rows of [shared catalog tables](../scenarios/#shared-catalog-tables) don't. The result also has `path_counts`, `instance_ids`, `repairs` and `code_columns`. See [Scenarios](../scenarios/).
 
 ## From the command line
 

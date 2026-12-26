@@ -5,7 +5,7 @@ description: A guided tour of Syda Studio, from describing the data in the chat 
 
 import { Steps, Aside, CardGrid, LinkCard } from "@astrojs/starlight/components";
 
-This tour takes you from one sentence to a tested, downloaded dataset. It takes about 10 minutes. Before you start, [run Studio and connect an AI model](../quickstart/).
+This tour takes you from one sentence to a tested, downloaded dataset. Before you start, [run Studio and connect an AI model](../quickstart/).
 
 ## 1. Describe the data
 
@@ -26,7 +26,7 @@ The reply holds a card with your scenario: the plan Studio will follow. It shows
 
 - **Workflow**: the tables in the order records are made, for example Patient, Policy, Claim, Payment.
 - **Scenario paths**: the outcomes and their shares, for example `approved · 85%` and `denied · 15%`.
-- **Schema preview**: every table and column. Open **Browse tables and columns** to see them.
+- **Schema preview**: every table and column. Open **Browse … tables and columns** (it shows your table count) to see them.
 - **Rules**: rules in words the AI follows while it writes the data.
 - **Tests**: what Studio checks on every run, and which tests must pass.
 
@@ -52,7 +52,7 @@ Choose **Review plan** on the card. The **Review before generating** window show
 
 ## 5. Generate
 
-Choose **Generate dataset**. A run card appears in the chat with a progress bar. The run goes through three steps: design, generate and check. Small datasets take a minute or two; big ones take longer. You can leave the page; the run keeps going on the server.
+Choose **Generate dataset**. A run card appears in the chat with a progress bar. The run goes through three steps: design, generate and check. How long it takes depends on the size of the dataset and your model. You can leave the page; the run keeps going on the server.
 
 ## 6. Look at the results
 
@@ -67,7 +67,7 @@ A run that passes every test is marked **Complete**. If a report-only test fails
 
 ## 7. Download
 
-Choose **Download dataset** for CSV files (a zip when there is more than one table), or **JSON** for the same data as JSON. To write the data straight into a database, use **Export to database**. See [Runs and results](../use/runs/).
+Choose **Download dataset** for CSV files (a zip when there is more than one table or the run made documents), or **JSON** for the same data as JSON. To write the data straight into a database, use **Export to database**. See [Runs and results](../use/runs/).
 
 <Aside type="tip">
 After a run, ask the chat about it: "how many claims were denied?" The chat answers by querying the generated data.

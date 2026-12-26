@@ -11,7 +11,7 @@ Asking a model for every row works for tens or hundreds of rows. For tens of tho
 
 **Direct mode** asks the model for the rows themselves, in batches. Without a `batch_size`, a table of up to 50 rows is one request; up to 200 rows, 50 per request; up to 1,000, 100 per request; above that, 200. Short answers are topped up and failed requests (rate limits, timeouts, server errors) are retried up to `max_retries` times with growing waits.
 
-**Code-gen mode** asks the model once per table to write a small Python function for each column it can fill with code: IDs, numbers, dates, codes, picks from a list. Syda runs the functions locally for every row. Columns that need real writing (notes, descriptions, names the model judges need it) are **semantic**: the model writes their values in batches of 25 or 50.
+**Code-gen mode** asks the model once per table to write a small Python function for each column it can fill with code: IDs, numbers, dates, codes, picks from a list. Syda runs the functions locally for every row. Columns that need real writing (notes, descriptions, names the model judges need it) are **semantic**: the model writes their values in batches of up to 50.
 
 | | Direct | Code-gen |
 |---|---|---|
@@ -80,10 +80,10 @@ In code-gen mode, Syda saves the functions the model wrote as plain Python files
 
 ```text
 output/.syda_cache/
-└── product_1a1922f2fcf45b1e.py
+└── Product_1a1922f2fcf45b1e.py
 ```
 
-The name holds a hash of the schema and the table's prompt. The next run with the same schema and prompt uses the file and skips the model call. Change the schema or prompt and Syda writes a new file. You can edit the functions; Syda picks up your changes. A column with no `generate_<column>` function in the file goes to the model.
+The name is the table name as you wrote it, then a hash of the schema and the table's prompt. The next run with the same schema and prompt uses the file and skips the model call. Change the schema or prompt and Syda writes a new file. You can edit the functions; Syda picks up your changes. A column with no `generate_<column>` function in the file goes to the model.
 
 The cache is on when you pass `output_dir` or `cache_dir`, and off otherwise.
 
@@ -104,7 +104,7 @@ By default, code-gen runs the model's functions inside your Python process. That
   </TabItem>
 </Tabs>
 
-The sandbox runs the functions in a fresh child process with an empty environment, an empty temporary folder, and CPU, memory, file and process limits. A static check allows only functions and an allowlist of imports, and an audit hook blocks file, network, import, subprocess and `exec` calls before the code runs. A column whose code is refused goes to the model instead.
+The sandbox runs the functions in a fresh child process that inherits none of your environment variables, in an empty temporary folder, with CPU, file and process limits, and a memory limit where the system supports one (macOS doesn't). A static check allows only functions and an allowlist of imports, and an audit hook blocks file, network, import, subprocess and `exec` calls before the code runs. A column whose code is refused goes to the model instead.
 
 | Variable | What it does |
 |----------|--------------|
@@ -130,7 +130,7 @@ print(report.estimated_cost_usd, report.total_input_tokens, report.total_output_
 print(report.tables["Order"].mode, report.tables["Order"].llm_calls)
 ```
 
-`print_summary()` prints one line per table: rows, mode, model calls, tokens and estimated cost. With `output_dir`, Syda also writes the same report as `run_report_<UTC time>.html`, with each column's strategy (`direct_llm`, `codegen_simple`, `codegen_semantic`, `fk_sampler`) and the code the model wrote. Costs are estimates from public model prices.
+`print_summary()` prints one line per table: rows, mode, model calls, tokens and estimated cost. With `output_dir`, Syda also writes the same report as `run_report_<UTC time>.html`, with each column's strategy (Direct LLM, Code-gen, Semantic LLM or FK sampler) and the code the model wrote. Costs are estimates from public model prices.
 
 ## From the command line
 

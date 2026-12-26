@@ -62,11 +62,11 @@ Set the same keys as class attributes: `__template__`, `__template_source__`, `_
 
 ```python
 class ContractDocument(Base):
-    """Contract for a won opportunity."""
+    """Contract document for a won opportunity."""
     __tablename__ = "contract_documents"
     __depends_on__ = ["opportunities"]
     __template__ = True
-    __template_source__ = os.path.join(TEMPLATES, "contract.html")
+    __template_source__ = os.path.join(templates_dir, "contract.html")
     __input_file_type__ = "html"
     __output_file_type__ = "pdf"
 ```

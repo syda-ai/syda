@@ -38,7 +38,7 @@ By default, **Links between tables** and **Scenario mix** must pass, and the oth
 | **Documents show their data** | Each document shows the values of the fields its template prints, from its own row. |
 | **Documents read by AI** | The AI model reads a sample of documents and checks them against your rules in words. |
 
-**Looks like your sample** and **No copied real rows** run only when you [attach a reference sample](../chat/#attach-a-file) in the chat. The document tests appear only for scenarios that make documents.
+**Looks like your sample** and **No copied real rows** run only when you [attach a reference sample](../chat/#attach-a-file) in the chat. The document tests appear only for scenarios that make documents. **Documents read by AI** also needs at least one rule under **Rules the AI reads in documents**.
 
 ## Add a check
 
@@ -76,7 +76,7 @@ Each check has a **Must pass** switch, **Edit** and **Delete**. **Show as formul
 
 ## Auto-fix
 
-**Auto-fix rows that break a check** is on by default. While generating, rows that break one of your checks are generated again, at most twice, with the problem explained to the model. It adds a little model cost, and the report says how many rows were fixed. Auto-fix does nothing on Offline.
+**Auto-fix rows that break a check** is on by default. While generating, rows that break one of your checks are generated again, at most twice, with the problem explained to the model. It adds a little model cost. The run card in the chat says how many rows were generated again and how many now pass. Auto-fix does nothing on Offline.
 
 ## Rules the AI reads in documents
 
@@ -88,7 +88,7 @@ Ask in plain words: "add a check that coverage ends after it starts", "make the 
 
 ## Re-test a finished run
 
-After you change the tests, you don't need to generate again. On a run's **Evaluation** tab, or on the run card in the chat, choose **Re-test with current tests**. Studio runs the scenario's current tests on the run's saved files in seconds. Nothing is generated.
+After you change the tests, you don't need to generate again. On a run's **Evaluation** tab (for a run of a saved scenario), or on the run card in the chat, choose **Re-test with current tests**. Studio runs the scenario's current tests on the run's saved files. Nothing is generated.
 
 <Aside type="note">
 Re-testing works on finished runs whose files are kept, up to 500,000 rows.

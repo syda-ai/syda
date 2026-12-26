@@ -79,6 +79,7 @@ Each document is a schema with a template and foreign keys to the columns it sho
 "ClinicalNote": {
     "__template__": True,
     "__description__": "Clinical visit note linked to a diagnosis record",
+    "__name__": "ClinicalNote",
     "__depends_on__": ["diagnosis", "patient", "provider"],
     "__foreign_keys__": {
         "patient_name":   ["patient",   "patient_name"],
@@ -144,6 +145,7 @@ loader.write_to_database(structured)
 
 ```text
 output/
+├── .syda_cache/
 ├── patient.csv
 ├── provider.csv
 ├── diagnosis.csv

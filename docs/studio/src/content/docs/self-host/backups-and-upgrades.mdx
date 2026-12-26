@@ -104,7 +104,7 @@ Run these from the `platform/` folder.
 
 </Steps>
 
-The backend updates the database schema itself when it starts. A database from an older Studio is brought up to date on the first start. A run that was in progress when you upgraded is tried again from the start, as one of its attempts.
+The backend updates the database schema itself when it starts. A database from an older Studio is brought up to date on the first start. A stopping worker gives running work 60 seconds to finish (`GENERATION_SHUTDOWN_GRACE`). A run still going after that is tried again from the start once its worker has gone quiet for `GENERATION_LEASE_SECONDS` (120 by default), and that counts as one of its attempts.
 
 ### Saved scenarios across versions
 

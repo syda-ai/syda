@@ -3,13 +3,19 @@ title: Command line
 description: Every syda command and option, for generating data from YAML or JSON schemas, validating them, and working with a live database.
 ---
 
-The `syda` command comes with the package. It generates data from YAML or JSON schema files, checks them, and reads from and writes to databases. No Python needed.
+The `syda` command comes with the package. It generates data from YAML or JSON schema files, checks them, and reads from and writes to databases. You don't write any Python.
 
 ```text
-syda --help
+$ syda --help
+Usage: syda [OPTIONS] COMMAND [ARGS]...
+
+  syda — AI-powered synthetic data generation.
+
+Options:
+  --help  Show this message and exit.
 
 Commands:
-  db        Database integration: infer schemas and generate data from a live DB.
+  db        Database integration: infer schemas and generate data from a...
   generate  Generate synthetic data from schema(s).
   validate  Validate schema file(s) without generating data.
   version   Print syda version and exit.
@@ -17,7 +23,7 @@ Commands:
 
 ## Provider and key
 
-`syda generate` and `syda db generate` read a `.env` file in the current folder, then pick the provider from the first key they find, in this order:
+When you don't pass `--provider`, `syda generate` and `syda db generate` pick the provider from the first of these variables that is set, in this order:
 
 | Variable | Provider | Default model |
 |----------|----------|---------------|
@@ -30,6 +36,8 @@ Commands:
 `openai_compatible` is never picked on its own: pass `--provider openai_compatible --base-url ...`. `--api-key` (or the `SYDA_API_KEY` variable) overrides the provider's own variable.
 
 For Azure OpenAI, pass your endpoint as `--base-url` and your deployment name as `--model`.
+
+Both commands also load a `.env` file, but they look for it in the folder where the `syda` package is installed and the folders above it, not in your current folder. To be sure your key is found, export it in your shell.
 
 ## syda generate
 

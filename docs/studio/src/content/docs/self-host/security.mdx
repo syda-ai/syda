@@ -17,7 +17,7 @@ Each account is its own workspace. Scenarios, chats, runs, downloads, database c
 - **Runs don't copy secrets.** A queued run records which provider and model to use; the worker loads the key from the owner's encrypted settings when the run starts.
 - **Sessions** use an HTTP-only cookie (`syda_session`, SameSite Lax) that lasts 30 days and is signed with `AUTH_SECRET_KEY`. Set `COOKIE_SECURE=true` behind HTTPS so it is only sent over HTTPS.
 - **Invite codes** are stored as SHA-256 hashes, and sign-in codes as keyed hashes. Neither can be read back from the database.
-- **Error messages** never include an exception's own text, which can quote a provider's answer, a key or generated data. People see a plain sentence and a short reference; the details go to the server log under that reference.
+- **Unexpected errors** never show an exception's own text, which can quote a provider's answer, a key or generated data. People see a plain sentence and a short reference; the error's type and where it happened go to the server log under that reference.
 
 When `AUTH_SECRET_KEY` and `PROVIDER_ENCRYPTION_KEY` are empty, Studio generates them and keeps them in the `settings_data` volume. To manage them yourself, set them in `platform/.env` and keep them in your secrets manager. Back up whichever you use: see [Backups and upgrades](../backups-and-upgrades/).
 

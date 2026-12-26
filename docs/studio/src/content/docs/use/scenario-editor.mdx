@@ -11,15 +11,15 @@ The scenario editor shows every part of a [scenario](../../concepts/#scenario) o
 
 ## Save your changes
 
-Changes are not saved until you choose **Save changes** at the top of the page. If you came from a chat, **Save and return to chat** saves and takes you back; the chat then continues from your edits.
+Changes are not saved until you choose **Save changes** at the top of the page. **Generate dataset** also saves them before it starts the run. If you came from a chat, **Save and return to chat** saves and takes you back; the chat then continues from your edits.
 
 ## The side panel
 
-The panel next to the tabs (below them on a phone) sums up the scenario as you edit:
+The panel next to the tabs (below them on a narrow screen, where **Preview** and **Generate** move to a bar at the bottom) sums up the scenario as you edit:
 
 - The number of instances and workflow steps, the **Estimated cost** and the **Model**.
 - **You'll get**: the rows each table will get, worked out from the plan without generating anything.
-- Problems, grouped as **Fix before generating** or **Worth a look**. Select one to jump to the tab where you fix it. Tabs with a problem show a dot.
+- Problems, under **Fix before generating** when at least one blocks the run, otherwise under **Worth a look**. Select one to jump to the tab where you fix it. Tabs with a problem show a dot.
 - **Generate dataset** starts a full run.
 - **Preview** (for example **Preview 5 customers**) makes a small real sample with your current settings, unsaved changes included. It isn't added to the scenario's runs. Choose **Open the sample** to look at it.
 
@@ -43,7 +43,7 @@ Code written by the AI runs in an isolated sandbox, and the run's report says wh
 
 **Rows per AI request** sets how many rows the AI writes in one request (up to 100). Empty means up to 50, fewer for tables with many columns.
 
-**Model settings** override the provider's settings for this scenario: **Temperature**, **Top-p**, **Top-k** (Anthropic and Gemini only), **Max output tokens** and **Seed** (OpenAI only). Leave them empty to use the settings from [Connections](../connections/). Some models ignore temperature, top-p and top-k.
+**Model settings** override the connection's settings for this scenario: **Temperature**, **Top-p** and **Max output tokens**. Leave a field empty to use the setting from [Connections](../connections/); an empty **Max output tokens** means the server's limit. Some models ignore temperature and top-p. The form also has **Top-k** and **Seed** fields, but this version of Studio doesn't send them to the model.
 
 ## Schema
 
@@ -88,4 +88,4 @@ The tests Studio runs after each run, and your own checks. See [Tests and checks
 
 ## Runs
 
-Every full run of this scenario, newest first, with its status and a **Download** button. See [Runs and results](../runs/).
+The full runs of this scenario, newest first (up to 100), each with its status and, while its files are kept, a **Download** button. See [Runs and results](../runs/).

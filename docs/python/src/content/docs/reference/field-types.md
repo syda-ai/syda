@@ -44,9 +44,9 @@ sku:
 | Constraint | Applies to | Shorthand next to `type` | What Syda does |
 |------------|-----------|:---:|----------------|
 | `primary_key` | any | yes | Asks for unique values. Whole-number keys (`integer`, `int`, `number`, `float`) are numbered 1, 2, 3… in each table. Other keys get a numbered suffix if any repeat. |
-| `unique` | any | yes | Asks for unique values. If any repeat, each value is cut to 20 characters and given its row number. |
+| `unique` | any | yes | Asks for unique values. If any repeat, every value in the column is cut to its first 20 characters and given `_` and its row number, counting from 0 (`dup_0`, `dup_1`). |
 | `not_null` | any | yes | Asks for a value in every row. |
-| `nullable` | any | yes | `false` means the same as `not_null: true`. |
+| `nullable` | any | yes | `false` asks for a value in every row, like `not_null: true`. |
 | `enum` | text, numbers | yes | Asks for one of the listed values. Not enforced; add an `allowed_values` [scenario check](../scenario-format/#checks) when it must hold. Limits [ready-made](../../guides/ready-made-values/) places and countries. |
 | `length` | text | yes | Asks for this length. Longer values are cut. |
 | `min_length` | text | yes | Asks for at least this length. |
@@ -58,7 +58,7 @@ sku:
 | `pattern` | text | no | Asks for values matching this regular expression. Not enforced. |
 | `format` | text, dates | no | Asks for this format, such as `YYYY-MM-DD`. Not enforced. |
 
-Every constraint, including ones not listed here, is written into the request to the model as `name: value`, so the model sees it.
+In direct mode, every constraint, including ones not listed here, is written into the request to the model as `name: value`. `primary_key`, `unique` and `not_null` are written only when they are `true`. In code-gen mode the model sees only `length`, `min_length`, `max_length`, `min`, `max`, `primary_key`, `unique`, `format` and `enum`.
 
 A constraint in the wrong place is ignored without an error: `min: 0` next to `type` does nothing. Keep `min`, `max`, `decimals`, `pattern` and `format` inside `constraints`.
 

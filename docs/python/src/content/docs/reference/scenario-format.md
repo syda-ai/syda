@@ -70,7 +70,7 @@ Unknown fields are rejected, so a misspelled key fails at once. `scenario.model_
 |-------|------|---------|---------|
 | `name` | text | required | Scenario name. Also the prefix of instance IDs (`shop-orders-000001`) and the seed for planned counts and times. |
 | `description` | text | `""` | Context given to the model. |
-| `secondaryMetric` | mapping | `{}` | A target given to the model as context, such as `{"name": "Denial rate", "value": "20%"}`. |
+| `secondaryMetric` | mapping | `{}` | A target given to the model as context, such as `{"label": "Denial rate", "value": "20%"}`. Only `label` and `value` are read. |
 | `rules` | list of text | `[]` | Plain-language rules given to the model. Not checked. |
 | `checks` | list of [checks](#checks) | `[]` | Rules Syda checks after generation. |
 | `schemas` | mapping | required | Table name → [schema](../../guides/schemas/). |
@@ -93,7 +93,7 @@ Unknown fields are rejected, so a misspelled key fails at once. `scenario.model_
 | `maxRecordsPerInstance` | integer | none | Upper bound. Each instance gets a seeded count between the two. |
 | `repeatWith` | step name | none | One row for every row of that earlier step in the same instance. Can't be combined with counts. |
 | `timestampField` | column name | none | A column the plan fills with ordered times. Must exist in the table. |
-| `timeOffsetDays` | integer | step position | Days after the instance start, before each instance's own pace (1 to 3 times) is applied. |
+| `timeOffsetDays` | integer | the step's position, counting from 0 | Days after the instance start, before each instance's own pace (1 to 3 times) is applied. |
 | `values` | mapping | `{}` | Fixed values for every row of the step. |
 
 ## Paths
@@ -106,11 +106,11 @@ Unknown fields are rejected, so a misspelled key fails at once. `scenario.model_
 | `steps` | list of step names | required | At least one, in workflow order, no repeats, including each step's parent step. |
 | `weight` | number > 0 | `1.0` | Relative share of instances. |
 | `overrides` | mapping | `{}` | Step name → values for this path, such as `{"claim": {"status": "denied"}}`. |
-| `recordsPerInstance` | mapping | `{}` | Step name → `{min, max}` row counts for this path. Not for steps that use `repeatWith`. |
+| `recordsPerInstance` | mapping | `{}` | Step name → `{min}` or `{min, max}` row counts for this path. Not for steps that use `repeatWith`. |
 
 Counts are exact: each path gets its weighted share of instances, rounded so the total matches. When there are at least as many instances as paths, every path gets at least one.
 
-Without `paths`, every instance takes one path named `default` through all steps. If there are no paths but there are `absence_by_value` checks, Syda makes two paths instead: `approved` with all steps (80%), and one without the absent tables and their children (20%, or the percentage in `secondaryMetric.value`).
+Without `paths`, every instance takes one path named `default` through all steps. If there are no paths but there are `absence_by_value` checks, Syda makes two paths instead: `approved` with all steps (80%), and one named after the check's `value` without the absent tables and their children (20%, or the percentage in `secondaryMetric.value`).
 
 ## Catalogs
 
@@ -131,7 +131,7 @@ Catalogs are made before the steps, in the order listed. A catalog can link only
 |-------|------|---------|
 | `name` | text | Unique. Used in error messages. |
 | `source` | `table.column` | The value to copy. Its step must have one row per instance. |
-| `targets` | list of `table.column` | Where to copy it. Each must come after the source on every path that has it. |
+| `targets` | list of `table.column` | Where to copy it. Each must be in a step table at or after the source's step, and every path with the target's step must also have the source's step. A column can be the target of one binding only. |
 
 ## Checks
 
@@ -178,14 +178,14 @@ Missing tables or columns count as violations, and so do timestamps that can't b
 
 `custom_rule` and `semantic_invariant` use a small, safe expression language, not Python's `eval`:
 
-- **Names**: the row's columns by name. A record the row links to by a foreign key, by table name: `unit_price == products.price`.
+- **Names**: the row's columns by name. Another table's columns by table name: `orders.status` reads the `orders` row of the same instance, and `unit_price == products.price` reads the catalog row this row's foreign key points at.
 - **Operators**: comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `not in`, `is`, `is not`), `and`, `or`, `not`, arithmetic, and `x if cond else y`.
 - **Functions**: `abs`, `min`, `max`, `round`, `len`, `str`, `int`, `float`, `bool`, `any`, `all`, `lower`, `upper`, `strip`, `is_none`.
 - **Methods**: `lower`, `upper`, `strip`, `lstrip`, `rstrip`, `startswith`, `endswith`, `replace`, `split`, `isdigit`, `isalpha`, `isalnum`, `get`, `isoformat`.
 - **Constants**: `none`, `null`, `true`, `false` (any case).
 - **SQL habits are read too**: `IS NULL`, `IS NOT NULL`, `AND`, `OR`, `NOT`, `IN`, `<>` and a spaced `=` become their Python forms (outside quoted text).
 
-Numbers are compared with a tolerance of one millionth, so `total == subtotal + tax` isn't broken by rounding. An expression that raises an error counts as a violation. Expressions are checked when the scenario is defined: a syntax error, a function that isn't allowed, or a name that isn't a column or table fails right away.
+`==` and `!=` treat two numbers within one millionth of each other as equal, so `total == subtotal + tax` isn't broken by rounding. An expression that raises an error counts as a violation. Expressions are checked when the scenario is defined: a syntax error, a function that isn't allowed, or a name that isn't a column or table fails right away.
 
 ### Check helpers
 
@@ -198,12 +198,16 @@ A scenario fails to load, with a message naming the problem, when:
 
 - Step names repeat, or two steps make the same table.
 - A step names a table not in `schemas`, a `timestampField` not in its table, or values for unknown columns.
+- `maxRecordsPerInstance` is below `recordsPerInstance`, or a step with `repeatWith` also sets counts.
 - A `repeatWith` names a step that isn't earlier.
+- Steps with a `timestampField` don't have increasing `timeOffsetDays` in workflow order.
+- A foreign key points at a table or column that doesn't exist.
 - A path names unknown steps, repeats a step, breaks workflow order, leaves out a step's parent step, or overrides or counts a step it doesn't include.
 - A step, path or binding tries to set a value the plan owns: primary keys, keys other tables point at, foreign keys or timestamps.
-- A schema uses `scenario_instance_id` or `scenario_path` (or the names you chose) as a column.
+- A schema uses `scenario_instance_id`, `scenario_path` (or the names you chose) or `syda_scenario_row_key` as a column, or `instanceIdField` and `pathField` are the same.
 - A check names unknown tables or columns, or has an expression that can't be read.
-- A binding's source has several rows per instance, or comes after a target.
+- A `temporal_order` check names a column that isn't `date` or `datetime`, or a `sum_matches` check has columns that aren't numbers, has both columns in one table, or has a parts table with no foreign key to the total's table.
+- A binding's source has several rows per instance or comes after a target, a target isn't in a step table, or two bindings set the same column.
 - A catalog is also a step, is listed twice, or links to a later catalog.
 
 ## Results

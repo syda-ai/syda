@@ -54,7 +54,7 @@ If the server uses email-code sign-in only, password sign-in is off: request a c
    curl -b cookies.txt https://studio.example.com/api/status/JOB_ID
    ```
 
-   `status` moves through `queued`, `generating`, `validating` and `evaluating` to `complete`, `failed` or `cancelled`. `progress` goes from 0 to 100, and `currentStage` says what is happening.
+   `status` moves from `queued` through `generating` and `evaluating` to `complete`, `failed` or `cancelled`. `progress` goes from 0 to 100, and `currentStage` says what is happening.
 
 4. **Download the data** when the status is `complete`:
 
@@ -112,9 +112,9 @@ If the server uses email-code sign-in only, password sign-in is off: request a c
 | `POST /api/connections/export` | Write a finished run into a database. |
 | `GET /api/settings` | Your AI providers and the model in use. Keys are never returned. |
 | `GET /api/features` | Features added by installed [extensions](../extensions/). |
-| `GET /api/health` | `{"status": "ok"}` when the API is up. No sign-in needed. |
+| `GET /api/health` | Answers with `"status": "ok"` when the API is up. No sign-in needed. |
 
-Errors come back with an HTTP status and a `detail` field holding a plain sentence: `404` for something that doesn't exist or isn't yours, `409` when a run isn't in the right state (for example downloading before it is complete), `422` for a scenario with problems, `429` over a limit.
+Errors come back with an HTTP status and a `detail` field: `404` for something that doesn't exist or isn't yours, `409` when a run isn't ready (for example downloading before it is complete), `422` for a scenario with problems, `429` over a limit. Most `detail` values are a plain sentence. A request whose fields don't fit gets a list of problems instead, and sign-in errors are codes such as `LOGIN_BAD_CREDENTIALS`.
 
 ## Endpoint reference
 

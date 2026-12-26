@@ -7,9 +7,9 @@ Some columns are hard for an AI to fill well in big runs. Asked for 50,000 addre
 
 ## Use one
 
-On the scenario editor's **Schema** tab, open a column's **Values from** menu and pick a ready-made value instead of **AI writes it**. The menu groups them, for example **US address → City**.
+On the scenario editor's **Schema** tab, open a column's **Values from** menu and pick a ready-made value instead of **AI writes it**. The menu groups them: for example, **City** under **US address**.
 
-When a column's name looks like one a ready-made value fits (`zip_code`, `email`, `npi`), a **Use ready-made …** link appears under the menu. Studio also warns in the side panel when a big run would leave such a column to the AI, and a run's evaluation report lists columns that ended up with **Few different values**.
+When a column's name looks like one a ready-made value fits (`zip_code`, `email`, `npi`), a **Use ready-made …** link appears under the menu. Studio also warns in the side panel when a run of 1,000 or more instances would leave such a column to the AI, and a run's evaluation report lists columns that ended up with **Few different values**.
 
 You can ask in the chat too: "use real US addresses for members".
 

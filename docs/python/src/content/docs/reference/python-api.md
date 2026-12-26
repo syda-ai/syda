@@ -59,7 +59,7 @@ generate_for_schemas(
 | `schemas` | Table name → schema dict, or path to a `.yml`, `.yaml` or `.json` file. |
 | `prompts` | Table name → extra instructions for the model. |
 | `sample_sizes` | Table name → rows. |
-| `output_dir` | Folder for files, documents, the run report and the code cache. Without it, nothing is written. |
+| `output_dir` | Folder for files, documents, the run report and the code cache. Without it, nothing is written, except the code cache when you set `cache_dir`. |
 | `default_sample_size` | Rows for tables not in `sample_sizes`. |
 | `default_prompt` | Prompt for tables not in `prompts`. |
 | `custom_generators` | Table name → column name → function `fn(row, col_name)` or `fn(row, col_name, parent_dfs)`. See [Custom generators](../../guides/custom-generators/). |
@@ -89,6 +89,10 @@ generate_for_sqlalchemy_models(
 
 `sqlalchemy_models` is a model class or a list of them. Tables are keyed by `__tablename__`. The other arguments work as in `generate_for_schemas`; set `max_workers` and `generation_mode` on `ModelConfig` instead.
 
+:::caution
+This method currently fails with `ValueError: Unsupported schema type: tuple`. Pass the models to `generate_for_schemas` instead, keyed by `__tablename__`: `generate_for_schemas(schemas={"customers": Customer, "orders": Order})`.
+:::
+
 ### last_report
 
 After a run, `generator.last_report` is a [`RunReport`](#runreport).
@@ -108,7 +112,7 @@ A pydantic model with the provider, model and generation settings.
 | `generation_mode` | text | `"auto"` | `auto`, `direct` or `codegen`. See [Large datasets](../../guides/large-datasets/). |
 | `codegen_threshold` | integer ≥ 1 | `500` | In `auto`, tables with more rows use code-gen. Applies to scenario tables too. |
 | `batch_size` | integer > 0 | `None` | Rows per request in direct mode. `None` chooses by table size. |
-| `max_retries` | integer ≥ 0 | `3` | Retries per request for rate limits, timeouts and server errors. |
+| `max_retries` | integer ≥ 0 | `3` | Retries per request after an error such as a rate limit, a timeout or a server error. Authentication and validation errors are not retried. |
 | `max_workers` | integer ≥ 1 | `1` | Tables made at the same time. |
 | `codegen_sandbox` | bool | `False` | Run model-written code in an isolated child process. `SYDA_CODEGEN_SANDBOX=1` does the same. |
 

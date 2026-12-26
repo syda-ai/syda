@@ -46,7 +46,7 @@ Add `generator` to a column, naming a group and a field:
   </TabItem>
 </Tabs>
 
-The model writes `member_id` and `plan_notes`. Syda fills the rest:
+The model writes `member_id` and `plan_notes`. Syda fills the rest, for example (each run draws new values):
 
 ```text
 full_name         email                    phone           city         state  zip
@@ -95,7 +95,7 @@ An unknown name such as `us_address.town` fails when the schema is loaded, with 
   ```
 
 - **`unique` avoids repeats** where the generator can, adding a number when it must (`jane.doe1@example.com`).
-- **Each run draws new values.** Values are not repeated from one run to the next.
+- **Each run draws new values.** Every run starts from a new random seed, so runs don't give the same data.
 
 ## Use one in your own code
 
@@ -114,7 +114,7 @@ custom_generators = {
 results = gen.generate_for_schemas(schemas=schemas, custom_generators=custom_generators)
 ```
 
-With the same seed, the value depends only on the row number, so the same seed gives the same values every run. `countries=["DE", "FR"]` limits an `address.*` generator to those countries.
+With a seed, a value depends only on the seed and the row number (and, for `person.*`, on the row's `country` and `state` or `region` columns), so the same seed gives the same values every run. Without one, each generator draws its own seed. `countries=["DE", "FR"]` limits an `address.*` generator to those countries.
 
 `fill()` returns values for many rows at once, as lists keyed by column:
 

@@ -78,7 +78,7 @@ customer_id: foreign_key
 total: float
 ```
 
-The table names in a foreign key are the keys you use in `schemas` (or the `__tablename__` for SQLAlchemy). All the ways to write a link are in [Foreign key syntax](../../reference/foreign-keys/).
+The table names in a foreign key are the keys you use in `schemas`. A SQLAlchemy `ForeignKey("customers.id")` names the parent by its `__tablename__`, so use that as the parent's key in `schemas`. All the ways to write a link are in [Foreign key syntax](../../reference/foreign-keys/).
 
 ## What Syda does with links
 
@@ -90,7 +90,7 @@ The table names in a foreign key are the keys you use in `schemas` (or the `__ta
      2. orders (depends on: customers)
    ```
 
-2. **Values.** For each foreign key column, Syda picks a value from the parent column, at random, for every row. The model never invents a key.
+2. **Values.** For each foreign key column, Syda picks a value from the parent column, at random, for every row. Whatever the model wrote in that column is replaced, so no key is invented.
 3. **Same parent row.** When a table has several foreign keys to one parent (for example `patient_id` and `patient_name`, both from `patient`), each row takes all of them from the same parent row. This is how documents show a matching name and date of birth.
 4. **Check.** After all tables are made, Syda checks every foreign key value against its parent and raises `ValueError: Referential integrity validation failed` if one points nowhere.
 
@@ -119,7 +119,7 @@ __depends_on__: [Product, Transaction]
 
 ## A table that points at itself
 
-A column can point at its own table, such as `employees.manager_id` → `employees.id`. Syda fills it after the table is made: the first row has no manager (or itself, when the column can't be empty), and each later row points at an earlier row. Self links don't affect the order.
+A column can point at its own table, such as `employees.manager_id` → `employees.id`. Syda fills it after the table is made. The first row, and some rows in the first tenth of the table, have no manager. When the column can't be empty (`not_null`, `nullable: false` or `primary_key`), those rows point at the first row instead. Every other row points at an earlier row. Self links don't affect the order.
 
 ## Make independent tables at the same time
 
@@ -129,7 +129,9 @@ Tables with no link between them can be made in parallel. Set `max_workers`:
 results = generator.generate_for_schemas(schemas=schemas, max_workers=4)
 ```
 
-Or set it once with `ModelConfig(max_workers=4)`. A table still waits for its parents. A circular chain of foreign keys between different tables can't be ordered; break it with a self link or by dropping one key.
+Or set it once with `ModelConfig(max_workers=4)`. A table still waits for its parents.
+
+A circular chain of foreign keys between different tables (`A` → `B` → `A`) can't be ordered. Syda stops before generating anything with `ValueError: Circular dependencies detected in schemas`. Drop one of the keys to break the loop.
 
 ## Next
 

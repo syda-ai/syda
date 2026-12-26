@@ -23,7 +23,7 @@ The backend logs requests, chat and template work. The worker logs runs. To see 
 
 When something fails that nobody planned for, Studio says so and gives a short reference:
 
-> Something went wrong while saving the chat. Try again; if it keeps happening, share reference 3f9a1c2b.
+> Something went wrong while drafting the scenario. Try again; if it keeps happening, share reference 3f9a1c2b.
 
 The details are in the log under that reference, without any key or data:
 
@@ -59,9 +59,9 @@ A failed run says what went wrong in its own words. When the cause is unknown it
 
 **The chat says "Offline is selected in the model menu".** Pick a connected model in the model menu in the chat box. Offline can generate but not draft.
 
-**"Could not decrypt the saved provider key. Check PROVIDER_ENCRYPTION_KEY."** The encryption key changed since the key was saved, usually because `settings_data` was lost or `PROVIDER_ENCRYPTION_KEY` was changed. Restore the old key, or have people enter their keys and database passwords again.
+**Chat messages or new runs fail with a server error, and the backend log says "Could not decrypt the saved provider key. Check PROVIDER_ENCRYPTION_KEY."** The encryption key changed since the key was saved, usually because `settings_data` was lost or `PROVIDER_ENCRYPTION_KEY` was changed. Restore the old key, or have people enter their keys and database passwords again.
 
-**A run fails with "The AI provider refused a request…".** The message gives the provider's own reason, such as a rejected key or a model that doesn't exist. Fix it under **Connections**, or pick another model.
+**A run fails with "The AI provider refused a request…".** The message gives the provider's own reason when it sends one, such as a model that doesn't exist. Fix it under **Connections**, or pick another model. A rejected key shows "The AI provider didn't accept the saved key" instead; enter the key again under **Connections & settings → AI models**.
 
 **"The AI provider kept turning requests away because of its rate limit or quota."** Your provider's limits, not Studio's. Wait a few minutes, or raise the limit with your provider.
 

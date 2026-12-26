@@ -18,12 +18,12 @@ Choose **Generate dataset** on a chat card (after **Review plan**) or in the sce
 | **Queued** | Waiting for a generation worker. |
 | **Generating** | Writing the tables. The percentage shows progress. |
 | **Checking** | Running the tests. |
-| **Complete** | Every must-pass and report-only test passed. |
+| **Complete** | No test failed. |
 | **Needs review** | A report-only test failed. The files are kept. |
 | **Failed** | A must-pass test failed, or generation stopped with an error. The run page says why. |
 | **Cancelled** | You chose **Cancel run**. |
 
-If a run fails for a reason that may pass, such as a busy AI provider, Studio queues it again by itself, up to 3 attempts in all.
+If a run fails for a reason that may pass, such as a busy AI provider, Studio queues it again by itself, up to 3 attempts in all by default.
 
 ## Find your runs
 
@@ -37,7 +37,7 @@ The **Scenarios** page lists each scenario with its latest result, grouped by th
 
 ![A run page on the Generated data tab, showing the Customer table and its checks](../../../assets/screens/run-data.webp)
 
-The top of the page has the run's actions: **Cancel run** while it is going, **Edit scenario**, **Export to database**, **Download dataset** and **JSON**. It has four tabs.
+The top of the page has the run's actions: **Cancel run** while it is going, **Edit scenario** (or **Save as scenario** if the run's scenario isn't saved), and, once the files are ready, **Export to database**, **Download dataset** and **JSON**. It has up to four tabs.
 
 ### Overview
 
@@ -61,11 +61,11 @@ Only for scenarios that make documents. Step through the documents, open one on 
 
 The result of every test:
 
-- **Generation results**: rows per table and the overall result.
-- **Re-test with current tests**: runs the scenario's current tests on these files without generating again. See [Tests and checks](../tests/#re-test-a-finished-run).
-- **Evaluation report**: whether it passed, the share of instances each path got against the plan, the scores for links and dates, and a table of every test with its value and violations.
+- **Data generation complete**: the requested scenario instances, the rows generated and the number of tables.
+- **Re-test with current tests** (for a run of a saved scenario): runs the scenario's current tests on these files without generating again. See [Tests and checks](../tests/#re-test-a-finished-run).
+- **Evaluation report**: whether it passed, each path's expected and actual instances, the causal consistency and referential integrity scores, the total violations, and a table of every test with its value and violations.
 - **Few different values**: columns where a big run repeated a few values. The report names a [ready-made value](../ready-made-values/) to use instead.
-- The rows that failed each check, with the rule and the reason. The first 200 are shown; **Show 1,000 more** loads more.
+- The rows that failed each check, with the rule and the reason. The first 200 are shown; **Show … more** loads up to 1,000 more.
 
 **Download JSON** and **Download HTML** save the full report, including every failed row.
 
@@ -73,7 +73,7 @@ The result of every test:
 
 **Download dataset** gives you CSV files: one file for a single table, or a zip with one CSV per table and any documents. **JSON** gives the same data as JSON files.
 
-The CSV columns are the ones in your schema. Codes with leading zeros, such as ZIP `02139`, stay text.
+The CSV columns are the ones in your schema, plus `scenario_instance_id` and `scenario_path`, which tie each row to its scenario instance and path. Codes with leading zeros, such as ZIP `02139`, stay text.
 
 ## Export to a database
 

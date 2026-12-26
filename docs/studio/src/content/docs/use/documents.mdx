@@ -32,7 +32,7 @@ On the scenario editor's **Schema** tab, choose **Add document**. The window has
 
 A live preview with sample values shows how it looks. Choose **Add document** to add the table.
 
-Built-in layouts are A4, ready to print and self-contained: no outside fonts, images or links. They hide values that are missing. Each type also adds fields of its own, such as an invoice number, issue and due dates, and notes.
+Built-in layouts are A4, ready to print and self-contained: no outside fonts, images or links. They hide values that are missing. Each type except Custom HTML also adds fields of its own, such as an invoice's number, issue and due dates, and notes.
 
 ### Upload your own template
 
@@ -40,7 +40,7 @@ Choose **Upload your template**, then:
 
 <Steps>
 
-1. Choose a file: a PDF, a photo or scan (JPEG or PNG), a Word `.docx` file or an HTML file, up to 8 MB.
+1. Choose a file: a PDF, a photo or scan (JPEG, PNG or WebP), a Word `.docx` file or an HTML file, up to 8 MB.
 2. Pick the table that gets one document per row.
 3. Optionally name it and pick PDF or HTML.
 4. Choose **Use this template**.
@@ -54,7 +54,7 @@ What happens next depends on the file:
 
 Your sample and the rebuilt version with sample values appear side by side. Choose **Rebuild again** if you want another try, then **Add document**.
 
-Your sample itself is not stored. For a fillable form, only the blank form is kept, with any values it came with cleared.
+A sample uploaded here is not stored. For a fillable form, only the blank form is kept, with any values it came with cleared. A template attached in the chat is different: Studio keeps the file in your account so the chat can use it in a later message, and removes files older than 7 days when you attach another.
 
 <Aside type="note">
 HEIC photos and password-protected PDFs can't be read. Export the photo as JPEG or PNG, or upload an unprotected copy of the PDF.
@@ -68,6 +68,8 @@ A document table's section on the **Schema** tab has:
 - **Format**: PDF or HTML.
 - **Remove template**: turns it back into an ordinary table.
 - **Advanced: edit HTML**: edit the template yourself. Placeholders such as `{{ invoice_number }}` take the row's values. Fields linked through a foreign key show the parent row's values.
+
+For a fillable PDF form, the section only has **Remove template**. To change the layout, upload the form again.
 
 **Make document table** turns any table into a document table with a simple starter template you can then edit.
 

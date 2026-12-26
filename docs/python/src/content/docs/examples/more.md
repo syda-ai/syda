@@ -37,9 +37,9 @@ Every example lives in the [`examples` folder on GitHub](https://github.com/syda
 
 | Example | What it shows |
 |---------|---------------|
-| [`database_integration/example_load_schemas.py`](https://github.com/syda-ai/syda/blob/main/examples/database_integration/example_load_schemas.py) | Read schemas from the bundled SQLite database and generate from them. |
-| [`database_integration/example_save_schemas.py`](https://github.com/syda-ai/syda/blob/main/examples/database_integration/example_save_schemas.py) | Save the schemas as YAML files first, then generate from the files. |
-| [`database_integration/example_postgres.py`](https://github.com/syda-ai/syda/blob/main/examples/database_integration/example_postgres.py) | The same against PostgreSQL, with write-back. SQL scripts for PostgreSQL and MySQL demo databases are in the folder. |
+| [`database_integration/example_load_schemas.py`](https://github.com/syda-ai/syda/blob/main/examples/database_integration/example_load_schemas.py) | Read schemas from the bundled SQLite database, generate from them and write the rows back. |
+| [`database_integration/example_save_schemas.py`](https://github.com/syda-ai/syda/blob/main/examples/database_integration/example_save_schemas.py) | Save the schemas as YAML files first, then generate from the files and write the rows back. |
+| [`database_integration/example_postgres.py`](https://github.com/syda-ai/syda/blob/main/examples/database_integration/example_postgres.py) | The same against PostgreSQL. SQL scripts for PostgreSQL and MySQL demo databases are in the folder. |
 
 ## Large datasets
 
@@ -58,4 +58,4 @@ Every example lives in the [`examples` folder on GitHub](https://github.com/syda
 | Example | What it shows |
 |---------|---------------|
 | [`cli`](https://github.com/syda-ai/syda/tree/main/examples/cli) | `demo.sh` runs every `syda` command against YAML schemas and a demo SQLite database; `demo_large_dataset.sh` covers batching and code-gen. See the [CLI reference](../../reference/cli/). |
-| [`mcp`](https://github.com/syda-ai/syda/tree/main/examples/mcp) | Calling the MCP server's tools from Python, and tests for each tool. See [MCP server](../../reference/mcp-server/). |
+| [`mcp`](https://github.com/syda-ai/syda/tree/main/examples/mcp) | Calling the MCP server's tools from Python, and test scripts for the tools. See [MCP server](../../reference/mcp-server/). |

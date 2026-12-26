@@ -5,13 +5,13 @@ description: Generate a five-table CRM dataset straight from SQLAlchemy model cl
 
 import { Aside } from "@astrojs/starlight/components";
 
-If your app already has SQLAlchemy models, you don't need to write schemas. Pass the model classes to `generate_for_sqlalchemy_models`, and Syda reads the columns, keys, docstrings and comments.
+If your app already has SQLAlchemy models, you don't need to write schemas. Pass the model classes to `generate_for_schemas`, keyed by their `__tablename__`, and Syda reads the columns, keys, docstrings and comments.
 
 Source: [`examples/structured_only/example_sqlalchemy_models.py`](https://github.com/syda-ai/syda/blob/main/examples/structured_only/example_sqlalchemy_models.py)
 
 ## The models
 
-A CRM with customers, their contacts, products, orders and order items. Docstrings and `comment=` arguments tell the model what each table and column is for.
+A CRM with customers, their contacts, products, orders and order items. Docstrings and `comment=` arguments tell the model what each table and column is for. This is the source's models without their `relationship(...)` attributes and with docstrings cut to one line.
 
 ```python title="models.py"
 import datetime
@@ -34,10 +34,11 @@ class Contact(Base):
     """Individual person associated with a customer organization."""
     __tablename__ = "contacts"
     id = Column(Integer, primary_key=True)
-    customer_id = Column(Integer, ForeignKey("customers.id"), nullable=False)
+    customer_id = Column(Integer, ForeignKey("customers.id"), nullable=False, comment="Customer this contact belongs to")
     first_name = Column(String(50), nullable=False, comment="Contact's first name")
     last_name = Column(String(50), nullable=False, comment="Contact's last name")
     email = Column(String(100), nullable=False, unique=True, comment="Contact's email address")
+    phone = Column(String(20), comment="Contact's phone number")
     position = Column(String(100), comment="Job title or position")
     is_primary = Column(Boolean, default=False, comment="Whether this is the primary contact")
 
@@ -54,7 +55,7 @@ class Order(Base):
     """Customer order for products or services."""
     __tablename__ = "orders"
     id = Column(Integer, primary_key=True)
-    customer_id = Column(Integer, ForeignKey("customers.id"), nullable=False)
+    customer_id = Column(Integer, ForeignKey("customers.id"), nullable=False, comment="Customer who placed the order")
     order_date = Column(Date, nullable=False, comment="Date when order was placed")
     status = Column(String(20), comment="New, Processing, Shipped, Delivered, Cancelled")
     total_amount = Column(Float, comment="Total order amount in USD")
@@ -63,13 +64,15 @@ class OrderItem(Base):
     """Individual item within an order."""
     __tablename__ = "order_items"
     id = Column(Integer, primary_key=True)
-    order_id = Column(Integer, ForeignKey("orders.id"), nullable=False)
-    product_id = Column(Integer, ForeignKey("products.id"), nullable=False)
+    order_id = Column(Integer, ForeignKey("orders.id"), nullable=False, comment="Order this item belongs to")
+    product_id = Column(Integer, ForeignKey("products.id"), nullable=False, comment="Product being ordered")
     quantity = Column(Integer, nullable=False, comment="Quantity of product ordered")
     unit_price = Column(Float, nullable=False, comment="Price per unit at time of order")
 ```
 
 ## Generate
+
+A shorter version of the source's `main()`, with fewer and briefer prompts and without its `category` generator:
 
 ```python title="generate_crm.py"
 import random
@@ -84,12 +87,18 @@ generator = SyntheticDataGenerator(
         provider="anthropic",
         model_name="claude-haiku-4-5-20251001",
         temperature=0.7,
-        max_tokens=8192,
+        max_tokens=4000,
     )
 )
 
-results = generator.generate_for_sqlalchemy_models(
-    sqlalchemy_models=[Customer, Contact, Product, Order, OrderItem],
+results = generator.generate_for_schemas(
+    schemas={
+        "customers": Customer,
+        "contacts": Contact,
+        "products": Product,
+        "orders": Order,
+        "order_items": OrderItem,
+    },
     prompts={
         "customers": "Diverse customer organizations for a B2B SaaS company, across technology, healthcare and finance.",
         "products": "Software services, support packages and consulting for a cloud software company.",
@@ -106,7 +115,11 @@ results = generator.generate_for_sqlalchemy_models(
 print(results["customers"]["status"].value_counts())
 ```
 
-Prompts, sample sizes and custom generators are keyed by `__tablename__` (`customers`, not `Customer`).
+Key each model by its `__tablename__` (`customers`, not `Customer`), because foreign keys such as `ForeignKey("customers.id")` name tables that way. Prompts, sample sizes and custom generators use the same keys.
+
+<Aside type="caution">
+The source script calls `generate_for_sqlalchemy_models`. That method currently fails with `ValueError: Unsupported schema type: tuple`. Pass the models to `generate_for_schemas` as shown above instead.
+</Aside>
 
 ## What Syda reads from a model
 
@@ -124,8 +137,11 @@ Relationships (`relationship(...)`) and defaults are not read. See [Field types]
 
 ## Output
 
+The source script writes to `output/example_sqlalchemy_models/crm_data/` next to itself. The version above writes:
+
 ```text
 output/crm/
+├── .syda_cache/
 ├── customers.csv
 ├── contacts.csv
 ├── products.csv
@@ -140,4 +156,4 @@ To insert the rows into the database behind your models, pass the results to `Da
 
 ## Documents from SQLAlchemy models
 
-A model with `__template__ = True` and a template path becomes a set of PDF documents. The [CRM templates example](https://github.com/syda-ai/syda/tree/main/examples/structured_and_unstructured/crm_sqlalchemy) makes a proposal and a contract for each sales opportunity, with foreign keys such as `ForeignKey("customers.name")` that copy the customer's name into the document. See [Make documents](../../guides/documents/#sqlalchemy-models-as-templates).
+A model with `__template__ = True` and a template path becomes a set of PDF documents. The [CRM templates example](https://github.com/syda-ai/syda/tree/main/examples/structured_and_unstructured/crm_sqlalchemy) makes proposal and contract PDFs linked to sales opportunities (3 proposals and 2 contracts for 8 opportunities), with foreign keys such as `ForeignKey("customers.name")` that copy the customer's name into the document. See [Make documents](../../guides/documents/#sqlalchemy-models-as-templates).

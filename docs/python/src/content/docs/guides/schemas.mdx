@@ -21,7 +21,7 @@ results = generator.generate_for_schemas(
 )
 ```
 
-The table name is the key in `schemas` (`users`), not a file name. It names the DataFrame in `results` and the output file (`users.csv`).
+The table name is the key in `schemas` (`users`), not a file name. It names the DataFrame in `results` and, in lower case, the output file (`users.csv`).
 
 ## The same table in each format
 
@@ -97,17 +97,17 @@ The table name is the key in `schemas` (`users`), not a file name. It names the 
         plan = Column(String(20), comment="free, pro or enterprise")
         signup_date = Column(Date, comment="Signed up in the last 3 years")
 
-    results = generator.generate_for_sqlalchemy_models(
-        sqlalchemy_models=[Customer],
+    results = generator.generate_for_schemas(
+        schemas={"customers": Customer},
         sample_sizes={"customers": 10},
     )
     ```
 
-    The table is named after `__tablename__`. The class docstring becomes the table description and each `comment` a column description. See [From SQLAlchemy models](../../examples/from-sqlalchemy/).
+    Pass the model class as the schema. Use its `__tablename__` as the key, because a `ForeignKey("customers.id")` in another model points at that name. The class docstring becomes the table description and each `comment` a column description. See [From SQLAlchemy models](../../examples/from-sqlalchemy/).
   </TabItem>
 </Tabs>
 
-You can mix formats in one call: some tables as dicts, others as file paths. File paths must end in `.yml`, `.yaml` or `.json`.
+You can mix formats in one call: some tables as dicts, others as file paths or SQLAlchemy models. File paths end in `.yml`, `.yaml` or `.json` (a `.schema` file is read as JSON).
 
 ## What a column can say
 
@@ -134,12 +134,12 @@ price:
 ```
 
 <Aside type="caution">
-Put `min`, `max`, `decimals`, `pattern` and `format` inside `constraints`. Written next to `type`, Syda ignores them. Only the keys in the table row above can sit next to `type`.
+Put `min`, `max`, `decimals`, `pattern` and `format` inside `constraints`. Written next to `type`, Syda ignores them. Of the constraints, only the ones in the third row of the table can sit next to `type`.
 </Aside>
 
 ### What Syda does with constraints
 
-Every constraint goes into the request to the model. Some are also enforced after the rows come back:
+Constraints go into the request to the model. (In [code-gen mode](../large-datasets/) the request leaves out `pattern`, `decimals`, `not_null` and `nullable`.) Some are also enforced after the rows come back:
 
 - Whole-number primary keys (`integer`, `int`, `number`, `float`) are numbered 1, 2, 3… in each table.
 - If any other `unique` or `primary_key` column has a repeat, every value in it is cut to 20 characters and given its row number (`Acme Corp_0`, `Bright Labs_1`…), so no two match.
@@ -179,7 +179,7 @@ results = generator.generate_for_schemas(
 
 ## Catch mistakes before you pay for a run
 
-Syda checks every schema before it calls the model. An unknown type, a missing `type`, a foreign key on a column that doesn't exist, or an unknown ready-made generator raises a `ValueError` that names the field:
+Syda checks every schema before it calls the model. An unknown type, a missing `type`, a `__foreign_keys__` entry for a column that doesn't exist, or an unknown ready-made generator raises a `ValueError` that names the field. The message includes a line such as:
 
 ```text
 Field 'price' has invalid type: 'money'

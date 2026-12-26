@@ -58,7 +58,7 @@ Make a small product catalog in a few minutes: 5 categories and 20 products, whe
 
    Syda prints what it is doing: the order it will make the tables in (`categories` first, because `products` depends on it), each request to the model, and a check that every foreign key is valid.
 
-3. Open the `output` folder. It holds one CSV per table and a run report:
+3. Open the `output` folder. It holds one CSV per table, a run report named after the time of the run, and a `.syda_cache` folder for [code-gen](../guides/large-datasets/):
 
    ```text
    output/
@@ -71,6 +71,8 @@ Make a small product catalog in a few minutes: 5 categories and 20 products, whe
 </Steps>
 
 ## What you get
+
+The model writes the values, so yours will differ. One run gave these first rows:
 
 ```csv title="output/categories.csv"
 id,name,description

@@ -73,7 +73,7 @@ Only structure, unless you ask for more:
 - `CHECK` constraints: `status IN ('a', 'b')` becomes an `enum`; plain ranges such as `amount > 0` or `age BETWEEN 18 AND 120` become `min` and `max`.
 - Column defaults and table and column comments, added to descriptions so the model reads them.
 
-Here is a table read from the [example SQLite database](https://github.com/syda-ai/syda/tree/main/examples/database_integration):
+Here is the `claim` table from the SQLite database that the [database example](https://github.com/syda-ai/syda/tree/main/examples/database_integration) (`example_load_schemas.py`) creates:
 
 ```python
 {
@@ -81,6 +81,16 @@ Here is a table read from the [example SQLite database](https://github.com/syda-
     "patient_id": {
         "type": "foreign_key",
         "references": {"schema": "patient", "field": "patient_id"},
+        "not_null": True,
+    },
+    "provider_id": {
+        "type": "foreign_key",
+        "references": {"schema": "provider", "field": "provider_id"},
+        "not_null": True,
+    },
+    "diagnosis_id": {
+        "type": "foreign_key",
+        "references": {"schema": "diagnosis", "field": "diagnosis_id"},
         "not_null": True,
     },
     "procedure_code": {"type": "string"},
@@ -108,7 +118,7 @@ schemas = loader.load_schemas(row_counts=True, example_values=True)
 ```
 
 - `row_counts=True` adds `__row_count__` to each table: the database's own estimate, or the rows counted up to 100,000 where it keeps none (SQLite, or a PostgreSQL table never analyzed). Only the count is read. Use it to pick sample sizes in the same proportions.
-- `example_values=True` reads short-list text columns (at most 30 different values in the first 10,000 rows, such as status codes) and adds the values to the description. This reads data. Columns that look personal (names, emails, addresses, notes and the like), keys, unique columns and long text are never read.
+- `example_values=True` reads short-list text columns (at most 30 different values in the first 10,000 rows, such as status codes) and adds the values to the description. This reads data. Columns that look personal (names, emails, addresses, notes and the like), keys, unique columns, `enum` columns and text columns declared longer than 100 characters are never read.
 
 ## Edit schemas before you generate
 
@@ -136,7 +146,7 @@ results = generator.generate_for_schemas(schemas=schema_files)
 Every column in a DataFrame must exist in its table. A table that doesn't exist yet is created from the DataFrame.
 
 <Aside type="caution">
-With `append`, generated primary keys start at 1 and can clash with rows already in the table. Use an empty database, or `replace`, unless your keys can't collide.
+With `append`, generated integer primary keys start at 1 and can clash with rows already in the table. Use an empty database, or `replace`, unless your keys can't collide.
 </Aside>
 
 ## From the command line

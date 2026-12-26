@@ -42,13 +42,13 @@ After every run, Studio **tests** the data. There are two kinds:
 - **Built-in tests** run on every dataset: links between tables, the scenario mix, column settings, dates and statuses in order, and more.
 - **Checks** are your own rules that can be tested on every row: "coverage ends after it starts", "the order total is the sum of its items".
 
-Each test is set to **Must pass**, **Report** or **Off**. A failed must-pass test marks the run **Failed**; a failed report-only test marks it **Needs review**. Studio keeps the files either way. See [Tests and checks](../use/tests/).
+Each built-in test is set to **Must pass**, **Report** or **Off**. Each of your checks is **Must pass** or **Report**, and you can turn all your checks off at once. A failed must-pass test marks the run **Failed**; a failed report-only test marks it **Needs review**. Studio keeps the files either way. See [Tests and checks](../use/tests/).
 
 ## Run
 
 A **run** is one generation of a scenario. It has a status (Queued, Generating, Checking, then Complete, Needs review, Failed or Cancelled), the generated tables, any documents, and an evaluation report. Runs are listed on the scenario's **Runs** tab and under **All runs**. See [Runs and results](../use/runs/).
 
-A **preview** is a small run of 5 instances, made from the scenario editor to look at real rows before the full run. Previews are not added to the run history.
+A **preview** is a small run of up to 5 instances, made from the scenario editor to look at real rows before the full run. Previews are not added to the run history.
 
 ## Documents
 

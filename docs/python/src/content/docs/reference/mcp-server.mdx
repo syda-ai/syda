@@ -88,7 +88,7 @@ Syda includes a [Model Context Protocol](https://modelcontextprotocol.io) server
 
 ### API keys
 
-Put the key in the config's `env` block, as above, or in a `.env` file. The server looks for `.env` in the folder it starts in, and, when it runs from a virtual environment, in the folder that holds `.venv`. Clients often start servers in an unrelated folder, so the `env` block is the most reliable.
+Put the key in the config's `env` block, as above, or in a `.env` file. The server looks for `.env` in the folder it starts in or a folder above it, and, when it runs from a virtual environment, in the folder that holds `.venv`. Clients often start servers in an unrelated folder, so the `env` block is the most reliable.
 
 ## Tools
 
@@ -105,8 +105,8 @@ Generates data and returns a preview of each table plus a cost report.
 | `output_dir` | none | Save CSVs here. Without it, data stays in memory and only previews come back. |
 | `provider` | from keys | `anthropic`, `openai`, `gemini`, `grok`, `azureopenai` or `openai_compatible`. |
 | `model` | per provider | Model name. |
-| `api_key` | from environment | Key override. |
-| `extra_kwargs` | none | Passed to `ModelConfig.extra_kwargs`. Required for `azureopenai` (`azure_endpoint`, `api_version`) and `openai_compatible` (`base_url`). |
+| `api_key` | from environment | Key override. For `openai_compatible` it is ignored: put the key in `extra_kwargs` as `api_key`. |
+| `extra_kwargs` | none | Passed to `ModelConfig.extra_kwargs`. Required for `azureopenai` (`azure_endpoint`; `api_version` is optional and defaults to `2024-02-01`) and `openai_compatible` (`base_url`). |
 | `temperature` | `0.8` | 0.0 to 1.0. |
 | `max_tokens` | `8192` | Longest answer per request. |
 | `generation_mode` | `"direct"` | `direct`; `auto` is treated as `direct`; `codegen` is refused unless the server allows it (see below). |
@@ -201,7 +201,7 @@ Only set `SYDA_ALLOW_UNSAFE_CODEGEN` when the server runs inside an isolated env
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `GROK_API_KEY`, `AZURE_OPENAI_API_KEY` | Provider keys. |
 | `SYDA_DB_URL`, `DATABASE_URL` | Database for `infer_schema_from_db`. |
 | `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_PORT` | PostgreSQL connection parts, when no URL is set. |
-| `SYDA_ALLOW_UNSAFE_CODEGEN` | `true` allows `generation_mode="codegen"`. |
-| `SYDA_CODEGEN_SANDBOX` | `1` runs allowed code-gen in the sandbox. |
+| `SYDA_ALLOW_UNSAFE_CODEGEN` | `true`, `1` or `yes` allows `generation_mode="codegen"`. |
+| `SYDA_CODEGEN_SANDBOX` | `1`, `true`, `yes` or `on` runs allowed code-gen in the sandbox. |
 
 An example client that calls every tool is in [`examples/mcp`](https://github.com/syda-ai/syda/tree/main/examples/mcp).
