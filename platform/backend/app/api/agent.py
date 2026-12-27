@@ -149,6 +149,92 @@ def _scenario_is_valid_draft(scenario: ScenarioConfiguration | None) -> TypeGuar
     )
 
 
+def _latest_job(db: Session, conversation: ChatConversation, user_id: Any) -> JobRecord | None:
+    """The conversation's newest completed run that still has its files."""
+    for run in reversed(conversation.runs or []):
+        job_id = run.get("jobId") if isinstance(run, dict) else None
+        if not isinstance(job_id, str):
+            continue
+        job = (
+            db.query(JobRecord)
+            .filter(JobRecord.id == job_id, JobRecord.user_id == user_id, JobRecord.status == "complete")
+            .first()
+        )
+        if job and any(output_directory(job, DATA_DIR).glob("*.csv")):
+            return job
+    return None
+
+
+def _export_tester(conversation: ChatConversation, user_id: Any) -> tuple[str, Any] | None:
+    """(database name, test function) when the chat has a saved connection and a finished run.
+
+    The function test-writes the newest run into that connection inside a
+    transaction and rolls it back: the database's own rules are checked and
+    nothing changes. On failure it adds the current rules of the tables the
+    database named, read from the database, so the scenario can be fixed.
+    """
+    import re
+    from types import SimpleNamespace
+    from sqlalchemy import inspect as sa_inspect
+    from . import connections
+
+    source = conversation.schema_source or {}
+    profile_id = source.get("profileId") if isinstance(source, dict) else None
+    if not profile_id:
+        return None
+    try:
+        profile_uuid = uuid.UUID(str(profile_id))
+    except ValueError:
+        return None
+    owner = SimpleNamespace(id=user_id)
+    conversation_id = conversation.id
+    # Only the tables the database has: helper tables of the scenario stay out.
+    database_tables = list((source.get("schemas") or {}).keys())
+
+    def test_export(mode: str) -> dict[str, Any]:
+        with SessionLocal() as session:
+            chat = session.get(ChatConversation, conversation_id)
+            job = _latest_job(session, chat, user_id) if chat else None
+            if job is None:
+                return {"ok": False, "reason": "This chat has no finished run with files to test."}
+            try:
+                target = connections.saved_target(session, owner, profile_uuid)
+                data = connections.run_tables(job, database_tables or None)
+            except HTTPException as error:
+                return {"ok": False, "reason": error.detail}
+        try:
+            result = connections.write_run(target, data, mode, dry_run=True)
+            left_out = sorted(set(connections.run_tables(job)) - set(data)) if database_tables else []
+            return {"ok": True, "runId": job.id, "tables": result["tablesExported"], "rows": result["totalRows"],
+                    "notTested": result["notTested"], "leftOut": left_out,
+                    "changed": "nothing: the test write was rolled back"}
+        except HTTPException as error:
+            reason = str(error.detail)
+            named = [t for t in re.findall(r'(?:table|relation) "([^"]+)"', reason) if t in data]
+            rules: dict[str, Any] = {}
+            if named:
+                engine = None
+                try:
+                    engine = connections.connection_engine(target)
+                    tables = sorted(set(named))
+                    rules = connections.DatabaseSchemaLoader(engine).load_schemas(tables)
+                    # CHECK rules as the database states them: Syda turns only lists and
+                    # ranges into field rules, so patterns and formulas show up here.
+                    inspector = sa_inspect(engine)
+                    for table in tables:
+                        checks = [{"name": c.get("name"), "rule": c.get("sqltext")} for c in inspector.get_check_constraints(table)]
+                        if checks:
+                            rules.setdefault(table, {})["__check_rules__"] = checks
+                except Exception:
+                    rules = {}
+                finally:
+                    if engine is not None:
+                        engine.dispose()
+            return {"ok": False, "runId": job.id, "reason": reason, "databaseRules": rules}
+
+    return str(source.get("name") or "the attached database"), test_export
+
+
 def _latest_dataset_dir(db: Session, conversation: ChatConversation, user_id: Any) -> str | None:
     """Output folder of the conversation's newest completed run, for dataset Q&A."""
     for run in reversed(conversation.runs or []):
@@ -300,6 +386,7 @@ async def chat_with_agent(
     conv_id = conversation.id if conversation else None
     user_id = user.id
     dataset_dir = _latest_dataset_dir(db, conversation, user.id) if conversation else None
+    export_tester = _export_tester(conversation, user.id) if conversation and dataset_dir else None
     # Sync tools run in a worker thread, so hand status updates back to this loop.
     loop = asyncio.get_running_loop()
     status_queue: asyncio.Queue[str] = asyncio.Queue()
@@ -320,6 +407,7 @@ async def chat_with_agent(
             history=history,
             provider_selection=provider_selection,
             dataset_dir=dataset_dir,
+            export_tester=export_tester,
             on_status=report_status,
             drafts=drafts,
             uploads=uploads,

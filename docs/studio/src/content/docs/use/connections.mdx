@@ -91,7 +91,9 @@ If Studio can't reach your database, choose **Paste DDL**. Pick the **Database t
 
 ### Exporting
 
-[Export to database](../runs/#export-to-a-database) on a run page writes the generated tables into a saved connection. Use a database user that may create tables and insert rows, and delete rows if you choose **Replace table**.
+[Export to database](../runs/#export-to-a-database) on a run page, or on the finished run card in the chat, writes the generated tables into a saved connection. Use a database user that may create tables and insert rows, and delete rows if you choose **Replace rows**.
+
+If the database refuses the data, the message gives its reason, such as `permission denied for table orders` or `violates check constraint "products_category_check"`, and what to change. Values from your rows are never shown.
 
 ## When a connection fails
 

@@ -7,7 +7,7 @@ import type { SchemaTable } from "~/lib/studio-types";
 import { StatusMessage } from "~/components/studio/status";
 
 export type Profile = { id: string; name: string; dialect: "PostgreSQL" | "MySQL" | "Oracle" | "SQL Server"; host: string; port: string; database: string; username: string; hasPassword?: boolean; exampleValues?: boolean };
-export type SchemaSource = { name: string; schemas: Record<string, SchemaTable> };
+export type SchemaSource = { name: string; schemas: Record<string, SchemaTable>; /** The saved connection the tables came from (absent for pasted DDL). */ profileId?: string };
 export const newProfile = (): Profile => ({ id: crypto.randomUUID(), name: "", dialect: "PostgreSQL", host: "", port: "5432", database: "", username: "" });
 const defaultPort = { PostgreSQL: "5432", MySQL: "3306", Oracle: "1521", "SQL Server": "1433" } as const;
 const dialects = Object.keys(defaultPort) as Profile["dialect"][];
@@ -44,7 +44,7 @@ export async function loadProfileSchema(id: string): Promise<SchemaSource> {
     const response = await fetch(`/api/connections/profiles/${id}/schema`, { method: "POST", signal: AbortSignal.timeout(60000) });
     const result = await response.json().catch(() => ({ detail: "The database service is unavailable. Check that the backend is running, then retry." }));
     if (!response.ok) throw new Error(errorDetail(result, response.status, "Could not read this database's tables. Please retry."));
-    return { name: result.name, schemas: result.schemas };
+    return { name: result.name, schemas: result.schemas, profileId: id };
   } catch (cause) {
     throw cause instanceof Error && cause.name === "TimeoutError" ? new Error("Reading the tables timed out. Check server access to this database and retry.") : cause;
   }

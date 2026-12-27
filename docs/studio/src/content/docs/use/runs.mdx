@@ -77,20 +77,20 @@ The CSV columns are the ones in your schema, plus `scenario_instance_id` and `sc
 
 ## Export to a database
 
-**Export to database** writes every generated table into a saved database connection.
+**Export to database** writes every generated table into a saved database connection. It is on the run page and on the finished run card in the chat, where the chat's own database is chosen for you.
 
 1. Choose the **Connection**. Add one first under [Connections](../connections/#databases) if the list is empty.
 2. Enter the **Password** if it isn't saved.
 3. Choose what happens **If a table already exists**:
    - **Append rows**: add the new rows.
-   - **Replace table (drops existing data)**: delete the table's rows and write the new ones.
+   - **Replace rows (deletes the rows already there)**: delete the table's rows and write the new ones. The table, its keys and its rules stay.
    - **Stop without writing**: stop if any table exists.
-4. Choose **Export**.
+4. Choose **Test without writing** to try the whole write and roll it back: the database checks every key, rule, column length and permission, and nothing changes. Then choose **Export**.
 
 Studio checks the destination's columns before it writes anything, then writes all tables in one transaction, parents before children. If an insert fails, existing rows are restored.
 
 <Aside type="caution">
-On databases that commit table creation at once (MySQL and Oracle), a failed export can leave newly created tables behind, empty. Rollback only covers tables that support transactions.
+On databases that commit table creation at once (MySQL and Oracle), a failed export can leave newly created tables behind, empty. Rollback only covers tables that support transactions. For the same reason, **Test without writing** skips tables that don't exist yet there and says which.
 </Aside>
 
 The internal columns `scenario_instance_id` and `scenario_path` are left out unless your schema declares them.
