@@ -229,6 +229,66 @@ def field_constraints(spec: Any) -> Dict[str, Any]:
     return found
 
 
+def longest_allowed(constraints: Mapping) -> Optional[int]:
+    """The most characters a value may have: ``max_length``, else ``length``, else None."""
+    limit = constraints.get("max_length") or constraints.get("length")
+    try:
+        return int(limit) if limit else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _shown(value: Any) -> str:
+    text = repr(value) if isinstance(value, str) else str(value)
+    return text if len(text) <= 60 else text[:57] + "..."
+
+
+def value_problem(value: Any, spec: Any) -> Optional[str]:
+    """Why ``value`` doesn't fit the field ``spec``, or None when it fits.
+
+    Checks the same constraints the generator keeps every value within: the
+    allowed values (``enum``), length (``max_length``/``length``/``min_length``),
+    ``min``/``max`` for numbers, and ``pattern``. Missing values (None) fit.
+    """
+    if value is None:
+        return None
+    if isinstance(value, (list, tuple, set, dict)):
+        return f"{_shown(value)} is a {type(value).__name__}, not a single value"
+    constraints = field_constraints(spec)
+    allowed = constraints.get("enum")
+    if isinstance(allowed, (list, tuple, set)) and allowed:
+        if value not in allowed and str(value) not in {str(option) for option in allowed}:
+            return (f"{_shown(value)} is not one of the allowed values: "
+                    f"{', '.join(str(option) for option in allowed)}")
+    if isinstance(value, str):
+        limit = longest_allowed(constraints)
+        if limit is not None and len(value) > limit:
+            return f"{_shown(value)} is {len(value)} characters; the column allows {limit}"
+        shortest = constraints.get("min_length")
+        if isinstance(shortest, int) and len(value) < shortest:
+            return f"{_shown(value)} is {len(value)} characters; the column needs at least {shortest}"
+        pattern = constraints.get("pattern")
+        if isinstance(pattern, str) and pattern:
+            try:
+                if re.search(pattern, value) is None:
+                    return f"{_shown(value)} doesn't match the pattern {pattern}"
+            except re.error:
+                pass
+    if not isinstance(value, bool):
+        number: Optional[float]
+        try:
+            number = float(value) if isinstance(value, (int, float)) else None
+        except (TypeError, ValueError):
+            number = None
+        low, high = constraints.get("min"), constraints.get("max")
+        if number is not None:
+            if isinstance(low, (int, float)) and number < low:
+                return f"{_shown(value)} is below the minimum {low}"
+            if isinstance(high, (int, float)) and number > high:
+                return f"{_shown(value)} is above the maximum {high}"
+    return None
+
+
 # Schema Validation Models
 
 class FieldConstraint(BaseModel):

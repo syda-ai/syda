@@ -453,7 +453,7 @@ export function knownValues(scenario: ScenarioConfiguration, table: string, colu
   const values = new Set((field ? fieldEnum(field) ?? [] : []).map(String));
   for (const path of scenario.paths ?? []) {
     const value = (path.overrides as Record<string, Record<string, unknown>> | undefined)?.[table]?.[column];
-    if (value !== undefined && value !== null) values.add(String(value));
+    for (const item of Array.isArray(value) ? value : [value]) if (item !== undefined && item !== null) values.add(String(item));
   }
   return [...values];
 }

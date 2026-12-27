@@ -13,7 +13,7 @@ from sqlalchemy.exc import DataError, IntegrityError, ProgrammingError, SQLAlche
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 from sqlglot.errors import SqlglotError
-from syda.db_schema_loader import DatabaseSchemaLoader
+from syda.db_schema_loader import DatabaseSchemaLoader, ValueTooLongError
 from .auth import require_authenticated
 from ..database import get_db
 from ..models.entities import ConnectionProfile, JobRecord
@@ -224,7 +224,7 @@ EXPORT_FAILED = "Could not export dataset. Check target columns, constraints, an
 # What to do next, by PostgreSQL error code (SQLSTATE).
 _PG_EXPORT_HINTS = {
     "42501": "The connection's database user needs INSERT on these tables, and DELETE to replace their rows.",
-    "22001": "A generated value is longer than its column allows. Raise the column length or shorten the field in the scenario.",
+    "22001": "A generated value is longer than its column allows. Check that field's values in the scenario, or raise the column length.",
     "23502": "A required column got no value. Mark the field required in the scenario, or give the column a default.",
     "23505": "A row repeats a unique value. Choose Replace rows, or export into empty tables.",
     "23514": "A value breaks a CHECK rule on the table. Add the same rule to the scenario.",
@@ -314,6 +314,9 @@ def write_run(target: ConnectionRequest, data: dict[str, pd.DataFrame], if_exist
         # Driver errors can echo credentials, SQL statements, and row values:
         # only the safe parts reach the user.
         raise HTTPException(400, export_failure_message(error)) from None
+    except ValueTooLongError as error:
+        # Found before writing: name the column and show the value, so the fix is clear.
+        raise HTTPException(400, f"Could not export dataset. {error}. Fix that field's values in the scenario, or raise the column length.") from None
     except ValueError as error:
         # Preserve the connection export API's conflict response for target mismatches.
         raise HTTPException(409, str(error)) from None

@@ -1,6 +1,7 @@
 """The chat agent adds, changes and removes a scenario's evaluations; the chat shows what changed and can undo it."""
 
 import asyncio
+import copy
 import json
 
 import pytest
@@ -175,6 +176,19 @@ def test_conflicts_between_checks_and_with_paths():
     assert [c for c in find_conflicts(claims()) if "circle" in c["message"] or "in common" in c["message"]] == []
 
 
+def test_conflicts_read_a_list_override_as_one_of_its_values():
+    from app.evaluation_changes import find_conflicts
+
+    scenario = claims()
+    denied = next(path for path in scenario["paths"] if path["overrides"].get("Claim", {}).get("status") == "denied")
+    denied["overrides"]["Claim"]["status"] = ["denied", "pending"]
+    scenario["checks"] = [{"name": "decided", "kind": "allowed_values", "table": "Claim", "field": "status",
+                           "values": ["approved", "denied"]}]
+    messages = [conflict["message"] for conflict in find_conflicts(scenario)]
+    assert any("doesn't allow pending, but the" in m for m in messages)
+    assert not any("doesn't allow denied" in m for m in messages)
+
+
 def test_agent_reports_a_conflict_but_still_adds_the_check(monkeypatch):
     model = _ScenarioToolTestModel(
         tool_name="change_evaluations",
@@ -271,3 +285,21 @@ def test_a_total_that_adds_up_reads_as_a_sentence_and_goes_with_its_table():
     assert describe_check({"kind": "sum_matches", "total": "Claim.total_billed", "parts": "ClaimLine.billed_amount"}) \
         == "Claim.total_billed is the sum of ClaimLine.billed_amount over its ClaimLine rows"
     assert "kind='sum_matches'" in SYSTEM_PROMPT
+
+
+def test_the_chat_ai_is_told_when_a_path_sets_a_value_the_column_does_not_allow():
+    from app.agents.scenario_agent import _validate_scenario_candidate
+
+    template = copy.deepcopy(DOMAIN_TEMPLATES[0])
+    template["schemas"]["Claim"]["status"] = {"type": "text", "enum": ["approved", "denied", "pending"], "max_length": 20}
+    scenario = ScenarioConfiguration.model_validate(template)
+    good = scenario.model_copy(deep=True)
+    good.paths[0].overrides["Claim"]["status"] = ["approved", "pending"]
+    accepted, errors = _validate_scenario_candidate(good)
+    assert errors == [] and accepted is not None
+
+    bad = scenario.model_copy(deep=True)
+    bad.paths[0].overrides["Claim"]["status"] = ["approved", "settled"]
+    rejected, errors = _validate_scenario_candidate(bad)
+    assert rejected is None
+    assert "sets 'Claim.status' to a value that doesn't fit the column: 'settled' is not one of the allowed values" in errors[0]

@@ -1312,7 +1312,7 @@ def _claims_demo(count: int, amount: int) -> dict:
     "count, amount, expected, missing_paths",
     # The reference sample has only "age", too little to tell a copied patient, so privacy stays
     # unchecked and a clean run is "partial". Missing paths (coverage must pass) mark the run Failed.
-    [(12, 100, "partial", set()), (12, 0, "fail", set()), (1, 100, "fail", {"denied", "review"})],
+    [(12, 100, "partial", set()), (12, 0, "refused", set()), (1, 100, "fail", {"denied", "review"})],
 )
 def test_claims_evaluation_reports_integrate_all_metrics(
     monkeypatch, tmp_path, count, amount, expected, missing_paths,
@@ -1346,6 +1346,14 @@ def test_claims_evaluation_reports_integrate_all_metrics(
         assert edited.status_code == 200
         scenario = edited.json()["configuration"]
         validation = client.post("/api/validate", json={"scenario": scenario})
+        if expected == "refused":
+            # A value the plan sets itself must fit its column, like generated values: refused up front.
+            assert validation.status_code == 200 and not validation.json()["valid"]
+            assert validation.json()["schema_errors"] == [
+                "Scenario workflow: Scenario path 'paid' sets 'Payment.amount' to a value that doesn't fit "
+                "the column: 0 is below the minimum 1."
+            ]
+            return
         assert validation.status_code == 200 and validation.json()["valid"], validation.text
         estimate = client.post("/api/estimate", json={"scenario": scenario})
         assert estimate.status_code == 200
@@ -1365,10 +1373,6 @@ def test_claims_evaluation_reports_integrate_all_metrics(
         assert metrics["causal_consistency"]["status"] == "pass"
         assert {path["path"] for path in report["pathCoverage"] if path["status"] == "fail"} == missing_paths
         assert "Scenario path coverage" in html_report and "Statistical similarity details" in html_report
-        if amount == 0:
-            assert metrics["semantic_correctness"]["status"] == "fail"
-            assert "schema.amount.min" in html_report
-            assert "payment_is_positive" in html_report
         assert metrics["privacy_leakage"]["value"] == "Nothing to compare"
         if expected == "partial":
             assert all(metric["status"] == "pass" for key, metric in metrics.items() if key != "privacy_leakage")

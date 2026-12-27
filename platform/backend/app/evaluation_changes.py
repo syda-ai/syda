@@ -279,6 +279,14 @@ def _field_enum(scenario: dict[str, Any], table: str, field: str) -> Optional[li
     return None
 
 
+def _override_values(path: dict, table: str, field: str) -> list:
+    """The values a path sets a field to: one value, or each value of a list ("one of these")."""
+    value = ((path.get("overrides") or {}).get(table) or {}).get(field)
+    if value is None:
+        return []
+    return [item for item in value if item is not None] if isinstance(value, (list, tuple)) else [value]
+
+
 def _same(a: Any, b: Any) -> bool:
     return str(a).strip().lower() == str(b).strip().lower()
 
@@ -314,8 +322,10 @@ def find_conflicts(scenario: dict[str, Any]) -> list[dict[str, Any]]:
                            f"({', '.join(map(str, enum))}).",
             })
         for path in paths:
-            value = ((path.get("overrides") or {}).get(table) or {}).get(field)
-            if value is not None and not any(_same(value, v) for v in values):
+            # A list override gives each row one of its values: each must be allowed.
+            set_to = _override_values(path, table, field)
+            value = next((item for item in set_to if not any(_same(item, v) for v in values)), None)
+            if value is not None:
                 conflicts.append({
                     "checks": [check["name"]],
                     "message": f"{_label(scenario, check)} doesn't allow {value!s}, but the {path.get('name')} path sets "
@@ -327,8 +337,8 @@ def find_conflicts(scenario: dict[str, Any]) -> list[dict[str, Any]]:
             continue
         table, field = str(check["source"]).split(".", 1)
         for path in paths:
-            value = ((path.get("overrides") or {}).get(table) or {}).get(field)
-            if value is not None and _same(value, check.get("value")) and check.get("absent_table") in (path.get("steps") or []):
+            value = next((item for item in _override_values(path, table, field) if _same(item, check.get("value"))), None)
+            if value is not None and check.get("absent_table") in (path.get("steps") or []):
                 conflicts.append({
                     "checks": [check["name"]],
                     "message": f"{_label(scenario, check)} conflicts with the {path.get('name')} path, which sets "

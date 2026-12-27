@@ -35,7 +35,7 @@ from typing import Dict, List, Optional, Callable, Union, Type, Any, Tuple, cast
 from collections.abc import Mapping
 from pydantic import BaseModel, create_model, TypeAdapter, Field, model_validator
 from pydantic_ai import ToolOutput
-from .schemas import ModelConfig, parse_foreign_key
+from .schemas import ModelConfig, longest_allowed, parse_foreign_key
 from .llm import create_llm_client, LLMClient
 from .output import save_dataframe, save_dataframes, append_dataframe, load_dataframe
 from datetime import datetime, timezone
@@ -1882,8 +1882,7 @@ Every column must appear exactly once: in "functions" (simple) or in "semantic".
                 earlier.update(pd.to_numeric(df[col_name], errors='coerce').dropna().tolist())
                 continue
 
-            max_len = constraints.get('max_length') or constraints.get('length')
-            max_len = int(max_len) if max_len else None
+            max_len = longest_allowed(constraints)
             taken = set(as_key.dropna().tolist()) | earlier
             for pos in repeated.to_numpy().nonzero()[0]:
                 value = df.iloc[pos, loc]
@@ -1914,7 +1913,7 @@ Every column must appear exactly once: in "functions" (simple) or in "semantic".
                 continue
             constraints = metadata[col_name].get('constraints', {})
 
-            max_len = constraints.get('max_length') or constraints.get('length')
+            max_len = longest_allowed(constraints)
             if max_len:
                 df[col_name] = df[col_name].apply(
                     lambda v, ml=max_len: v[:ml] if isinstance(v, str) and len(v) > ml else v

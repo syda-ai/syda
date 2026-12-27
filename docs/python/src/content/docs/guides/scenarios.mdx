@@ -152,6 +152,8 @@ ScenarioPath(
 )
 ```
 
+- An override is one value for every row on the path, or a list that gives each row one of its values: `overrides={"order": {"status": ["paid", "shipped", "delivered"]}}` spreads the three evenly (as evenly as the row count allows) in the same order every run. Step `values` work the same way.
+- Values set by `values` and `overrides` must fit their columns, as generated values do: an allowed value (`enum`), within `max_length` or `length`, `min` and `max`, and `pattern`. A value that doesn't fit raises a `ValidationError` naming the path, column and value when the `ScenarioDefinition` is created, before anything is generated.
 - Counts are exact: with weights 3 and 1 and 100 instances, you get 75 and 25.
 - When there are at least as many instances as paths, every path gets at least one instance.
 - A path must list its steps in workflow order and include a step's parent step.

@@ -114,7 +114,12 @@ export function pathShares(paths: Pick<Paths[number], "weight">[]): number[] {
 export function overrideWords(overrides: Paths[number]["overrides"] | undefined): string[] {
   return Object.entries(overrides ?? {}).flatMap(([step, fields]) =>
     Object.entries(fields ?? {}).map(([field, value]) =>
-      `${tableWords(step)} ${tableWords(field)} is ${value === null ? "empty" : typeof value === "object" ? JSON.stringify(value) : String(value)}`));
+      `${tableWords(step)} ${tableWords(field)} is ${value === null ? "empty" : Array.isArray(value) ? oneOf(value.map(String)) : typeof value === "object" ? JSON.stringify(value) : String(value)}`));
+}
+
+/** ["paid", "shipped", "delivered"] → "paid, shipped or delivered": a list override gives each row one of them. */
+function oneOf(values: string[]): string {
+  return values.length < 2 ? values.join("") : `${values.slice(0, -1).join(", ")} or ${values[values.length - 1]}`;
 }
 
 /** Rows a table gets when it is first made shared. */
