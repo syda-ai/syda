@@ -501,3 +501,26 @@ class TestCheckRangeParsing(unittest.TestCase):
         self.assertIsNone(_clean_default("nextval('orders_id_seq'::regclass)"))
         self.assertEqual(_clean_default("now()"), "the current date and time")
         self.assertEqual(_clean_default("(0)"), "0")
+
+
+class TestCheckValueLists(unittest.TestCase):
+    """CHECK rules that list allowed values become enums, as each database writes them."""
+
+    def test_forms(self):
+        from syda.db_schema_loader import _check_values
+        cases = {
+            "status IN ('active', 'lapsed')": ("status", ["active", "lapsed"]),
+            "status = ANY (ARRAY['a'::text, 'b'::text])": ("status", ["a", "b"]),
+            # PostgreSQL on a VARCHAR column: casts on the column, each value and the array.
+            "category::text = ANY (ARRAY['Electronics'::character varying, 'Home & Garden'::character varying]::text[])":
+                ("category", ["Electronics", "Home & Garden"]),
+            "((category)::text = ANY ((ARRAY['A'::character varying, 'B'::character varying])::text[]))": ("category", ["A", "B"]),
+            "tier IN ('O''Neil', 'x')": ("tier", ["O'Neil", "x"]),
+        }
+        for sqltext, expected in cases.items():
+            self.assertEqual(_check_values(sqltext), expected, sqltext)
+
+    def test_not_a_list(self):
+        from syda.db_schema_loader import _check_values
+        for sqltext in ["amount > 0", "a >= 0 AND a <= 100", "status IN ('a') OR status IS NULL"]:
+            self.assertIsNone(_check_values(sqltext), sqltext)

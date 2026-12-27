@@ -30,6 +30,23 @@ _COMPARISON_REVERSED = re.compile(r"^(-?\d+(?:\.\d+)?)\s*(>=|<=|>|<)\s*(\w+)$")
 _BETWEEN = re.compile(r"^(\w+)\s+BETWEEN\s+(-?\d+(?:\.\d+)?)\s+AND\s+(-?\d+(?:\.\d+)?)$", re.IGNORECASE)
 
 
+
+def _check_values(sqltext: str):
+    """``(column, values)`` from a CHECK that lists allowed values, else None.
+
+    Handles ``col IN ('a', 'b')`` and PostgreSQL's form for it,
+    ``col = ANY (ARRAY['a', 'b'])``, including the casts PostgreSQL adds on
+    VARCHAR columns: ``category::text = ANY (ARRAY['a'::character varying]::text[])``.
+    """
+    text = re.sub(r"::[a-z_][\w ]*?(\[\])?(?=[\s,)\]]|$)", "", sqltext, flags=re.IGNORECASE)
+    text = re.sub(r"\((\w+)\)", r"\1", text)  # (category) -> category
+    m = (re.match(r"^\s*\(?\s*(\w+)\s+IN\s*\((.+)\)\s*\)?\s*$", text, re.IGNORECASE | re.DOTALL)
+         or re.match(r"^\s*\(?\s*(\w+)\s*=\s*ANY\s*\(+\s*ARRAY\s*\[(.+)\]\s*\)+\s*$", text, re.IGNORECASE | re.DOTALL))
+    if not m:
+        return None
+    values = re.findall(r"'((?:[^']|'')*)'", m.group(2))
+    return (m.group(1), [v.replace("''", "'") for v in values]) if values else None
+
 def _check_ranges(sqltext: str) -> Dict[str, Dict[str, float]]:
     """Numeric bounds from a CHECK like ``amount > 0``, ``a >= 0 AND a <= 100`` or ``a BETWEEN 1 AND 5``.
 
@@ -375,23 +392,9 @@ class DatabaseSchemaLoader:
                 sqltext = cc.get("sqltext", "")
                 for range_column, bounds in _check_ranges(sqltext).items():
                     col_ranges.setdefault(range_column, {}).update(bounds)
-                # Pattern: col IN ('v1', 'v2', ...)
-                m = re.match(
-                    r"^\s*(\w+)\s+IN\s*\((.+)\)\s*$", sqltext,
-                    re.IGNORECASE | re.DOTALL,
-                )
-                if not m:
-                    # Pattern: col = ANY (ARRAY['v1'::text, 'v2'::text, ...])
-                    m = re.match(
-                        r"^\s*(\w+)\s*=\s*ANY\s*\(ARRAY\[(.+)\]\)\s*$", sqltext,
-                        re.IGNORECASE | re.DOTALL,
-                    )
-                if m:
-                    col_name_cc = m.group(1)
-                    values_str = m.group(2)
-                    vals = re.findall(r"'([^']+)'", values_str)
-                    if vals:
-                        col_enums[col_name_cc] = vals
+                listed = _check_values(sqltext)
+                if listed:
+                    col_enums[listed[0]] = listed[1]
         except Exception:
             pass
 
