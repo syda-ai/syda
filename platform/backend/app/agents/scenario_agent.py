@@ -1386,7 +1386,8 @@ async def compile_scenario_agent(
                 context_str += (
                     f"\nThis chat's database is \"{export_db}\" (a saved connection). test_export_to_database "
                     "test-writes the latest run into it inside a transaction and rolls back: it checks the "
-                    "database's own keys, CHECK rules, column lengths and rights, and changes nothing. Use it "
+                    "database's own keys, CHECK rules, column lengths and rights, and changes nothing. Only the "
+                    "tables the database has are written; helper tables of the scenario are left out. Use it "
                     "when the user asks to export, save or write the data to the database, or whether it fits. "
                     "If it fails, explain the reason in plain words, read databaseRules (that table's current "
                     "rules), and fix the scenario with update_scenario_draft so new data passes (for example "

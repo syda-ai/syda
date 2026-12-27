@@ -23,7 +23,10 @@ def wired(monkeypatch):
     monkeypatch.setattr(agent_api, "SessionLocal", lambda: session)
     monkeypatch.setattr(agent_api, "_latest_job", lambda *a: SimpleNamespace(id="run-1"))
     monkeypatch.setattr(connections, "saved_target", lambda *a: SimpleNamespace(dialect="PostgreSQL"))
-    monkeypatch.setattr(connections, "run_tables", lambda job: {"products": pd.DataFrame({"id": [1]})})
+    def run_tables(job, table_filter=None):
+        tables = {"products": pd.DataFrame({"id": [1]}), "shops": pd.DataFrame({"id": [1]})}
+        return {k: v for k, v in tables.items() if not table_filter or k in table_filter}
+    monkeypatch.setattr(connections, "run_tables", run_tables)
     return monkeypatch
 
 
@@ -62,3 +65,15 @@ def test_failure_returns_reason_and_the_named_tables_rules(wired):
     assert result["databaseRules"]["products"]["category"]["enum"] == ["Electronics"]
     loader.return_value.load_schemas.assert_called_once_with(["products"])
     assert result["databaseRules"]["products"]["__check_rules__"] == [{"name": "products_sku_check", "rule": "sku ~ '^SKU-[0-9]{4}$'"}]
+
+
+def test_only_the_databases_tables_are_test_written(wired):
+    seen = {}
+    def write_run(target, data, mode, dry_run):
+        seen["tables"] = sorted(data)
+        return {"tablesExported": sorted(data), "totalRows": 1, "notTested": []}
+    wired.setattr(connections, "write_run", write_run)
+    source = {"name": "Shop", "schemas": {"products": {}}, "profileId": str(uuid.uuid4())}
+    _, test = agent_api._export_tester(chat(source), "u")
+    result = test("append")
+    assert seen["tables"] == ["products"] and result["leftOut"] == ["shops"]

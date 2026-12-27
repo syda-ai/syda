@@ -682,7 +682,18 @@ function ScenarioShortlist({ ideas, disabled, onCreate }: {
   );
 }
 
-function GenerationRunCard({ run, currentScenario, profileId }: { run: ChatRun; /** The scenario's newest version in the chat. */ currentScenario?: ScenarioConfiguration; /** The chat's saved database, preselected for export. */ profileId?: string }) {
+/** With a database attached, export only the run tables it has (helper tables stay out). */
+function exportTables(schemas: Record<string, unknown> | null | undefined, database?: SchemaSource | null) {
+  const defaultProfileId = database?.profileId;
+  if (!database || !schemas) return { defaultProfileId };
+  const inDatabase = new Set(Object.keys(database.schemas).map((name) => name.toLowerCase()));
+  const runTables = Object.keys(schemas);
+  const tables = runTables.filter((name) => inDatabase.has(name.toLowerCase()));
+  if (!tables.length) return { defaultProfileId };
+  return { defaultProfileId, tables, leftOut: runTables.filter((name) => !inDatabase.has(name.toLowerCase())) };
+}
+
+function GenerationRunCard({ run, currentScenario, database }: { run: ChatRun; /** The scenario's newest version in the chat. */ currentScenario?: ScenarioConfiguration; /** The chat's attached database, preselected for export. */ database?: SchemaSource | null }) {
   const [job, setJob] = useState<GenerationJob>();
   const [error, setError] = useState<string>();
 
@@ -735,7 +746,7 @@ function GenerationRunCard({ run, currentScenario, profileId }: { run: ChatRun; 
           <div className="flex flex-wrap gap-2">
             {complete && (job?.downloadUrl || job?.filesAvailable) && <a className={buttonVariants({ size: "sm" })} href={job?.downloadUrl ?? `/api/download/${run.jobId}`}>Download dataset</a>}
             <Link className={buttonVariants({ size: "sm", variant: "outline" })} to={`/runs/${run.jobId}?tab=data`}>Browse full dataset</Link>
-            {complete && job?.filesAvailable && <ExportToDatabase jobId={run.jobId} defaultProfileId={profileId} />}
+            {complete && job?.filesAvailable && <ExportToDatabase jobId={run.jobId} {...exportTables(run.scenario.schemas, database)} />}
           </div>
         </div>
         {(complete || failed) && job?.stats && <RunQualitySummary stats={job.stats} scenario={run.scenario} />}
@@ -1317,10 +1328,10 @@ export default function Home() {
                                             onUndo={() => undoTestChanges(message.id, card.draftId, card.scenario, part.data.before)}
                                           />
                                         ) : null)}
-                                        {runsFor(card.draftId).map((run) => <GenerationRunCard currentScenario={latestDraft[card.draftId]} key={run.jobId} profileId={source?.profileId} run={run} />)}
+                                        {runsFor(card.draftId).map((run) => <GenerationRunCard currentScenario={latestDraft[card.draftId]} key={run.jobId} database={source} run={run} />)}
                                       </Fragment>
                                     ))}
-                                    {scenarioCards.length === 0 && runsFor().map((run) => <GenerationRunCard key={run.jobId} profileId={source?.profileId} run={run} />)}
+                                    {scenarioCards.length === 0 && runsFor().map((run) => <GenerationRunCard key={run.jobId} database={source} run={run} />)}
                                     {shortlist && shortlist.length > 0 && (
                                       <ScenarioShortlist
                                         disabled={index !== messages.length - 1 || isThinking}

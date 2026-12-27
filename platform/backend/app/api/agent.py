@@ -188,6 +188,8 @@ def _export_tester(conversation: ChatConversation, user_id: Any) -> tuple[str, A
         return None
     owner = SimpleNamespace(id=user_id)
     conversation_id = conversation.id
+    # Only the tables the database has: helper tables of the scenario stay out.
+    database_tables = list((source.get("schemas") or {}).keys())
 
     def test_export(mode: str) -> dict[str, Any]:
         with SessionLocal() as session:
@@ -197,13 +199,15 @@ def _export_tester(conversation: ChatConversation, user_id: Any) -> tuple[str, A
                 return {"ok": False, "reason": "This chat has no finished run with files to test."}
             try:
                 target = connections.saved_target(session, owner, profile_uuid)
-                data = connections.run_tables(job)
+                data = connections.run_tables(job, database_tables or None)
             except HTTPException as error:
                 return {"ok": False, "reason": error.detail}
         try:
             result = connections.write_run(target, data, mode, dry_run=True)
+            left_out = sorted(set(connections.run_tables(job)) - set(data)) if database_tables else []
             return {"ok": True, "runId": job.id, "tables": result["tablesExported"], "rows": result["totalRows"],
-                    "notTested": result["notTested"], "changed": "nothing: the test write was rolled back"}
+                    "notTested": result["notTested"], "leftOut": left_out,
+                    "changed": "nothing: the test write was rolled back"}
         except HTTPException as error:
             reason = str(error.detail)
             named = [t for t in re.findall(r'(?:table|relation) "([^"]+)"', reason) if t in data]
