@@ -95,6 +95,10 @@ If Studio can't reach your database, choose **Paste DDL**. Pick the **Database t
 
 If the database refuses the data, the message gives its reason, such as `permission denied for table orders` or `violates check constraint "products_category_check"`, and what to change. Values from your rows are never shown.
 
+## API tokens
+
+**API tokens**, at the bottom of the page, let scripts, CI jobs and AI tools (such as the [Syda MCP server](/python/reference/mcp-server/#syda-studio-tools)) use your scenarios through the [Studio API](../../extend/api/#studio-api). Choose **Create token**, name it, pick its access (**Read** always; **Run** to start runs and test writes; **Export** to write into your databases) and when it expires, then copy it: it is shown only once. Each token shows when it was last used. **Revoke** stops it at once.
+
 ## When a connection fails
 
 - **"This address isn't allowed on this server."** The server's administrator has blocked private network addresses, or the address is never allowed (such as a cloud metadata address). See [Security](../../self-host/security/#outbound-connections).

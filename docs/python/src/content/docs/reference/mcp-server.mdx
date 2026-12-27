@@ -170,6 +170,38 @@ Lists the providers, whether each has a key set, and suggested models.
 
 Points the assistant at the `report` field of the last `generate_from_schema` reply, which holds the run's cost and token details.
 
+## Syda Studio tools
+
+With a [Syda Studio](/studio/) account, six more tools use its saved scenarios, runs and database connections through the [Studio API](/studio/extend/api/). Runs happen in Studio, with the account's own AI provider, limits and checks, and come back evaluated.
+
+Create a token in Studio under **Connections → API tokens**, then set two variables for the server:
+
+```json
+{
+  "mcpServers": {
+    "syda": {
+      "command": "syda-mcp",
+      "env": { "SYDA_STUDIO_URL": "https://studio.example.com", "SYDA_STUDIO_TOKEN": "syda_pat_…" }
+    }
+  }
+}
+```
+
+The token's access decides what the tools may do: **read** to list and download, **run** to start runs and test writes, **export** to write into a database.
+
+| Tool | What it does |
+|------|--------------|
+| `studio_list_scenarios` | The account's saved scenarios: id, title, tables. |
+| `studio_run_scenario` | Start a run of a saved scenario (`scenario_id`, optional `record_count`) and wait up to `wait_seconds` (600) for it to finish. |
+| `studio_get_run` | One run's status, result and row counts; with `include_evaluation=True` the full evaluation report. Without `run_id`, the latest runs. |
+| `studio_download_run` | Save a finished run's files into `output_dir`, ready for `query_dataset`. |
+| `studio_list_connections` | The account's saved database connections, without passwords. |
+| `studio_export_run` | Test-write a finished run into a saved connection (`dry_run=True`, the default: rolled back, nothing changes), or write it for real with `dry_run=False` and a token with export access. `mode` is `append` or `replace`. |
+
+A test write lets the assistant check that data fits the real database before anyone writes it. When the database refuses, the reply says which key, rule or length refused it.
+
+The same calls are available in Python as `syda.studio_client.StudioClient`.
+
 ## Provider choice
 
 When a tool call names no provider, the server uses the first key it finds:
@@ -203,5 +235,6 @@ Only set `SYDA_ALLOW_UNSAFE_CODEGEN` when the server runs inside an isolated env
 | `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_PORT` | PostgreSQL connection parts, when no URL is set. |
 | `SYDA_ALLOW_UNSAFE_CODEGEN` | `true`, `1` or `yes` allows `generation_mode="codegen"`. |
 | `SYDA_CODEGEN_SANDBOX` | `1`, `true`, `yes` or `on` runs allowed code-gen in the sandbox. |
+| `SYDA_STUDIO_URL`, `SYDA_STUDIO_TOKEN` | Studio address and API token for the Studio tools. The address must be `https://` (plain `http://` only for localhost). |
 
 An example client that calls every tool is in [`examples/mcp`](https://github.com/syda-ai/syda/tree/main/examples/mcp).

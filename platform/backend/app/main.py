@@ -38,8 +38,19 @@ app.add_middleware(
 from .api import agent_router, auth_router, conversations_router, documents_router, generation_router, scenarios_router, settings_router
 from .api.auth import require_authenticated
 from .api.connections import router as connections_router
+from .api import v1, tokens
 
 app.include_router(connections_router, prefix="/api")
+# Token management is cookie-only: a token can't create or list tokens.
+app.include_router(tokens.router, prefix="/api", dependencies=[Depends(require_authenticated)])
+# The Studio API: personal access tokens only (see app/api/v1.py).
+app.include_router(v1.router, prefix="/api")
+
+
+@app.get("/api/v1/openapi.json", include_in_schema=False)
+def studio_api_openapi():
+    """Public: the Studio API's own OpenAPI document (no data in it)."""
+    return v1.openapi_document(app)
 
 app.include_router(auth_router, prefix="/api")
 app.include_router(auth_router)

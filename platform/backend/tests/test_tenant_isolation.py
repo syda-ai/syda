@@ -73,6 +73,12 @@ ROUTES = {
     ("POST", "/api/document-templates/import"),
     # Lists installed extensions; the same for every user.
     ("GET", "/api/features"),
+    # Personal access tokens and the token-only Studio API: cross-account checks in test_api_v1.
+    ("GET", "/api/settings/tokens"), ("POST", "/api/settings/tokens"), ("DELETE", "/api/settings/tokens/{token_id}"),
+    ("GET", "/api/v1/me"), ("GET", "/api/v1/scenarios"), ("GET", "/api/v1/scenarios/{scenario_id}"),
+    ("POST", "/api/v1/scenarios/{scenario_id}/runs"), ("GET", "/api/v1/runs"), ("GET", "/api/v1/runs/{run_id}"),
+    ("POST", "/api/v1/runs/{run_id}/cancel"), ("GET", "/api/v1/runs/{run_id}/evaluation"),
+    ("GET", "/api/v1/runs/{run_id}/download"), ("GET", "/api/v1/connections"), ("POST", "/api/v1/runs/{run_id}/export"),
 }
 PUBLIC = {
     ("GET", "/api/health"), ("POST", "/api/auth/register"), ("POST", "/api/auth/cookie/login"),
@@ -254,7 +260,7 @@ def test_anonymous_requests_are_refused(tenants):
     ids = {
         "scenario_id": t["scenario"], "conversation_id": t["conversation"], "job_id": t["complete"],
         "profile_id": t["profile"], "provider": "openai", "table": "Parent", "name": "document_1.html", "draft_id": "main",
-        "upload_id": t["upload"],
+        "upload_id": t["upload"], "token_id": str(uuid.uuid4()), "run_id": t["complete"],
     }
     for method, path in sorted(ROUTES):
         url = path.format(**ids)
@@ -262,7 +268,7 @@ def test_anonymous_requests_are_refused(tenants):
         assert response.status_code == 401, (method, url, response.status_code)
         _never_leaks(response)
         # Newer routes (connections, features, extensions) are served under /api only.
-        if not url.startswith(("/api/connections", "/api/auth", "/api/features")):
+        if not url.startswith(("/api/connections", "/api/auth", "/api/features", "/api/settings/tokens", "/api/v1/")):
             unprefixed = anonymous.request(method, url.removeprefix("/api"), json={})
             assert unprefixed.status_code == 401, (method, url)
 

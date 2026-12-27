@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Studio API with personal access tokens** — create tokens in Studio under **Connections → API tokens**, each with its own access (**read**, **run**, **export**) and expiry; Studio stores only a SHA-256 fingerprint and shows the token once. Tokens work only on the new, stable `/api/v1`: list scenarios, start and cancel runs, read results and evaluation reports, download data, list saved connections, and export a run into a database (a rolled-back test write unless you send `"dryRun": false` with export access). The app's own endpoints keep the session cookie, and a token can't make tokens. The API describes itself at `/api/v1/openapi.json`. See the [REST API page](https://docs.syda.ai/studio/extend/api/).
+- **Studio tools in the MCP server** — with `SYDA_STUDIO_URL` and `SYDA_STUDIO_TOKEN` set, `syda-mcp` adds `studio_list_scenarios`, `studio_run_scenario`, `studio_get_run`, `studio_download_run`, `studio_list_connections` and `studio_export_run`, so an assistant can run a user's saved, tested scenarios and check the data against their real database before anything is written. In Python, `syda.studio_client.StudioClient`.
+
 ## [1.0.0] - 2026-12-26
 
 The first stable release. Highlights: the scenario engine (`ScenarioEngine`) for whole business processes across tables, ready-made values (real places, people and codes), code-gen for large scenario tables, the `query_dataset` MCP tool, and Syda Studio, a self-hosted web app in `platform/` for designing scenarios in a chat and running them. New documentation at [docs.syda.ai](https://docs.syda.ai/).
