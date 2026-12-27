@@ -408,7 +408,7 @@ run_example "structured_only/dict_schemas" \
 run_example "structured_only/yaml_schemas" \
   "$EXAMPLES_DIR/structured_only/example_yaml_schemas.py"
 
-# force_llm (uses auto-detected provider; Grok preferred for speed/cost)
+# force_llm (Claude Haiku)
 if [[ "$HAS_GROK_KEY" == 1 || "$HAS_ANTHROPIC_KEY" == 1 ]]; then
   run_example "force_llm/product_catalog" \
     "$EXAMPLES_DIR/force_llm/example_force_llm.py"
@@ -442,14 +442,14 @@ run_example "database_integration/save_schemas" \
 run_example "database_integration/postgres" \
   "$EXAMPLES_DIR/database_integration/example_postgres.py"
 
-# large_dataset/postgres — only run when DB_HOST and GROK_API_KEY are set
-if [[ -n "${DB_HOST:-}" && "$HAS_GROK_KEY" == 1 ]]; then
+# large_dataset/postgres — only run when DB_HOST and ANTHROPIC_API_KEY are set
+if [[ -n "${DB_HOST:-}" && "$HAS_ANTHROPIC_KEY" == 1 ]]; then
   run_example "large_dataset/postgres" \
     "$EXAMPLES_DIR/large_dataset/example_large_dataset_postgres.py"
 elif [[ -z "${DB_HOST:-}" ]]; then
   warn "DB_HOST not set — skipping large_dataset/postgres example (requires live PostgreSQL)"
 else
-  warn "GROK_API_KEY not set — skipping large_dataset/postgres example"
+  warn "ANTHROPIC_API_KEY not set — skipping large_dataset/postgres example"
 fi
 
 # CLI large dataset demo (shell script — put test env on PATH so syda is found).

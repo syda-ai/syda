@@ -408,3 +408,48 @@ def test_export_can_use_a_saved_connection_password(tmp_path, monkeypatch):
  with pytest.raises(HTTPException) as caught:
   c.export_connection(req.model_copy(update={'profile_id': None}), db=db, user=user)
  assert caught.value.status_code == 422
+
+
+class _Diag:
+ def __init__(self, primary, code):
+  self.message_primary, self.sqlstate = primary, code
+
+
+class _PgError(Exception):
+ def __init__(self, primary, code):
+  super().__init__(f'{primary}\nDETAIL: Key (email)=(private-row-value) already exists.\n[SQL: INSERT private-sql]')
+  self.diag, self.pgcode = _Diag(primary, code), code
+
+
+@pytest.mark.parametrize('primary, code, says, hint', [
+ ('permission denied for table customers', '42501', 'permission denied for table customers', 'needs INSERT'),
+ ('update or delete on table "orders" violates foreign key constraint "order_items_order_id_fkey" on table "order_items"', '23503', 'on table "order_items"', 'Another table'),
+ ('value too long for type character varying(2)', '22001', 'character varying(2)', 'longer than its column'),
+ ('cannot insert a non-DEFAULT value into column "customer_id"', '428C9', 'cannot insert a non-DEFAULT value into column', 'GENERATED ALWAYS'),
+ ('invalid input syntax for type integer: "private-row-value"', '22P02', 'invalid input syntax for type integer', ''),
+])
+def test_export_failure_shows_the_postgres_reason_without_values(primary, code, says, hint):
+ from sqlalchemy.exc import IntegrityError
+ message = c.export_failure_message(IntegrityError('INSERT private-sql', {}, _PgError(primary, code)))
+ assert message.startswith('Could not export dataset. The database said: ')
+ assert says in message and hint in message
+ assert 'private' not in message and 'DETAIL' not in message
+
+
+def test_export_failure_without_postgres_details_names_only_the_kind():
+ from sqlalchemy.exc import IntegrityError, OperationalError
+ assert 'rejected a row' in c.export_failure_message(IntegrityError('private-sql', {}, Exception('private-row-value')))
+ assert c.export_failure_message(OperationalError('private-sql', {}, Exception('private-row-value'))) == c.EXPORT_FAILED
+
+
+def test_export_failure_unwraps_the_pandas_database_error():
+ import pandas as pd
+ from sqlalchemy.exc import DataError
+ try:
+  try:
+   raise DataError('INSERT private-sql', {}, _PgError('value too long for type character varying(2)', '22001'))
+  except DataError as inner:
+   raise pd.errors.DatabaseError('Execution failed on sql private-sql') from inner
+ except pd.errors.DatabaseError as wrapped:
+  message = c.export_failure_message(wrapped)
+ assert 'character varying(2)' in message and 'private' not in message
