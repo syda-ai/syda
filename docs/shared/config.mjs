@@ -23,6 +23,8 @@ export function sydaDocs({ site, title, description, other, sidebar, editDir, re
       define: {
         "import.meta.env.SYDA_OTHER_URL": JSON.stringify(otherUrl || ""),
         "import.meta.env.SYDA_OTHER_LABEL": JSON.stringify(other.label),
+        // The combined build has a front page listing both sites; link back to it.
+        "import.meta.env.SYDA_HOME_URL": JSON.stringify(combined ? "/" : ""),
       },
     },
     integrations: [

@@ -1,8 +1,12 @@
 ---
-// Header: a link to the other Syda docs site, then the usual social icons.
+// Header: a link back to the docs front page (combined build only), a link to
+// the other Syda docs site, then the usual social icons. On phones Starlight
+// shows these in the menu.
 import Default from "@astrojs/starlight/components/SocialIcons.astro";
+const home = import.meta.env.SYDA_HOME_URL;
 const target = import.meta.env.SYDA_OTHER_LABEL;
 const href = import.meta.env.SYDA_OTHER_URL;
 ---
+{home && <a class="syda-site-switch" href={home}><span aria-hidden="true">←</span> All docs</a>}
 {href && <a class="syda-site-switch" href={href}>{target} <span aria-hidden="true">→</span></a>}
 <Default />
