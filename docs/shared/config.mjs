@@ -34,7 +34,7 @@ export function sydaDocs({ site, title, description, other, sidebar, editDir, re
         logo: { light: shared("./mark.svg"), dark: shared("./mark-dark.svg") },
         favicon: "/favicon.svg",
         customCss: [shared("./brand.css")],
-        components: { SocialIcons: shared("./SiteSwitch.astro") },
+        components: { SocialIcons: shared("./SiteSwitch.astro"), Hero: shared("./Hero.astro") },
         social: [{ icon: "github", label: "GitHub", href: "https://github.com/syda-ai/syda" }],
         editLink: { baseUrl: `https://github.com/syda-ai/syda/edit/main/docs/${editDir}/` },
         lastUpdated: false,

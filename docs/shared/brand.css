@@ -147,6 +147,13 @@ h1#_top,
   color: var(--sl-color-gray-2); text-decoration: none; font-size: var(--sl-text-sm); font-weight: 600; white-space: nowrap;
 }
 .syda-site-switch:hover { color: var(--sl-color-white); border-color: var(--sl-color-accent); }
+/* Under the landing-page hero, phones only: the header links live in a menu
+   that landing pages don't have. */
+.syda-hero-switch { display: none; }
+@media (max-width: 50rem) {
+  .syda-hero-switch { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem; margin-top: -0.5rem; }
+  .syda-hero-switch .syda-site-switch { min-height: 2.5rem; }
+}
 
 /* Phones: comfortable tap targets and no sideways panning. */
 @media (max-width: 50rem) {
