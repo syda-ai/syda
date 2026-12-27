@@ -1,0 +1,15 @@
+---
+// Landing-page hero. Landing pages have no menu on phones, so the header links
+// (docs front page, the other Syda site) are repeated under the hero there.
+import Default from "@astrojs/starlight/components/Hero.astro";
+const home = import.meta.env.SYDA_HOME_URL;
+const target = import.meta.env.SYDA_OTHER_LABEL;
+const href = import.meta.env.SYDA_OTHER_URL;
+---
+<Default />
+{(home || href) && (
+  <div class="syda-hero-switch">
+    {home && <a class="syda-site-switch" href={home}><span aria-hidden="true">←</span> All docs</a>}
+    {href && <a class="syda-site-switch" href={href}>{target} <span aria-hidden="true">→</span></a>}
+  </div>
+)}

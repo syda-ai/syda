@@ -3,11 +3,11 @@ import { sydaDocs } from "../shared/config.mjs";
 
 export default defineConfig(
   sydaDocs({
-    site: "https://python.syda.ai",
+    site: "https://docs.syda.ai",
     title: "Syda for Python",
     description: "Generate realistic, connected synthetic data and documents from Python with AI models.",
     editDir: "python/src/content/docs",
-    other: { label: "Syda Studio", url: "", combinedPath: "/studio/" },
+    other: { label: "Syda Studio", url: "https://docs.syda.ai/studio/", combinedPath: "/studio/" },
     // Pages of the old MkDocs site, so links and search results keep working.
     redirects: {
       "/scenario-engine/": "/guides/scenarios/",

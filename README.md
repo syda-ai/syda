@@ -3,7 +3,7 @@
 [![PyPI version](https://badge.fury.io/py/syda.svg?v=1)](https://badge.fury.io/py/syda)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Documentation](https://img.shields.io/badge/docs-python.syda.ai-brightgreen.svg)](https://python.syda.ai)
+[![Documentation](https://img.shields.io/badge/docs-docs.syda.ai-brightgreen.svg)](https://docs.syda.ai/python/)
 [![GitHub stars](https://img.shields.io/github/stars/syda-ai/syda.svg)](https://github.com/syda-ai/syda/stargazers)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.17345575.svg)](https://doi.org/10.5281/zenodo.17345575)
 
@@ -20,13 +20,13 @@ anywhere else, without copying real customer or patient records.
 
 ## Documentation
 
-**For detailed documentation, examples, and API reference, visit: [https://python.syda.ai/](https://python.syda.ai/)**
+**For detailed documentation, examples, and API reference, visit: [https://docs.syda.ai/python/](https://docs.syda.ai/python/)**
 
 ## What's new in 1.0
 
-- **Scenarios**: `ScenarioEngine` generates whole business processes across tables, with weighted paths, exact row counts, ordered dates and checks every row must pass. [Scenarios guide](https://python.syda.ai/guides/scenarios/)
-- **Ready-made values**: fill addresses, people, NPIs, ICD-10 codes, IBANs and test card numbers from bundled reference data instead of asking the model. [Ready-made values guide](https://python.syda.ai/guides/ready-made-values/)
-- **MCP server**: `pip install "syda[mcp]"` adds `syda-mcp`, so Claude Desktop, Cursor, Windsurf and other MCP clients can design schemas and have Syda generate the data. [MCP server reference](https://python.syda.ai/reference/mcp-server/)
+- **Scenarios**: `ScenarioEngine` generates whole business processes across tables, with weighted paths, exact row counts, ordered dates and checks every row must pass. [Scenarios guide](https://docs.syda.ai/python/guides/scenarios/)
+- **Ready-made values**: fill addresses, people, NPIs, ICD-10 codes, IBANs and test card numbers from bundled reference data instead of asking the model. [Ready-made values guide](https://docs.syda.ai/python/guides/ready-made-values/)
+- **MCP server**: `pip install "syda[mcp]"` adds `syda-mcp`, so Claude Desktop, Cursor, Windsurf and other MCP clients can design schemas and have Syda generate the data. [MCP server reference](https://docs.syda.ai/python/reference/mcp-server/)
 - **Syda Studio**: a self-hosted web app, in the `platform/` folder of this repository, where you describe a dataset in a chat, review and edit the scenario, generate it and download the tables. Start it with Docker Compose: `cd platform`, `cp .env.example .env`, set `POSTGRES_PASSWORD` in `.env`, then `docker compose up -d --build` and open `http://localhost:3000`. See `platform/README.md` for details.
 
 ## Quick Start
@@ -668,7 +668,7 @@ print("✅ Generated catalog pages that match their products!")
 > - **Apply business rules** (pricing logic, inventory rules)
 > - **Return lists or dicts** for a template to loop over, such as receipt line items ([retail example](https://github.com/syda-ai/syda/tree/main/examples/structured_and_unstructured/retail_yml))
 >
-> A generator only fills columns that are in the table's schema. More in the [custom generators guide](https://python.syda.ai/guides/custom-generators/).
+> A generator only fills columns that are in the table's schema. More in the [custom generators guide](https://docs.syda.ai/python/guides/custom-generators/).
 
 ### 5. Ready-made generators: real places, people and codes
 
@@ -697,7 +697,7 @@ Customer:
   name:     {type: text, generator: person.full_name}
 ```
 
-Data: postal codes from [GeoNames](https://www.geonames.org/) (CC BY 4.0), US Census Bureau population estimates and name lists (public domain), and names for other countries from [Faker](https://github.com/joke2k/faker) (MIT). A scheduled workflow reruns `python scripts/build_ready_made_data.py --download` every year and opens a pull request when the data changed. More in the [ready-made values guide](https://python.syda.ai/guides/ready-made-values/).
+Data: postal codes from [GeoNames](https://www.geonames.org/) (CC BY 4.0), US Census Bureau population estimates and name lists (public domain), and names for other countries from [Faker](https://github.com/joke2k/faker) (MIT). A scheduled workflow reruns `python scripts/build_ready_made_data.py --download` every year and opens a pull request when the data changed. More in the [ready-made values guide](https://docs.syda.ai/python/guides/ready-made-values/).
 
 ## Works with Your Existing SQLAlchemy Models
 
@@ -766,7 +766,7 @@ crm_data/
 └── run_report_<timestamp>.html
 ```
 
-> 🎯 **No schema to write**: a column's `comment` becomes its description for the model, the class docstring becomes the table description, `ForeignKey` columns become foreign keys, and `nullable=False`, `unique=True` and `String(n)` lengths become constraints. `generate_for_sqlalchemy_models()` takes the same options as `generate_for_schemas()`, including `prompts`, `custom_generators`, `output_format`, `batch_size`, `cache_dir`, `max_workers` and `generation_mode`. More in the [SQLAlchemy example](https://python.syda.ai/examples/from-sqlalchemy/).
+> 🎯 **No schema to write**: a column's `comment` becomes its description for the model, the class docstring becomes the table description, `ForeignKey` columns become foreign keys, and `nullable=False`, `unique=True` and `String(n)` lengths become constraints. `generate_for_sqlalchemy_models()` takes the same options as `generate_for_schemas()`, including `prompts`, `custom_generators`, `output_format`, `batch_size`, `cache_dir`, `max_workers` and `generation_mode`. More in the [SQLAlchemy example](https://docs.syda.ai/python/examples/from-sqlalchemy/).
 
 
 ## Generate Data From an Existing Database
@@ -826,7 +826,7 @@ schemas/             # (Option B only) editable YAML schema files
 └── claim.yaml
 ```
 
-> 🎯 **FK-safe writes**: `write_to_database()` inserts parent tables before their children, in one transaction. By default it appends rows; `if_exists="replace"` deletes the tables' rows first (tables and constraints are kept) and `if_exists="fail"` stops if a table already exists. More in the [databases guide](https://python.syda.ai/guides/databases/).
+> 🎯 **FK-safe writes**: `write_to_database()` inserts parent tables before their children, in one transaction. By default it appends rows; `if_exists="replace"` deletes the tables' rows first (tables and constraints are kept) and `if_exists="fail"` stops if a table already exists. More in the [databases guide](https://docs.syda.ai/python/guides/databases/).
 
 
 ## Use the CLI — No Python Code Required
@@ -899,7 +899,7 @@ syda db generate --db-url postgresql://user:pass@localhost/mydb \
     ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-> 📖 Full CLI reference: [python.syda.ai/reference/cli](https://python.syda.ai/reference/cli/)
+> 📖 Full CLI reference: [docs.syda.ai/python/reference/cli](https://docs.syda.ai/python/reference/cli/)
 
 
 ## Generate Large Datasets
@@ -957,9 +957,9 @@ tagline:
 
 Every run keeps a report in `generator.last_report`, and with `output_dir` it is also saved as `run_report_<timestamp>.html`, with model calls, tokens and estimated cost per table and per column. `generator.last_report.print_summary()` prints the per-table numbers and totals in the terminal.
 
-On the command line, the same options are `--batch-size`, `--rows` above 500 for code-gen, and `--large-dataset` to force code-gen (see the CLI section above and the [CLI reference](https://python.syda.ai/reference/cli/)).
+On the command line, the same options are `--batch-size`, `--rows` above 500 for code-gen, and `--large-dataset` to force code-gen (see the CLI section above and the [CLI reference](https://docs.syda.ai/python/reference/cli/)).
 
-> 📖 Full guide: [python.syda.ai/guides/large-datasets](https://python.syda.ai/guides/large-datasets/)
+> 📖 Full guide: [docs.syda.ai/python/guides/large-datasets](https://docs.syda.ai/python/guides/large-datasets/)
 
 ---
 
@@ -990,7 +990,7 @@ generator = SyntheticDataGenerator(
 )
 ```
 
-Syda asks for rows as structured output (tool calls), so pick a model that supports tool calling. On the CLI: `syda generate --provider openai_compatible --base-url http://localhost:11434/v1 --model llama3 ...`. More on providers, keys and gateways in the [models guide](https://python.syda.ai/guides/models/).
+Syda asks for rows as structured output (tool calls), so pick a model that supports tool calling. On the CLI: `syda generate --provider openai_compatible --base-url http://localhost:11434/v1 --model llama3 ...`. More on providers, keys and gateways in the [models guide](https://docs.syda.ai/python/guides/models/).
 
 ## Contributing
 
@@ -1022,7 +1022,7 @@ Looking for ways to contribute? Check out issues labeled:
 **Every contribution matters - from fixing typos to adding major features!** 🙏
 
 
-**⭐ Star this repo** if Syda helps your workflow • **📖 [Read the docs](https://python.syda.ai)** for detailed guides • **🐛 [Report issues](https://github.com/syda-ai/syda/issues)** to help us improve
+**⭐ Star this repo** if Syda helps your workflow • **📖 [Read the docs](https://docs.syda.ai/python/)** for detailed guides • **🐛 [Report issues](https://github.com/syda-ai/syda/issues)** to help us improve
 
 
 ## Citation

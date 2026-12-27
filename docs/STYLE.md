@@ -4,8 +4,8 @@ Two sites live here, both built with [Astro Starlight](https://starlight.astro.b
 
 | Folder    | Site                         | For                                         |
 |-----------|------------------------------|---------------------------------------------|
-| `python/` | Syda for Python (python.syda.ai) | Developers using the `syda` library, CLI and MCP server |
-| `studio/` | Syda Studio                  | People who run Studio and use it in a browser |
+| `python/` | Syda for Python (docs.syda.ai/python/) | Developers using the `syda` library, CLI and MCP server |
+| `studio/` | Syda Studio (docs.syda.ai/studio/) | People who run Studio and use it in a browser |
 
 `shared/` holds the brand (colours, fonts, logo) and the configuration both sites use.
 
@@ -16,7 +16,7 @@ cd docs
 npm install
 npm run dev:python      # or dev:studio, then open the printed address
 npm run build           # both sites, each for the root of its own address
-npm run build:combined  # both under one host: /python/ and /studio/, plus a front page (in dist/)
+npm run build:combined  # what docs.syda.ai serves: /python/ and /studio/, plus a front page (in dist/)
 ```
 
 ## Pages

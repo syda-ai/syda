@@ -126,7 +126,7 @@ syda-mcp = "syda.mcp_server:main"
 
 [project.urls]
 Homepage = "https://github.com/syda-ai/syda"
-Documentation = "https://python.syda.ai"
+Documentation = "https://docs.syda.ai/python/"
 Repository = "https://github.com/syda-ai/syda.git"
 Issues = "https://github.com/syda-ai/syda/issues"
 Changelog = "https://github.com/syda-ai/syda/blob/main/CHANGELOG.md"
