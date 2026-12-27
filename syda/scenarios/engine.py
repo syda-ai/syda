@@ -34,7 +34,7 @@ import pandas as pd
 from ..codegen_sandbox import CodegenRunnerUnavailable
 from .. import ready_made
 from ..output import save_dataframes
-from ..schemas import field_constraints
+from ..schemas import field_constraints, longest_allowed
 from ._utils import (
     _ROW_KEY_FIELD,
     _allocate_path_counts,
@@ -2685,7 +2685,14 @@ class ScenarioEngine:
     ) -> None:
         for step in definition.steps:
             frame = tables[step.table]
-            for row_index, (_, path, _) in enumerate(row_plans[step.table]):
+            rows = row_plans[step.table]
+            # A list means "one of these": each row on the path gets one, spread
+            # evenly and in a repeatable order.
+            row_count_by_path: Dict[str, int] = {}
+            for _, path, _ in rows:
+                row_count_by_path[path.name] = row_count_by_path.get(path.name, 0) + 1
+            picks: Dict[Tuple[str, str], List[Any]] = {}
+            for row_index, (_, path, _) in enumerate(rows):
                 values = dict(step.values)
                 values.update(path.overrides.get(step.name, {}))
                 for field, value in values.items():
@@ -2694,6 +2701,15 @@ class ScenarioEngine:
                             f"Scenario value targets unknown field "
                             f"'{step.table}.{field}'."
                         )
+                    if isinstance(value, (list, tuple)):
+                        key = (path.name, field)
+                        if key not in picks:
+                            picks[key] = _spread_choices(
+                                list(value),
+                                row_count_by_path[path.name],
+                                f"{definition.name}|{step.name}|{path.name}|{field}|choices",
+                            )
+                        value = picks[key].pop()
                     frame.at[row_index, field] = value
 
     @staticmethod
@@ -3138,11 +3154,18 @@ def _is_unique(spec: Any) -> bool:
     return bool(field_constraints(spec).get("unique"))
 
 
+def _spread_choices(options: List[Any], count: int, seed: str) -> List[Any]:
+    """``count`` picks from ``options``, as even as the count allows, in a seeded order."""
+    picks = [options[index % len(options)] for index in range(count)]
+    random.Random(seed).shuffle(picks)
+    return picks
+
+
 def _distinct(values: Sequence[Any], spec: Any) -> List[Any]:
     """``values`` with repeats changed: text gets a number (before the @ in an address), and
     whole numbers move to the next free one. Other repeats stay, and the checks report them."""
     constraints = field_constraints(spec)
-    longest = constraints.get("max_length") or constraints.get("length")
+    longest = longest_allowed(constraints)
     taken = {value for value in values if not _is_missing(value)}
     seen: Set[Any] = set()
     result: List[Any] = []

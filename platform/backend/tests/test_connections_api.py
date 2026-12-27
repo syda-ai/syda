@@ -453,3 +453,32 @@ def test_export_failure_unwraps_the_pandas_database_error():
  except pd.errors.DatabaseError as wrapped:
   message = c.export_failure_message(wrapped)
  assert 'character varying(2)' in message and 'private' not in message
+
+
+def test_export_names_the_column_and_value_that_are_too_long_before_writing(tmp_path, monkeypatch):
+ from unittest.mock import MagicMock
+ from app.models.entities import JobRecord
+ import pandas as pd
+ db, user = MagicMock(), MagicMock()
+ job = JobRecord(id='too-long-job', status='complete', scenario={'schemas': {
+  'orders': {'order_id': 'integer', 'status': {'type': 'string', 'max_length': 20}},
+ }})
+ db.query.return_value.filter.return_value.first.return_value = job
+ directory = tmp_path / job.id
+ directory.mkdir()
+ pd.DataFrame({'order_id': [1, 2], 'status': ["['paid', 'shipped', 'delivered']", 'cancelled']}).to_csv(directory / 'orders.csv', index=False)
+ engine = create_engine(f'sqlite:///{tmp_path / "destination.db"}')
+ with engine.begin() as conn:
+  conn.exec_driver_sql('CREATE TABLE orders (order_id INTEGER PRIMARY KEY, status VARCHAR(20) NOT NULL)')
+ monkeypatch.setattr(c, 'DATA_DIR', tmp_path)
+ monkeypatch.setattr(c, 'connection_engine', lambda *args, **kwargs: engine)
+ req = c.ConnectionExportRequest(dialect='PostgreSQL', host='localhost', port=5432,
+  database='test', username='user', password='test-only', jobId=job.id)
+ with pytest.raises(HTTPException) as caught:
+  c.export_connection(req, db=db, user=user)
+ assert caught.value.status_code == 400
+ assert caught.value.detail == ("Could not export dataset. Column orders.status allows 20 characters, but 1 generated value "
+  "is longer, such as \"['paid', 'shipped', 'delivered']\" (32 characters). "
+  "Fix that field's values in the scenario, or raise the column length.")
+ with engine.connect() as conn:
+  assert conn.exec_driver_sql('SELECT COUNT(*) FROM orders').scalar() == 0

@@ -115,6 +115,31 @@ def _map_sql_type(sql_type) -> str:
         return "string"
 
 
+class ValueTooLongError(ValueError):
+    """A value is longer than its destination column allows. Raised before anything is written."""
+
+    def __init__(self, table: str, column: str, limit: int, count: int, example: str):
+        self.table, self.column, self.limit, self.count, self.example = table, column, limit, count, example
+        shown = example if len(example) <= 60 else example[:57] + "..."
+        values = "value is" if count == 1 else "values are"
+        super().__init__(
+            f"Column {table}.{column} allows {limit} characters, but {count} generated {values} "
+            f"longer, such as {shown!r} ({len(example)} characters)"
+        )
+
+
+def _check_lengths(table: str, frame: "pd.DataFrame", described: List[Dict]) -> None:
+    """Raise ValueTooLongError for the first text column holding a value longer than it allows."""
+    for column in described:
+        name = column["name"]
+        limit = getattr(column.get("type"), "length", None)
+        if name not in frame.columns or not isinstance(limit, int) or limit <= 0:
+            continue
+        too_long = [value for value in frame[name].tolist() if isinstance(value, str) and len(value) > limit]
+        if too_long:
+            raise ValueTooLongError(table, name, limit, len(too_long), max(too_long, key=len))
+
+
 class DatabaseSchemaLoader:
     """Load schemas from relational databases (SQLite, MySQL, PostgreSQL) via SQLAlchemy.
 
@@ -315,10 +340,12 @@ class DatabaseSchemaLoader:
                     if name in existing:
                         if if_exists == "fail":
                             raise ValueError(f"Destination table '{name}' already exists")
-                        columns = {column["name"] for column in inspector.get_columns(name)}
+                        described = inspector.get_columns(name)
+                        columns = {column["name"] for column in described}
                         unknown = set(frame.columns) - columns
                         if unknown:
                             raise ValueError(f"Table '{name}' has no destination columns: {', '.join(sorted(unknown))}")
+                        _check_lengths(name, frame, described)
 
                 ordered = self._fk_insertion_order(list(data.keys()), inspector=inspector)
                 if dry_run and not transactional_ddl:

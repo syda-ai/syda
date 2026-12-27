@@ -37,6 +37,8 @@ The highlights below are the library changes in 1.0.0, the first stable release.
 - Saving one table's code-gen cache no longer deletes another table's cache file.
 - `generate_for_sqlalchemy_models` works again, and takes `cache_dir`, `max_workers` and `generation_mode`.
 - Custom generators see every row and column of earlier tables in `parent_dfs`, also with `output_dir`.
+- Values a scenario sets itself (step `values` and path `overrides`) must fit their columns, like generated values; a list gives each row one of its values. Before, a list was written as text.
+- `write_to_database` names the column, its length and an example value when a value is too long (`ValueTooLongError`), before writing anything.
 - Unique columns stay unique across the whole table, also when it is made in several batches and with a `max_length`; only repeats are renamed, and emails keep their domain.
 - The `syda` command reads `.env` from the folder it runs in.
 - `extra_kwargs` connection settings (`base_url`, `default_headers`, `timeout`, `max_retries`) reach every provider again, so gateway setups work.

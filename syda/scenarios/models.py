@@ -15,6 +15,7 @@ from ._utils import (
     _validate_field_reference,
 )
 from ._sums import sum_rule
+from ..schemas import value_problem
 
 _SCENARIO_MODEL_CONFIG = ConfigDict(
     extra="forbid",
@@ -480,6 +481,7 @@ class ScenarioDefinition(BaseModel):
                     f"Scenario step '{step.name}' sets unknown fields: "
                     f"{', '.join(sorted(unknown_values))}."
                 )
+            _check_set_values(f"Scenario step '{step.name}'", step.table, step.values, self.schemas[step.table])
             for child_field, (parent_table, parent_field) in _foreign_keys(
                 self.schemas[step.table]
             ).items():
@@ -593,6 +595,7 @@ class ScenarioDefinition(BaseModel):
                         f"Scenario path '{path.name}' overrides unknown fields on "
                         f"'{override_step}': {', '.join(sorted(unknown_values))}."
                     )
+                _check_set_values(f"Scenario path '{path.name}'", step.table, values, self.schemas[step.table])
                 conflicting_values = set(values) & ledger_owned_fields[step.table]
                 if conflicting_values:
                     raise ValueError(
@@ -936,3 +939,19 @@ class ScenarioPlanSummary(BaseModel):
     enrichment_fields: Dict[str, List[str]] = Field(alias="enrichmentFields")
 
     model_config = _SCENARIO_MODEL_CONFIG
+
+
+def _check_set_values(owner: str, table: str, values: Dict[str, Any], schema: Dict[str, Any]) -> None:
+    """Fixed values must fit their columns, as generated values do.
+
+    A list means "one of these" for each row, so every item must fit.
+    """
+    for field, value in values.items():
+        spec = schema.get(field, {})
+        options = value if isinstance(value, (list, tuple)) else [value]
+        if isinstance(value, (list, tuple)) and not value:
+            raise ValueError(f"{owner} sets '{table}.{field}' to an empty list; give one value or a list of values.")
+        for option in options:
+            problem = value_problem(option, spec)
+            if problem:
+                raise ValueError(f"{owner} sets '{table}.{field}' to a value that doesn't fit the column: {problem}.")
