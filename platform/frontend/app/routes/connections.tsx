@@ -3,6 +3,7 @@ import { useNavigate } from "react-router";
 
 import type { Route } from "./+types/connections";
 import { AiProviders } from "~/components/studio/ai-providers";
+import { ApiTokens } from "~/components/studio/api-tokens";
 import { ExtensionSlot } from "~/lib/extensions";
 import { AppShell } from "~/components/studio/app-shell";
 import { ConnectionDialog, DdlDialog, loadProfileSchema, newProfile, useLiveProfiles, type Profile, type SchemaSource } from "~/components/studio/live-connections";
@@ -75,6 +76,7 @@ export default function Connections() {
             <Button variant="secondary" onClick={() => setSource(null)}>Clear</Button>
           </CardFooter>
         </Card>}
+        <ApiTokens />
         <ExtensionSlot name="connections.end" />
       </div>
     </main>

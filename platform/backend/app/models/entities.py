@@ -243,3 +243,33 @@ class EmailSignInCode(Base):
     used: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, index=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class ApiToken(Base):
+    """A personal access token for the Studio API (/api/v1). Only the SHA-256 of the token is stored.
+
+    Scopes say what it may do: read (scenarios, runs, results), run (start and
+    cancel runs, test writes to a database) and export (write runs into a
+    database for real).
+    """
+
+    __tablename__ = "api_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    # The start of the token, shown in lists so people can tell their tokens apart.
+    prefix: Mapped[str] = mapped_column(String(20), nullable=False)
+    scopes: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    def to_dict(self):
+        return {
+            "id": self.id, "name": self.name, "prefix": self.prefix, "scopes": list(self.scopes or []),
+            "createdAt": utc_iso(self.created_at), "expiresAt": utc_iso(self.expires_at),
+            "lastUsedAt": utc_iso(self.last_used_at),
+        }
