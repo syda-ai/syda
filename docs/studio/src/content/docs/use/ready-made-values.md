@@ -34,4 +34,4 @@ Columns of the same group in one table describe the same thing in each row. If a
 
 Places come from GeoNames postal codes and places (CC BY 4.0). Populations and US name lists come from the US Census Bureau (public domain), and other name lists from Faker (MIT).
 
-Ready-made values are part of the Syda Python library too. To use them in code, see the [Syda for Python docs](https://python.syda.ai/).
+Ready-made values are part of the Syda Python library too. To use them in code, see the [Syda for Python docs](https://docs.syda.ai/python/).

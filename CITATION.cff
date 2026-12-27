@@ -13,7 +13,7 @@ identifiers:
   - type: doi
     value: 10.5281/zenodo.17345575
 repository-code: 'https://github.com/syda-ai/syda'
-url: 'https://python.syda.ai'
+url: 'https://docs.syda.ai/python/'
 repository-artifact: 'https://pypi.org/project/syda'
 abstract: >
   SYDA seamlessly generates realistic synthetic test

@@ -10,5 +10,12 @@ cpSync(here("../python/dist/"), `${out}python/`, { recursive: true });
 cpSync(here("../studio/dist/"), `${out}studio/`, { recursive: true });
 cpSync(here("../shared/favicon.svg"), `${out}favicon.svg`);
 cpSync(here("../shared/mark-dark.svg"), `${out}mark.svg`);
-writeFileSync(`${out}index.html`, readFileSync(here("./index.html"), "utf8"));
+// The front page and robots.txt follow the same settings as the two sites.
+const site = (process.env.DOCS_SITE || "https://docs.syda.ai").replace(/\/$/, "");
+const noindex = process.env.DOCS_NOINDEX === "1";
+const robotsMeta = noindex ? '  <meta name="robots" content="noindex">\n' : "";
+writeFileSync(`${out}index.html`, readFileSync(here("./index.html"), "utf8").replace("<!--robots-->\n", robotsMeta));
+writeFileSync(`${out}robots.txt`, noindex
+  ? "User-agent: *\nDisallow: /\n"
+  : `User-agent: *\nAllow: /\n\nSitemap: ${site}/python/sitemap-index.xml\nSitemap: ${site}/studio/sitemap-index.xml\n`);
 console.log(`Docs in ${out}`);

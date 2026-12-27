@@ -188,7 +188,7 @@ function CreativeFooter() {
       <Link className="footer-brand" to="/" aria-label="Syda home"><span className="footer-brand-symbol"><span className="syda-mark" aria-hidden="true"><i /><i /><i /></span></span><span className="footer-brand-name">syda</span></Link>
       <nav className="footer-navigation" aria-label="Footer navigation">
         <div><span>Explore Syda</span><a href="#dataset">See the data</a><a href="#workflow">How it works</a><a href="#stack">Models &amp; data</a></div>
-        <div><span>Keep building</span><a href="https://python.syda.ai" target="_blank" rel="noreferrer">Documentation <ArrowRight aria-hidden="true" /></a><a href="https://github.com/syda-ai/syda" target="_blank" rel="noreferrer">GitHub <ArrowRight aria-hidden="true" /></a><Link to="/login">Log in</Link></div>
+        <div><span>Keep building</span><a href="https://docs.syda.ai/python/" target="_blank" rel="noreferrer">Documentation <ArrowRight aria-hidden="true" /></a><a href="https://github.com/syda-ai/syda" target="_blank" rel="noreferrer">GitHub <ArrowRight aria-hidden="true" /></a><Link to="/login">Log in</Link></div>
         <p>Synthetic data.<br />Real-world logic.</p>
         <Link className="footer-start" to="/register">Build your first dataset <span><ArrowRight aria-hidden="true" /></span></Link>
       </nav>

@@ -3,11 +3,11 @@ import { sydaDocs } from "../shared/config.mjs";
 
 export default defineConfig(
   sydaDocs({
-    site: "https://docs.studio.syda.ai",
+    site: "https://docs.syda.ai",
     title: "Syda Studio",
     description: "Design, test and generate realistic synthetic datasets by chatting with an AI agent. Self-hosted.",
     editDir: "studio/src/content/docs",
-    other: { label: "Python library", url: "https://python.syda.ai/", combinedPath: "/python/" },
+    other: { label: "Python library", url: "https://docs.syda.ai/python/", combinedPath: "/python/" },
     sidebar: [
       { label: "Start here", items: ["quickstart", "first-dataset", "concepts"] },
       {
