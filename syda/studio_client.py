@@ -149,6 +149,68 @@ class StudioClient:
     def cancel_run(self, run_id: str) -> Dict[str, Any]:
         return self._request("POST", f"/runs/{run_id}/cancel").json()
 
+    def retest_run(self, run_id: str, checks: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+        """Run the checks again on a finished run's data: the saved scenario's current checks, or these."""
+        body = {"checks": checks} if checks is not None else None
+        return self._request("POST", f"/runs/{run_id}/retest", json=body, timeout=600).json()
+
+    def get_rows(self, run_id: str, table: Optional[str] = None, limit: int = 25, offset: int = 0) -> Dict[str, Any]:
+        """A page of a finished run's rows, by table (at most 100 rows per table)."""
+        params: Dict[str, Any] = {"limit": limit, "offset": offset}
+        if table:
+            params["table"] = table
+        return self._request("GET", f"/runs/{run_id}/rows", params=params).json()
+
+    def get_evaluation_html(self, run_id: str) -> str:
+        """The evaluation report of a finished run, as an HTML page."""
+        return self._request("GET", f"/runs/{run_id}/evaluation", params={"format": "html"}).text
+
+    # ── Scenarios ────────────────────────────────────────────────────────────
+
+    def create_scenario(self, definition: Dict[str, Any]) -> Dict[str, Any]:
+        """Save a new scenario (needs edit access). A definition that can't run is refused with the reason."""
+        return self._request("POST", "/scenarios", json={"definition": definition}).json()
+
+    def update_scenario(self, scenario_id: str, definition: Dict[str, Any]) -> Dict[str, Any]:
+        """Replace a saved scenario's definition (needs edit access)."""
+        return self._request("PUT", f"/scenarios/{scenario_id}", json={"definition": definition}).json()
+
+    def delete_scenario(self, scenario_id: str) -> None:
+        """Delete a saved scenario (needs edit access). Its runs stay."""
+        self._request("DELETE", f"/scenarios/{scenario_id}")
+
+    def validate_scenario(self, definition: Dict[str, Any]) -> Dict[str, Any]:
+        """Check a definition without saving it: valid, errors, warnings, conflicts."""
+        return self._request("POST", "/scenarios/validate", json={"definition": definition}).json()
+
+    def estimate_scenario(self, definition: Dict[str, Any]) -> Dict[str, Any]:
+        """Rows per table and the estimated model cost of a run of this definition."""
+        return self._request("POST", "/scenarios/estimate", json={"definition": definition}).json()
+
+    def draft_scenario(self, prompt: str, connection_id: Optional[str] = None,
+                       definition: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Ask Studio's AI to draft a scenario from a description (needs run access; nothing is saved).
+
+        With connection_id it is built from that saved database's tables, columns and rules.
+        With definition, that scenario is changed instead. Returns message, definitions, ideas.
+        """
+        body: Dict[str, Any] = {"prompt": prompt}
+        if connection_id:
+            body["connectionId"] = connection_id
+        if definition:
+            body["definition"] = definition
+        return self._request("POST", "/scenarios/draft", json=body, timeout=600).json()
+
+    # ── Databases ────────────────────────────────────────────────────────────
+
+    def connection_tables(self, connection_id: str) -> Dict[str, Any]:
+        """A saved connection's tables, columns and rules, in scenario schema form."""
+        return self._request("GET", f"/connections/{connection_id}/tables", timeout=120).json()
+
+    def ready_made(self) -> Dict[str, Any]:
+        """Ready-made value generators a field can name, e.g. "person.email"."""
+        return self._request("GET", "/ready-made").json()
+
     def export_run(self, run_id: str, connection_id: str, mode: str = "append", dry_run: bool = True,
                    tables: Optional[List[str]] = None) -> Dict[str, Any]:
         """Write a finished run into a saved connection. dry_run=True (the default) tests the write and rolls it back."""

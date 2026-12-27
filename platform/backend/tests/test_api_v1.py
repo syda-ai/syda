@@ -230,6 +230,154 @@ def test_export_is_a_test_write_unless_asked_and_allowed(world, monkeypatch):
 
 def test_the_api_describes_itself(world):
     document = world["api"].get("/api/v1/openapi.json").json()
-    assert set(document["paths"]) >= {"/api/v1/runs/{run_id}/export", "/api/v1/scenarios/{scenario_id}/runs"}
+    assert set(document["paths"]) >= {"/api/v1/runs/{run_id}/export", "/api/v1/scenarios/{scenario_id}/runs",
+                                      "/api/v1/scenarios", "/api/v1/scenarios/draft", "/api/v1/runs/{run_id}/rows",
+                                      "/api/v1/connections/{connection_id}/tables", "/api/v1/ready-made"}
     assert all(path.startswith("/api/v1/") for path in document["paths"])
     assert document["components"]["securitySchemes"]["token"]["scheme"] == "bearer"
+
+
+ORDERS = {
+    "title": "Orders", "description": "Orders and their statuses", "recordCount": 20,
+    "secondaryMetric": {"label": "Cancelled", "value": "15%"}, "workflow": ["Customer", "Order"],
+    "rules": ["Orders belong to customers"],
+    "paths": [{"name": "fulfilled", "steps": ["Customer", "Order"], "weight": 0.85,
+               "overrides": {"Order": {"status": ["paid", "shipped"]}}},
+              {"name": "cancelled", "steps": ["Customer", "Order"], "weight": 0.15,
+               "overrides": {"Order": {"status": "cancelled"}}}],
+    "schemas": {
+        "Customer": {"customer_id": {"type": "integer", "constraints": {"primary_key": True}}, "name": "text"},
+        "Order": {
+            "order_id": {"type": "integer", "constraints": {"primary_key": True}},
+            "customer_id": "foreign_key", "__foreign_keys__": {"customer_id": "Customer.customer_id"},
+            "status": {"type": "text", "constraints": {"max_length": 20, "enum": ["paid", "shipped", "cancelled"]}},
+        },
+    },
+}
+
+
+def test_edit_access_creates_changes_and_deletes_scenarios(world):
+    api, alice = world["api"], world["alice"]
+    runner = bearer(_token(alice, ("read", "run")))
+    editor = bearer(_token(alice, ("edit",)))
+    refused = api.post("/api/v1/scenarios", json={"definition": ORDERS}, headers=runner)
+    assert refused.status_code == 403
+    assert refused.json()["detail"] == "This token can't create, change or delete scenarios. Create a token with edit access."
+
+    made = api.post("/api/v1/scenarios", json={"definition": ORDERS}, headers=editor)
+    assert made.status_code == 201, made.text
+    scenario = made.json()
+    assert scenario["title"] == "Orders" and scenario["tables"] == ["Customer", "Order"]
+    assert scenario["definition"]["paths"][0]["overrides"]["Order"]["status"] == ["paid", "shipped"]
+    assert scenario["id"] in [item["id"] for item in alice.get("/api/scenarios").json()]
+
+    changed = {**ORDERS, "title": "Orders v2", "recordCount": 40}
+    updated = api.put(f"/api/v1/scenarios/{scenario['id']}", json={"definition": changed}, headers=editor)
+    assert updated.status_code == 200 and updated.json()["title"] == "Orders v2" and updated.json()["recordCount"] == 40
+
+    # A value the column doesn't allow is refused before it is saved, with the reason.
+    broken = {**ORDERS, "paths": [{**ORDERS["paths"][0], "overrides": {"Order": {"status": ["paid", "refunded"]}}}]}
+    rejected = api.put(f"/api/v1/scenarios/{scenario['id']}", json={"definition": broken}, headers=editor)
+    assert rejected.status_code == 422
+    assert "'refunded' is not one of the allowed values" in rejected.json()["detail"]
+    assert api.get(f"/api/v1/scenarios/{scenario['id']}", headers=editor).json()["title"] == "Orders v2"
+
+    bob_editor = bearer(_token(world["bob"], ("edit",)))
+    assert api.put(f"/api/v1/scenarios/{scenario['id']}", json={"definition": changed}, headers=bob_editor).status_code == 404
+    assert api.delete(f"/api/v1/scenarios/{scenario['id']}", headers=bob_editor).status_code == 404
+    assert api.delete(f"/api/v1/scenarios/{scenario['id']}", headers=editor).status_code == 204
+    assert api.get(f"/api/v1/scenarios/{scenario['id']}", headers=editor).status_code == 404
+
+
+def test_check_and_estimate_a_definition_without_saving_it(world, monkeypatch):
+    api = world["api"]
+    reader = bearer(_token(world["alice"], ("read",)))
+    good = api.post("/api/v1/scenarios/validate", json={"definition": ORDERS}, headers=reader).json()
+    assert good["valid"] is True and good["errors"] == []
+    broken = {**ORDERS, "paths": [{**ORDERS["paths"][0], "overrides": {"Order": {"status": "refunded"}}}]}
+    bad = api.post("/api/v1/scenarios/validate", json={"definition": broken}, headers=reader).json()
+    assert bad["valid"] is False and "'refunded' is not one of the allowed values" in bad["errors"][0]
+
+    monkeypatch.setattr(generation, "resolve_provider", lambda _db, _user: {"id": "openai", "name": "OpenAI", "model": "gpt-test"})
+    estimate = api.post("/api/v1/scenarios/estimate", json={"definition": ORDERS}, headers=reader)
+    assert estimate.status_code == 200, estimate.text
+    assert "estimatedCostUsd" in estimate.json()
+    assert api.post("/api/v1/scenarios/estimate", json={"definition": broken}, headers=reader).status_code == 422
+    assert [item["id"] for item in api.get("/api/v1/scenarios", headers=reader).json()] == [world["scenario"]]
+
+
+def test_draft_a_scenario_with_ai_from_words_and_a_connections_tables(world, monkeypatch):
+    from app.api import agent as agent_api
+    from app.models.scenario import ChatDraft, ChatResponse, ScenarioConfiguration
+
+    asked = {}
+
+    async def fake_agent(prompt, current_scenario, history, provider_selection):
+        asked.update(prompt=prompt, current=current_scenario)
+        drafted = ScenarioConfiguration.model_validate(ORDERS)
+        return ChatResponse(message="I planned orders.", scenario=drafted, scenarios=[ChatDraft(draftId="main", scenario=drafted)])
+
+    async def vetted(*_args, **_kwargs):
+        return None
+    monkeypatch.setattr(agent_api, "compile_scenario_agent", fake_agent)
+    monkeypatch.setattr(agent_api, "resolve_provider", lambda _db, _user: {"id": "openai", "model": "gpt-test"})
+    monkeypatch.setattr(agent_api, "vetted_provider_endpoint", vetted)
+    from pydantic import SecretStr
+    monkeypatch.setattr(connections, "_saved_password", lambda row: SecretStr("saved"))
+    monkeypatch.setattr(connections, "_read_schema", lambda request, example_values=False: {
+        "schemas": {"orders": {"status": {"type": "string", "max_length": 20}}}, "tableCount": 1})
+
+    api = world["api"]
+    assert api.post("/api/v1/scenarios/draft", json={"prompt": "orders"}, headers=bearer(_token(world["alice"], ("read",)))).status_code == 403
+    runner = bearer(_token(world["alice"], ("read", "run")))
+    drafted = api.post("/api/v1/scenarios/draft", headers=runner, json={
+        "prompt": "Orders that are paid or shipped, 15% cancelled", "connectionId": world["profile"]})
+    assert drafted.status_code == 200, drafted.text
+    body = drafted.json()
+    assert body["message"] == "I planned orders." and body["definitions"][0]["title"] == "Orders"
+    assert asked["prompt"].startswith("Orders that are paid or shipped, 15% cancelled\n\nDatabase schema context (Warehouse;")
+    assert '"max_length": 20' in asked["prompt"]
+    assert api.get("/api/v1/scenarios", headers=runner).json()[0]["id"] == world["scenario"]  # nothing saved
+
+    tables = api.get(f"/api/v1/connections/{world['profile']}/tables", headers=runner)
+    assert tables.status_code == 200 and tables.json()["schemas"]["orders"]["status"]["max_length"] == 20
+    bob = bearer(_token(world["bob"], ("read", "run")))
+    assert api.get(f"/api/v1/connections/{world['profile']}/tables", headers=bob).status_code == 404
+    assert api.post("/api/v1/scenarios/draft", headers=bob, json={"prompt": "orders", "connectionId": world["profile"]}).status_code == 404
+
+
+def test_rows_documents_report_and_ready_made_values(world):
+    api, run_id = world["api"], world["run"]
+    reader = bearer(_token(world["alice"], ("read",)))
+    rows = api.get(f"/api/v1/runs/{run_id}/rows", params={"table": "Customer"}, headers=reader).json()
+    assert list(rows["tables"]) == ["Customer"] and rows["tables"]["Customer"]["rows"] == [{"customer_id": 1, "name": "Ada"}]
+    assert rows["documents"] == []
+    assert api.get(f"/api/v1/runs/{run_id}/documents/Customer/document_1.pdf", headers=reader).status_code == 404
+    html = api.get(f"/api/v1/runs/{run_id}/evaluation", params={"format": "html"}, headers=reader)
+    assert html.status_code == 200 and html.headers["content-type"].startswith("text/html")
+    generators = api.get("/api/v1/ready-made", headers=reader).json()["generators"]
+    assert any(item.get("name", item.get("id", "")).startswith("person") or "person" in str(item) for item in generators)
+    bob = bearer(_token(world["bob"], ("read",)))
+    assert api.get(f"/api/v1/runs/{run_id}/rows", headers=bob).status_code == 404
+
+
+def test_retest_runs_the_saved_scenarios_checks_again(world, monkeypatch):
+    seen = {}
+
+    async def fake_retest(job_id, request, db, user):
+        seen.update(job=job_id, checks=request.checks)
+        return {}
+    monkeypatch.setattr(generation, "retest_job", fake_retest)
+    api, run_id = world["api"], world["run"]
+    check = {"name": "named", "kind": "custom_rule", "table": "Customer", "expression": "name is not None"}
+    saved = world["alice"].get(f"/api/scenarios/{world['scenario']}").json()["configuration"]
+    world["alice"].put(f"/api/scenarios/{world['scenario']}", json={**saved, "checks": [check]})
+
+    assert api.post(f"/api/v1/runs/{run_id}/retest", headers=bearer(_token(world["alice"], ("read",)))).status_code == 403
+    runner = bearer(_token(world["alice"], ("read", "run")))
+    done = api.post(f"/api/v1/runs/{run_id}/retest", headers=runner)
+    assert done.status_code == 200, done.text
+    assert seen["job"] == run_id and seen["checks"][0]["name"] == "named" and done.json()["id"] == run_id
+    other = {"name": "has_id", "kind": "custom_rule", "table": "Order", "expression": "order_id is not None"}
+    api.post(f"/api/v1/runs/{run_id}/retest", headers=runner, json={"checks": [other]})
+    assert seen["checks"] == [other]

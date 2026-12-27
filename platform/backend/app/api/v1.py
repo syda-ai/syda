@@ -4,8 +4,11 @@ Authenticated with a personal access token (`Authorization: Bearer syda_pat_...`
 see tokens.py), never the session cookie, so no request can ride on a
 signed-in browser. Each route needs one of the token's scopes:
 
-- read: list and read scenarios, runs, evaluation results and connections; download data
-- run: start and cancel runs of saved scenarios; test-write a run into a database (rolled back)
+- read: list and read scenarios, runs, rows, evaluation results and connections; check and
+  estimate a scenario; read a connection's tables; download data
+- edit: create, change and delete saved scenarios
+- run: start, cancel and re-test runs; draft a scenario with AI; test-write a run into a
+  database (rolled back)
 - export: write a run into a database for real
 
 Fields here are kept stable within v1: new fields may be added, none renamed or
@@ -16,12 +19,16 @@ the same as one started in the app (same limits, provider and evaluation).
 import uuid
 from typing import Any, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+import json
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.orm import Session
 
-from . import connections, generation
+from . import agent as agent_api, connections, generation, scenarios as scenarios_api
 from .tokens import token_user
+from ..limits import check_chat_rate
+from ..scenario_definition import scenario_validation_message
 from ..database import get_db
 from ..models.entities import ConnectionProfile, JobRecord, ScenarioRecord, utc_iso
 from ..models.scenario import GenerateRequest, JobStats, ScenarioConfiguration
@@ -30,6 +37,7 @@ from ..models.user import User
 router = APIRouter(prefix="/v1", tags=["Studio API v1"])
 
 read = token_user("read")
+edit = token_user("edit")
 run = token_user("run")
 export = token_user("export")
 
@@ -53,6 +61,34 @@ class ExportRequest(_Body):
         default=True, alias="dryRun",
         description="true (the default) writes inside a transaction and rolls it back: the database checks every key, rule, length and right, and nothing changes. false writes for real and needs a token with export access.")
     tables: Optional[list[str]] = Field(default=None, description="Only these tables of the run.")
+
+
+class DefinitionRequest(_Body):
+    definition: ScenarioConfiguration = Field(description="A scenario definition, as GET /api/v1/scenarios/{id} returns it.")
+
+
+class DraftRequest(_Body):
+    prompt: str = Field(min_length=3, max_length=8000, description="What the data should show, in plain words.")
+    connection_id: Optional[uuid.UUID] = Field(
+        default=None, alias="connectionId",
+        description="Build the scenario from this saved connection's tables, columns and rules.")
+    definition: Optional[ScenarioConfiguration] = Field(
+        default=None, description="A scenario to change, instead of starting a new one.")
+
+
+class RetestBody(_Body):
+    checks: Optional[list[dict[str, Any]]] = Field(
+        default=None, max_length=50,
+        description="Checks to run. Leave out to use the saved scenario's current checks and evaluation settings.")
+
+
+def _checked(definition: ScenarioConfiguration) -> ScenarioConfiguration:
+    """Refuse a definition that can't run, with the same message Studio shows."""
+    try:
+        generation._scenario_definition(definition, generation._scenario_schemas(definition))
+    except ValueError as error:
+        raise HTTPException(422, scenario_validation_message(error)) from error
+    return definition
 
 
 def _owned_job(db: Session, user: User, run_id: str) -> JobRecord:
@@ -117,6 +153,67 @@ def get_scenario(scenario_id: str, db: Session = Depends(get_db), user: User = D
     return {**_scenario_summary(row), "definition": row.to_dict()["configuration"]}
 
 
+@router.post("/scenarios", status_code=201, summary="Save a new scenario")
+def create_scenario(body: DefinitionRequest, db: Session = Depends(get_db), user: User = Depends(edit)):
+    record = scenarios_api.create_scenario(_checked(body.definition), conversation_id=None, draft_id=None, job_id=None, db=db, user=user)
+    return get_scenario(record["id"], db=db, user=user)
+
+
+@router.put("/scenarios/{scenario_id}", summary="Replace a saved scenario's definition")
+def update_scenario(scenario_id: str, body: DefinitionRequest, db: Session = Depends(get_db), user: User = Depends(edit)):
+    _owned_scenario(db, user, scenario_id)
+    scenarios_api.update_scenario(scenario_id, _checked(body.definition), conversation_id=None, draft_id=None, db=db, user=user)
+    return get_scenario(scenario_id, db=db, user=user)
+
+
+@router.delete("/scenarios/{scenario_id}", status_code=204, summary="Delete a saved scenario (its runs stay)")
+def delete_scenario(scenario_id: str, db: Session = Depends(get_db), user: User = Depends(edit)):
+    _owned_scenario(db, user, scenario_id)
+    scenarios_api.delete_scenario(scenario_id, db=db, user=user)
+    return Response(status_code=204)
+
+
+@router.post("/scenarios/validate", summary="Check a scenario definition without saving or running it")
+async def validate_scenario(body: DefinitionRequest, user: User = Depends(read)):
+    found = await generation.validate_scenario(GenerateRequest(scenario=body.definition))
+    return {"valid": found["valid"], "errors": found["schema_errors"], "warnings": found["warnings"],
+            "conflicts": found.get("conflicts", []), "problems": found.get("problems", [])}
+
+
+@router.post("/scenarios/estimate", summary="Rows per table and the model cost a run of this definition would have")
+async def estimate_scenario(body: DefinitionRequest, db: Session = Depends(get_db), user: User = Depends(read)):
+    estimate = await generation.estimate_generation(GenerateRequest(scenario=body.definition), db=db, user=user)
+    return estimate.model_dump(by_alias=True) if hasattr(estimate, "model_dump") else estimate
+
+
+@router.post("/scenarios/draft", summary="Draft a scenario from a description with Studio's AI (not saved)")
+async def draft_scenario(body: DraftRequest, db: Session = Depends(get_db), user: User = Depends(run)):
+    check_chat_rate(user.id)
+    prompt = body.prompt
+    if body.connection_id:
+        source = connections.profile_schema(body.connection_id, db=db, user=user)
+        prompt += (f"\n\nDatabase schema context ({source['name']}; read from the database: structure, comments, "
+                   f"approximate row counts and, when the connection allows it, example values; output CSV):\n"
+                   f"{json.dumps(source['schemas'])}")
+    provider = agent_api.resolve_provider(db, user.id)
+    await agent_api.vetted_provider_endpoint(provider, db)
+    try:
+        answer = await agent_api.compile_scenario_agent(
+            prompt=prompt, current_scenario=body.definition, history=[], provider_selection=provider)
+    except HTTPException:
+        raise
+    except Exception as error:
+        from ..user_errors import unexpected
+        raise HTTPException(500, unexpected("drafting the scenario", error)) from None
+    drafts = [draft.scenario for draft in answer.scenarios if getattr(draft, "scenario", None)] or (
+        [answer.scenario] if answer.scenario else [])
+    return {
+        "message": answer.message,
+        "definitions": [draft.model_dump(by_alias=True) for draft in drafts],
+        "ideas": [idea.model_dump(by_alias=True) for idea in answer.shortlist or []],
+    }
+
+
 @router.post("/scenarios/{scenario_id}/runs", status_code=202, summary="Start a run of a saved scenario")
 async def start_run(scenario_id: str, body: RunRequest | None = None, db: Session = Depends(get_db), user: User = Depends(run)):
     row = _owned_scenario(db, user, scenario_id)
@@ -155,11 +252,47 @@ def cancel_run(run_id: str, db: Session = Depends(get_db), user: User = Depends(
     return {"id": job.id, "status": "cancelled"}
 
 
-@router.get("/runs/{run_id}/evaluation", summary="The evaluation report of a finished run")
-def get_evaluation(run_id: str, db: Session = Depends(get_db), user: User = Depends(read)):
+@router.get("/runs/{run_id}/evaluation", summary="The evaluation report of a finished run (JSON, or HTML to read)")
+def get_evaluation(run_id: str, db: Session = Depends(get_db), user: User = Depends(read),
+                   format: Literal["json", "html"] = Query("json")):
     job = _owned_job(db, user, run_id)
     stats = generation._completed_evaluation_stats(job.id, db, user)
+    if format == "html":
+        return Response(generation._evaluation_report_html(job.id, stats), media_type="text/html",
+                        headers={"Content-Disposition": f'inline; filename="evaluation_{job.id}.html"'})
     return generation._evaluation_report_payload(job.id, stats)
+
+
+@router.post("/runs/{run_id}/retest", summary="Run the checks again on a finished run's data (nothing is generated)")
+async def retest_run(run_id: str, body: RetestBody | None = None, db: Session = Depends(get_db), user: User = Depends(run)):
+    job = _owned_job(db, user, run_id)
+    saved = (db.query(ScenarioRecord).filter(ScenarioRecord.id == job.scenario_id, ScenarioRecord.user_id == user.id).first()
+             if job.scenario_id else None)
+    current = (saved.to_dict()["configuration"] if saved else None) or job.scenario or {}
+    checks = body.checks if body and body.checks is not None else current.get("checks") or []
+    await generation.retest_job(job.id, generation.RetestRequest(checks=checks, evaluations=current.get("evaluations") or {}), db=db, user=user)
+    db.refresh(job)
+    return _run(job, full=True)
+
+
+@router.get("/runs/{run_id}/rows", summary="A page of a finished run's rows, by table")
+async def run_rows(
+    run_id: str, db: Session = Depends(get_db), user: User = Depends(read),
+    table: Optional[str] = Query(None, description="One table only"),
+    limit: int = Query(25, ge=1, le=100), offset: int = Query(0, ge=0),
+):
+    job = _owned_job(db, user, run_id)
+    page = await generation.preview_generated_dataset(job.id, limit=limit, offset=offset, table=table,
+                                                      column=None, value=None, db=db, user=user)
+    documents = [{**item, "url": f"/api/v1/runs/{job.id}/documents/{item['table']}/{item['name']}"}
+                 for item in page["documents"]]
+    return {"runId": job.id, "tables": page["tables"], "documents": documents}
+
+
+@router.get("/runs/{run_id}/documents/{table}/{name}", summary="Download one generated document (PDF or HTML)")
+async def run_document(run_id: str, table: str, name: str, db: Session = Depends(get_db), user: User = Depends(read)):
+    job = _owned_job(db, user, run_id)
+    return await generation.get_document(job.id, table, name, download=True, db=db, user=user)
 
 
 @router.get("/runs/{run_id}/download", summary="Download a finished run's data (zip, or one table)")
@@ -176,6 +309,17 @@ def download_run(
 def list_connections(db: Session = Depends(get_db), user: User = Depends(read)):
     rows = db.query(ConnectionProfile).filter(ConnectionProfile.user_id == user.id).order_by(ConnectionProfile.created_at).all()
     return [{key: value for key, value in row.to_dict().items() if key != "exampleValues"} for row in rows]
+
+
+@router.get("/connections/{connection_id}/tables", summary="A saved connection's tables, columns and rules, as scenario schemas")
+def connection_tables(connection_id: uuid.UUID, db: Session = Depends(get_db), user: User = Depends(read)):
+    source = connections.profile_schema(connection_id, db=db, user=user)
+    return {"connectionId": str(connection_id), **source}
+
+
+@router.get("/ready-made", summary="Ready-made value generators a field can name (\"generator\": \"person.email\")")
+def ready_made(user: User = Depends(read)):
+    return generation.list_ready_made()
 
 
 @router.post("/runs/{run_id}/export", summary="Write a finished run into a saved database, or test the write")
