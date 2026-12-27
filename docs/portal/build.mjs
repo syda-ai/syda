@@ -8,6 +8,9 @@ rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 cpSync(here("../python/dist/"), `${out}python/`, { recursive: true });
 cpSync(here("../studio/dist/"), `${out}studio/`, { recursive: true });
+// Pages that don't exist: the server shows /studio/404.html under /studio/ and
+// this one everywhere else.
+cpSync(here("../python/dist/404.html"), `${out}404.html`);
 cpSync(here("../shared/favicon.svg"), `${out}favicon.svg`);
 cpSync(here("../shared/mark-dark.svg"), `${out}mark.svg`);
 // The front page and robots.txt follow the same settings as the two sites.
