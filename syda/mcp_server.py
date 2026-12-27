@@ -12,10 +12,11 @@ Runs over stdio. Six local tools:
   - get_providers
   - get_run_report
 
-And, with SYDA_STUDIO_URL and SYDA_STUDIO_TOKEN set, six Syda Studio tools that
+And, with SYDA_STUDIO_URL and SYDA_STUDIO_TOKEN set, ten Syda Studio tools that
 use a Studio account's saved scenarios, runs and database connections:
-  - studio_list_scenarios, studio_run_scenario, studio_get_run,
-    studio_download_run, studio_list_connections, studio_export_run
+  - studio_list_scenarios, studio_draft_scenario, studio_save_scenario,
+    studio_run_scenario, studio_get_run, studio_get_rows, studio_download_run,
+    studio_list_connections, studio_connection_tables, studio_export_run
 
 Install:
     pip install "syda[mcp]"
@@ -99,7 +100,8 @@ mcp = FastMCP(
         "The MCP boundary defaults to direct generation so prompts cannot cause generated "
         "Python to execute in the server process.\n\n"
         "If the user has a Syda Studio account (SYDA_STUDIO_URL and SYDA_STUDIO_TOKEN set), the "
-        "studio_* tools run their saved, tested scenarios and can test-write a run into their "
+        "studio_* tools draft scenarios with Studio's AI (from a saved database's tables too), save "
+        "and run them, and can test-write a run into their "
         "saved databases (studio_export_run, rolled back by default). Write for real only when "
         "the user asks."
     ),
@@ -811,7 +813,7 @@ def get_run_report(format: str = "summary") -> Dict[str, Any]:
 # ── Syda Studio (optional) ────────────────────────────────────────────────────
 # With SYDA_STUDIO_URL and SYDA_STUDIO_TOKEN set, these tools use the scenarios,
 # runs, evaluation and database connections of a Syda Studio account through
-# the Studio API (/api/v1). The token's access (read, run, export) decides what
+# the Studio API (/api/v1). The token's access (read, edit, run, export) decides what
 # they may do; create it in Studio under Connections -> API tokens.
 
 def _studio():
@@ -901,6 +903,74 @@ def studio_download_run(run_id: str, output_dir: str, table: Optional[str] = Non
     """
     return _studio_call(lambda studio: {"files": studio.download_run(run_id, output_dir, table=table)},
                         "Only finished (complete) runs can be downloaded.")
+
+
+@mcp.tool()
+def studio_draft_scenario(prompt: str, connection_id: Optional[str] = None, scenario_id: Optional[str] = None,
+                          save: bool = False) -> Dict[str, Any]:
+    """Have Syda Studio's AI design a scenario from a description, optionally from a saved database's tables.
+
+    The draft has the tables, workflow, paths with their shares, rules and checks.
+    Nothing is saved unless save=True (needs a token with edit access); then run it
+    with studio_run_scenario. Drafting needs run access and uses the account's AI provider.
+
+    Args:
+        prompt: What the data should show, e.g. "orders that are paid, shipped or delivered, 15% cancelled".
+        connection_id: Build it from this saved database (studio_list_connections), keeping its names and rules.
+        scenario_id: Change this saved scenario instead of starting a new one (with save=True it is updated).
+        save: Save the first draft (a new scenario, or the given one updated).
+
+    Returns:
+        ok, message (the AI's summary), definitions, and with save=True: scenario {id, title, ...}
+    """
+    def work(studio):
+        current = studio.get_scenario(scenario_id)["definition"] if scenario_id else None
+        drafted = studio.draft_scenario(prompt, connection_id=connection_id, definition=current)
+        result: Dict[str, Any] = {"message": drafted["message"], "definitions": drafted["definitions"]}
+        if drafted.get("ideas"):
+            result["ideas"] = drafted["ideas"]
+        if save and drafted["definitions"]:
+            first = drafted["definitions"][0]
+            result["scenario"] = (studio.update_scenario(scenario_id, first) if scenario_id
+                                  else studio.create_scenario(first))
+        return result
+    return _studio_call(work, "Drafting needs run access, saving needs edit access; the account needs an AI provider in Studio.")
+
+
+@mcp.tool()
+def studio_save_scenario(definition: Dict[str, Any], scenario_id: Optional[str] = None) -> Dict[str, Any]:
+    """Save a scenario definition to Studio: a new one, or replace scenario_id's (needs edit access).
+
+    Studio checks the definition first and refuses one that can't run, saying why
+    (for example a value a column doesn't allow). Get a definition from
+    studio_draft_scenario, or from an existing scenario to change it.
+    """
+    return _studio_call(
+        lambda studio: {"scenario": studio.update_scenario(scenario_id, definition) if scenario_id
+                        else studio.create_scenario(definition)},
+        "Fix what the error names in the definition and save again.")
+
+
+@mcp.tool()
+def studio_get_rows(run_id: str, table: Optional[str] = None, limit: int = 25, offset: int = 0) -> Dict[str, Any]:
+    """Look at a page of rows from a finished Studio run, without downloading it.
+
+    Args:
+        run_id: A finished run.
+        table: One table only (default: a page of every table).
+        limit: Rows per table, at most 100.
+        offset: Rows to skip, for the next page.
+    """
+    return _studio_call(lambda studio: studio.get_rows(run_id, table=table, limit=min(max(limit, 1), 100), offset=max(offset, 0)))
+
+
+@mcp.tool()
+def studio_connection_tables(connection_id: str) -> Dict[str, Any]:
+    """Read a saved database connection's tables, columns, lengths and rules (as scenario schemas).
+
+    Use it to see what a database holds before drafting a scenario for it.
+    """
+    return _studio_call(lambda studio: studio.connection_tables(connection_id))
 
 
 @mcp.tool()

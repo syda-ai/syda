@@ -79,6 +79,11 @@ ROUTES = {
     ("POST", "/api/v1/scenarios/{scenario_id}/runs"), ("GET", "/api/v1/runs"), ("GET", "/api/v1/runs/{run_id}"),
     ("POST", "/api/v1/runs/{run_id}/cancel"), ("GET", "/api/v1/runs/{run_id}/evaluation"),
     ("GET", "/api/v1/runs/{run_id}/download"), ("GET", "/api/v1/connections"), ("POST", "/api/v1/runs/{run_id}/export"),
+    ("POST", "/api/v1/scenarios"), ("PUT", "/api/v1/scenarios/{scenario_id}"), ("DELETE", "/api/v1/scenarios/{scenario_id}"),
+    ("POST", "/api/v1/scenarios/validate"), ("POST", "/api/v1/scenarios/estimate"), ("POST", "/api/v1/scenarios/draft"),
+    ("POST", "/api/v1/runs/{run_id}/retest"), ("GET", "/api/v1/runs/{run_id}/rows"),
+    ("GET", "/api/v1/runs/{run_id}/documents/{table}/{name}"), ("GET", "/api/v1/connections/{connection_id}/tables"),
+    ("GET", "/api/v1/ready-made"),
 }
 PUBLIC = {
     ("GET", "/api/health"), ("POST", "/api/auth/register"), ("POST", "/api/auth/cookie/login"),
@@ -260,7 +265,7 @@ def test_anonymous_requests_are_refused(tenants):
     ids = {
         "scenario_id": t["scenario"], "conversation_id": t["conversation"], "job_id": t["complete"],
         "profile_id": t["profile"], "provider": "openai", "table": "Parent", "name": "document_1.html", "draft_id": "main",
-        "upload_id": t["upload"], "token_id": str(uuid.uuid4()), "run_id": t["complete"],
+        "upload_id": t["upload"], "token_id": str(uuid.uuid4()), "run_id": t["complete"], "connection_id": t["profile"],
     }
     for method, path in sorted(ROUTES):
         url = path.format(**ids)

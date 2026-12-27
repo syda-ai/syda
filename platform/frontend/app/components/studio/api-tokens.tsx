@@ -6,12 +6,13 @@ import { Button } from "~/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "~/components/ui/card";
 import { statusHint } from "~/lib/http-errors";
 
-type Scope = "read" | "run" | "export";
+type Scope = "read" | "edit" | "run" | "export";
 export type ApiToken = { id: string; name: string; prefix: string; scopes: Scope[]; createdAt: string; expiresAt: string | null; lastUsedAt: string | null };
 
 const SCOPES: { id: Scope; label: string; hint: string }[] = [
   { id: "read", label: "Read", hint: "scenarios, runs, results and data" },
-  { id: "run", label: "Run", hint: "start and cancel runs; test writes to a database (rolled back)" },
+  { id: "edit", label: "Edit", hint: "create, change and delete scenarios" },
+  { id: "run", label: "Run", hint: "start and cancel runs; draft scenarios with AI; test writes to a database (rolled back)" },
   { id: "export", label: "Export", hint: "write runs into your databases" },
 ];
 const EXPIRY = [{ days: 30, label: "30 days" }, { days: 90, label: "90 days" }, { days: 365, label: "1 year" }, { days: 0, label: "Never" }];

@@ -21,7 +21,7 @@ from ..models.entities import ApiToken
 from ..models.user import User
 
 TOKEN_PREFIX = "syda_pat_"
-SCOPES = ("read", "run", "export")
+SCOPES = ("read", "edit", "run", "export")
 MAX_TOKENS_PER_USER = 25
 # last_used_at is written at most this often per token, not on every request.
 LAST_USED_RESOLUTION = timedelta(minutes=1)
@@ -39,7 +39,7 @@ def _aware(value: datetime | None) -> datetime | None:
 
 class TokenCreate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
-    scopes: list[Literal["read", "run", "export"]] = Field(default_factory=lambda: ["read", "run"], min_length=1)
+    scopes: list[Literal["read", "edit", "run", "export"]] = Field(default_factory=lambda: ["read", "run"], min_length=1)
     # None: the token doesn't expire.
     expires_in_days: int | None = Field(default=90, alias="expiresInDays", ge=1, le=366)
 
@@ -101,7 +101,8 @@ def revoke_token(token_id: str, db: Session = Depends(get_db), user: User = Depe
     db.commit()
 
 
-SCOPE_WORDS = {"read": "read scenarios and runs", "run": "start runs or test writes", "export": "write into databases"}
+SCOPE_WORDS = {"read": "read scenarios and runs", "edit": "create, change or delete scenarios",
+               "run": "start runs, draft scenarios with AI or test writes", "export": "write into databases"}
 
 
 def token_user(scope: str):
