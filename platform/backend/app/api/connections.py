@@ -54,6 +54,8 @@ class ConnectionExportRequest(ConnectionRequest):
     job_id: str = Field(alias="jobId")
     if_exists: Literal["append", "replace", "fail"] = Field(default="append", alias="ifExists")
     table_filter: Optional[List[str]] = Field(default=None, alias="tableFilter")
+    # Write inside a transaction and roll it back: tests the database's rules, changes nothing.
+    dry_run: bool = Field(default=False, alias="dryRun")
 
 @router.get("/profiles")
 def list_profiles(db: Session = Depends(get_db), user: User = Depends(require_authenticated)):
@@ -264,29 +266,18 @@ def export_failure_message(error: BaseException) -> str:
     return EXPORT_FAILED
 
 
-@router.post("/export")
-def export_connection(
-    request: ConnectionExportRequest,
-    db: Session = Depends(get_db),
-    user: User = Depends(require_authenticated),
-):
-    job = db.query(JobRecord).filter(JobRecord.id == request.job_id, JobRecord.user_id == user.id).first()
-    if not job:
-        raise HTTPException(404, "Job not found")
-    if job.status != "complete":
-        raise HTTPException(409, "Dataset generation is not complete yet")
-
+def run_tables(job: JobRecord, table_filter: Optional[List[str]] = None) -> dict[str, pd.DataFrame]:
+    """The run's tables as written to a database: run-only provenance columns dropped."""
     job_dir = output_directory(job, DATA_DIR)
     csv_files = sorted(job_dir.glob("*.csv")) if job_dir.exists() else []
     if not csv_files:
         raise HTTPException(404, "Generated dataset files are unavailable")
-
     data = {}
     schemas = (job.scenario or {}).get("schemas") or {}
     schema_names = {name.lower(): name for name in schemas}
     for csv_file in csv_files:
         table_name = schema_names.get(csv_file.stem.lower(), csv_file.stem)
-        if request.table_filter and table_name.lower() not in [t.lower() for t in request.table_filter]:
+        if table_filter and table_name.lower() not in [t.lower() for t in table_filter]:
             continue
         try:
             frame = read_saved_table(csv_file, schemas)
@@ -298,32 +289,27 @@ def export_connection(
         except Exception as e:
             from ..user_errors import unexpected
             raise HTTPException(500, unexpected(f"reading the {table_name} table of this run", e)) from None
-
     if not data:
         raise HTTPException(422, "No matching tables found to export")
+    return data
 
-    target: ConnectionRequest = request
-    if not request.password.get_secret_value():
-        if request.profile_id is None:
-            raise HTTPException(422, "Enter the database password.")
-        row = _owned_profile(db, user, request.profile_id)
-        if (row.dialect, row.host, row.port, row.database, row.username) != (request.dialect, request.host, request.port, request.database, request.username):
-            raise HTTPException(409, "This connection changed. Reload the page and try again.")
-        target = _profile_request(row, _saved_password(row))
 
+def write_run(target: ConnectionRequest, data: dict[str, pd.DataFrame], if_exists: str, dry_run: bool) -> dict:
+    """Write (or, with dry_run, test-write and roll back) a run's tables. Errors become safe HTTP errors."""
     engine = None
     try:
         engine = connection_engine(target, read_only=False)
-        loader = DatabaseSchemaLoader(engine)
-        loader.write_to_database(data, if_exists=request.if_exists)
+        written = DatabaseSchemaLoader(engine).write_to_database(data, if_exists=if_exists, dry_run=dry_run) or {}
+        tables = written.get("tables") or list(data.keys())
         return {
             "ok": True,
-            "jobId": request.job_id,
-            "tablesExported": list(data.keys()),
-            "totalRows": sum(len(df) for df in data.values()),
+            "dryRun": dry_run,
+            "tablesExported": tables,
+            "totalRows": written.get("rows", sum(len(df) for df in data.values())),
+            "notTested": written.get("not_tested", []),
         }
     except (ImportError, ModuleNotFoundError):
-        raise _driver_missing(request.dialect) from None
+        raise _driver_missing(target.dialect) from None
     except (SQLAlchemyError, pd.errors.DatabaseError) as error:
         # Driver errors can echo credentials, SQL statements, and row values:
         # only the safe parts reach the user.
@@ -334,3 +320,34 @@ def export_connection(
     finally:
         if engine is not None:
             engine.dispose()
+
+
+def saved_target(db: Session, user: User, profile_id: uuid.UUID) -> ConnectionRequest:
+    """A saved connection with its saved password, ready to connect."""
+    row = _owned_profile(db, user, profile_id)
+    return _profile_request(row, _saved_password(row))
+
+
+@router.post("/export")
+def export_connection(
+    request: ConnectionExportRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_authenticated),
+):
+    job = db.query(JobRecord).filter(JobRecord.id == request.job_id, JobRecord.user_id == user.id).first()
+    if not job:
+        raise HTTPException(404, "Job not found")
+    if job.status != "complete":
+        raise HTTPException(409, "Dataset generation is not complete yet")
+    data = run_tables(job, request.table_filter)
+
+    target: ConnectionRequest = request
+    if not request.password.get_secret_value():
+        if request.profile_id is None:
+            raise HTTPException(422, "Enter the database password.")
+        row = _owned_profile(db, user, request.profile_id)
+        if (row.dialect, row.host, row.port, row.database, row.username) != (request.dialect, request.host, request.port, request.database, request.username):
+            raise HTTPException(409, "This connection changed. Reload the page and try again.")
+        target = _profile_request(row, _saved_password(row))
+
+    return {"jobId": request.job_id, **write_run(target, data, request.if_exists, request.dry_run)}

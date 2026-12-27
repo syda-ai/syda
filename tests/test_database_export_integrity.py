@@ -77,3 +77,42 @@ def test_fail_rejects_existing_table_before_creating_other_targets(destination):
             'new_table': pd.DataFrame({'id': [1]}), 'parent': pd.DataFrame({'id': [1]}),
         }, if_exists='fail')
     assert 'new_table' not in inspect(destination).get_table_names()
+
+
+def test_dry_run_replace_tests_everything_and_changes_nothing(destination):
+    with destination.begin() as conn:
+        conn.exec_driver_sql('INSERT INTO parent VALUES (1)')
+        conn.exec_driver_sql('INSERT INTO child VALUES (1, 1)')
+    result = DatabaseSchemaLoader(destination).write_to_database({
+        'child': pd.DataFrame({'id': [2, 3], 'parent_id': [2, 2]}),
+        'parent': pd.DataFrame({'id': [2]}),
+    }, if_exists='replace', dry_run=True)
+    assert result == {'tables': ['parent', 'child'], 'rows': 3, 'created': [], 'not_tested': [], 'dry_run': True}
+    with destination.connect() as conn:
+        assert conn.execute(text('SELECT id, parent_id FROM child')).all() == [(1, 1)]
+        assert conn.execute(text('SELECT id FROM parent')).all() == [(1,)]
+
+
+def test_dry_run_reports_the_database_error(destination):
+    with pytest.raises((SQLAlchemyError, pd.errors.DatabaseError)):
+        DatabaseSchemaLoader(destination).write_to_database({
+            'parent': pd.DataFrame({'id': [1]}),
+            'child': pd.DataFrame({'id': [1], 'parent_id': [999]}),
+        }, dry_run=True)
+    assert count(destination, 'parent') == 0
+
+
+def test_dry_run_does_not_create_tables_it_cannot_roll_back(destination):
+    result = DatabaseSchemaLoader(destination).write_to_database({
+        'parent': pd.DataFrame({'id': [1]}),
+        'brand_new': pd.DataFrame({'id': [1]}),
+    }, dry_run=True)
+    assert result['not_tested'] == ['brand_new'] and result['tables'] == ['parent']
+    assert 'brand_new' not in inspect(destination).get_table_names()
+    assert count(destination, 'parent') == 0
+
+
+def test_real_write_reports_what_it_wrote(destination):
+    result = DatabaseSchemaLoader(destination).write_to_database({'parent': pd.DataFrame({'id': [1, 2]})})
+    assert result['rows'] == 2 and result['dry_run'] is False
+    assert count(destination, 'parent') == 2

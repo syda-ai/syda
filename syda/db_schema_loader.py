@@ -275,7 +275,8 @@ class DatabaseSchemaLoader:
         self,
         data: Dict[str, "pd.DataFrame"],
         if_exists: str = "append",
-    ) -> None:
+        dry_run: bool = False,
+    ) -> Dict[str, object]:
         """Write generated DataFrames back to the database in FK-safe insertion order.
 
         Args:
@@ -283,6 +284,13 @@ class DatabaseSchemaLoader:
             if_exists: Behaviour when the table already contains rows —
                 ``"append"`` (default) adds rows, ``"replace"`` deletes rows without dropping tables,
                 ``"fail"`` raises if a destination table exists.
+            dry_run: Do every step inside the transaction, then roll it back, so the
+                database's own rules (keys, CHECK rules, lengths, rights) are tested
+                and nothing changes. Except on PostgreSQL and SQL Server, where
+                CREATE TABLE can be rolled back, tables that don't exist yet are not
+                created: they are listed in ``not_tested`` instead.
+
+        Returns ``{"tables": [...], "rows": n, "created": [...], "not_tested": [...], "dry_run": bool}``.
 
         Row changes share one transaction. Creating new tables has dialect-specific
         DDL semantics, including implicit commits on MySQL and Oracle.
@@ -292,37 +300,57 @@ class DatabaseSchemaLoader:
 
         from sqlalchemy import MetaData, Table, inspect
 
-        with self._engine.begin() as connection:
-            inspector = inspect(connection)
-            existing = set(inspector.get_table_names())
-            # Validate every destination before the first write, including replace.
-            for name, frame in data.items():
-                if name in existing:
-                    if if_exists == "fail":
-                        raise ValueError(f"Destination table '{name}' already exists")
-                    columns = {column["name"] for column in inspector.get_columns(name)}
-                    unknown = set(frame.columns) - columns
-                    if unknown:
-                        raise ValueError(f"Table '{name}' has no destination columns: {', '.join(sorted(unknown))}")
-
-            ordered = self._fk_insertion_order(list(data.keys()), inspector=inspector)
-            # Finish DDL before any row changes: some databases implicitly commit
-            # CREATE TABLE. Failed exports may leave empty new tables, never rows
-            # from an earlier table insert.
-            for name in ordered:
-                if name not in existing:
-                    data[name].head(0).to_sql(name, connection, if_exists="fail", index=False)
-            if if_exists == "replace":
-                # Delete children first, then insert parents first. Keep constraints.
-                metadata = MetaData()
-                for name in reversed(ordered):
+        # Databases whose CREATE TABLE can be rolled back. (Python's sqlite3 driver
+        # runs DDL outside the transaction, so SQLite is not one of them here.)
+        transactional_ddl = self._engine.dialect.name in ("postgresql", "mssql")
+        created: List[str] = []
+        not_tested: List[str] = []
+        with self._engine.connect() as connection:
+            transaction = connection.begin()
+            try:
+                inspector = inspect(connection)
+                existing = set(inspector.get_table_names())
+                # Validate every destination before the first write, including replace.
+                for name, frame in data.items():
                     if name in existing:
-                        table = Table(name, metadata, autoload_with=connection)
-                        connection.execute(table.delete())
-            for name in ordered:
-                data[name].to_sql(name, connection, if_exists="append", index=False, chunksize=1000)
+                        if if_exists == "fail":
+                            raise ValueError(f"Destination table '{name}' already exists")
+                        columns = {column["name"] for column in inspector.get_columns(name)}
+                        unknown = set(frame.columns) - columns
+                        if unknown:
+                            raise ValueError(f"Table '{name}' has no destination columns: {', '.join(sorted(unknown))}")
+
+                ordered = self._fk_insertion_order(list(data.keys()), inspector=inspector)
+                if dry_run and not transactional_ddl:
+                    not_tested = [name for name in ordered if name not in existing]
+                    ordered = [name for name in ordered if name in existing]
+                # Finish DDL before any row changes: some databases implicitly commit
+                # CREATE TABLE. Failed exports may leave empty new tables, never rows
+                # from an earlier table insert.
+                for name in ordered:
+                    if name not in existing:
+                        data[name].head(0).to_sql(name, connection, if_exists="fail", index=False)
+                        created.append(name)
+                if if_exists == "replace":
+                    # Delete children first, then insert parents first. Keep constraints.
+                    metadata = MetaData()
+                    for name in reversed(ordered):
+                        if name in existing:
+                            table = Table(name, metadata, autoload_with=connection)
+                            connection.execute(table.delete())
+                for name in ordered:
+                    data[name].to_sql(name, connection, if_exists="append", index=False, chunksize=1000)
+            except BaseException:
+                transaction.rollback()
+                raise
+            if dry_run:
+                transaction.rollback()
+            else:
+                transaction.commit()
+        rows = sum(len(data[name]) for name in ordered)
         for name in ordered:
-            print(f"  [OK] Wrote {len(data[name])} rows to {name}")
+            print(f"  [{'TEST' if dry_run else 'OK'}] {'Would write' if dry_run else 'Wrote'} {len(data[name])} rows to {name}")
+        return {"tables": ordered, "rows": rows, "created": created, "not_tested": not_tested, "dry_run": dry_run}
 
     def _fk_insertion_order(self, table_names: List[str], inspector=None) -> List[str]:
         """Topologically sort tables so parent tables are inserted before children."""

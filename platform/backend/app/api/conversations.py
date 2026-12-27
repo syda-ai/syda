@@ -37,6 +37,10 @@ class SchemaSource(BaseModel):
 
     name: str = Field(min_length=1, max_length=160)
     schemas: dict[str, dict[str, Any]] = Field(max_length=200)
+    # The saved connection the tables came from; absent for pasted DDL and older chats.
+    profile_id: str | None = Field(default=None, alias="profileId", max_length=64)
+
+    model_config = {"populate_by_name": True}
 
 
 class ConversationUpdate(BaseModel):
@@ -137,7 +141,7 @@ def update_conversation(
             conversation.scenario_draft = draft
             conversation.draft_version = (conversation.draft_version or 0) + 1
     if "schema_source" in request.model_fields_set:
-        source = request.schema_source.model_dump() if request.schema_source else None
+        source = request.schema_source.model_dump(by_alias=True, exclude_none=True) if request.schema_source else None
         if source and len(json.dumps(source)) > MAX_SCHEMA_SOURCE_BYTES:
             raise HTTPException(status_code=413, detail="These tables are too large to keep with the chat. Attach fewer tables.")
         conversation.schema_source = source

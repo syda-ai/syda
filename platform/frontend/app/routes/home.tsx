@@ -80,6 +80,7 @@ import { databasePrompts, type PromptSuggestion } from "~/lib/database-prompts";
 import { instanceNoun } from "~/lib/scenario-words";
 import type { ChatRunReference, CostEstimate, GenerationJob, ReferenceAttachment, ReferenceData, SavedConversation, ScenarioConfiguration, ScenarioIdea } from "~/lib/studio-types";
 import { statusHint } from "~/lib/http-errors";
+import { ExportToDatabase } from "~/components/studio/export-to-database";
 
 export function meta({}: Route.MetaArgs) {
   return [
@@ -681,7 +682,7 @@ function ScenarioShortlist({ ideas, disabled, onCreate }: {
   );
 }
 
-function GenerationRunCard({ run, currentScenario }: { run: ChatRun; /** The scenario's newest version in the chat. */ currentScenario?: ScenarioConfiguration }) {
+function GenerationRunCard({ run, currentScenario, profileId }: { run: ChatRun; /** The scenario's newest version in the chat. */ currentScenario?: ScenarioConfiguration; /** The chat's saved database, preselected for export. */ profileId?: string }) {
   const [job, setJob] = useState<GenerationJob>();
   const [error, setError] = useState<string>();
 
@@ -734,6 +735,7 @@ function GenerationRunCard({ run, currentScenario }: { run: ChatRun; /** The sce
           <div className="flex flex-wrap gap-2">
             {complete && (job?.downloadUrl || job?.filesAvailable) && <a className={buttonVariants({ size: "sm" })} href={job?.downloadUrl ?? `/api/download/${run.jobId}`}>Download dataset</a>}
             <Link className={buttonVariants({ size: "sm", variant: "outline" })} to={`/runs/${run.jobId}?tab=data`}>Browse full dataset</Link>
+            {complete && job?.filesAvailable && <ExportToDatabase jobId={run.jobId} defaultProfileId={profileId} />}
           </div>
         </div>
         {(complete || failed) && job?.stats && <RunQualitySummary stats={job.stats} scenario={run.scenario} />}
@@ -1315,10 +1317,10 @@ export default function Home() {
                                             onUndo={() => undoTestChanges(message.id, card.draftId, card.scenario, part.data.before)}
                                           />
                                         ) : null)}
-                                        {runsFor(card.draftId).map((run) => <GenerationRunCard currentScenario={latestDraft[card.draftId]} key={run.jobId} run={run} />)}
+                                        {runsFor(card.draftId).map((run) => <GenerationRunCard currentScenario={latestDraft[card.draftId]} key={run.jobId} profileId={source?.profileId} run={run} />)}
                                       </Fragment>
                                     ))}
-                                    {scenarioCards.length === 0 && runsFor().map((run) => <GenerationRunCard key={run.jobId} run={run} />)}
+                                    {scenarioCards.length === 0 && runsFor().map((run) => <GenerationRunCard key={run.jobId} profileId={source?.profileId} run={run} />)}
                                     {shortlist && shortlist.length > 0 && (
                                       <ScenarioShortlist
                                         disabled={index !== messages.length - 1 || isThinking}

@@ -1223,6 +1223,7 @@ async def compile_scenario_agent(
     history: Optional[List[Dict[str, Any]]] = None,
     provider_selection: Optional[dict[str, Any]] = None,
     dataset_dir: Optional[str] = None,
+    export_tester: Optional[tuple[str, Callable[[str], dict[str, Any]]]] = None,
     on_status: Optional[Callable[[str], None]] = None,
     drafts: Optional[Dict[str, ScenarioConfiguration]] = None,
     uploads: Optional[List[Dict[str, str]]] = None,
@@ -1379,6 +1380,29 @@ async def compile_scenario_agent(
                     dataset_queried["used"] = True
                     status("Querying the generated data…")
                     return run_query(dataset_dir, sql)
+
+            if export_tester:
+                export_db, run_export_test = export_tester
+                context_str += (
+                    f"\nThis chat's database is \"{export_db}\" (a saved connection). test_export_to_database "
+                    "test-writes the latest run into it inside a transaction and rolls back: it checks the "
+                    "database's own keys, CHECK rules, column lengths and rights, and changes nothing. Use it "
+                    "when the user asks to export, save or write the data to the database, or whether it fits. "
+                    "If it fails, explain the reason in plain words, read databaseRules (that table's current "
+                    "rules), and fix the scenario with update_scenario_draft so new data passes (for example "
+                    "the allowed values of a column); then tell the user to regenerate and try again. You "
+                    "cannot write for real: after a passing test, the user writes with Export to database on "
+                    "the run card. Never say data was written.\n"
+                )
+
+                @agent.tool_plain(prepare=while_useful, sequential=True)
+                @counted
+                def test_export_to_database(mode: Literal["append", "replace"] = "append") -> dict[str, Any]:
+                    """Test-write this chat's latest run into the chat's database and roll it back (nothing changes). mode: append adds rows; replace first deletes the rows in those tables. Returns ok, or the database's reason and the failing table's rules."""
+                    if evaluation_changes:
+                        return {"valid": False, "errors": [TESTS_CHANGED]}
+                    status(f"Testing a write to {export_db} (rolled back)…")
+                    return run_export_test(mode)
 
             @agent.tool_plain(prepare=while_useful, sequential=True)
             @counted
