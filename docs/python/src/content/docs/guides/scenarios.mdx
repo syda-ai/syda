@@ -220,7 +220,7 @@ There are seven kinds: `allowed_values`, `temporal_order`, `absence_by_value`, `
 Checks do more than report:
 
 - **Each table's request lists the checks it takes part in**, as plain sentences, so the model aims to pass them.
-- **`sum_matches` totals are made true.** Each total becomes the sum of its rows as soon as the rows exist. Rows without an amount of their own can add up a formula, such as `parts="OrderItem.quantity * OrderItem.unit_price"` or `parts="TimesheetEntry.hours * TimesheetEntry.rate"`.
+- **`sum_matches` totals are made true.** Each total becomes the sum of its rows as soon as the rows exist. Rows without an amount of their own can add up a formula, such as `parts="OrderItem.quantity * OrderItem.unit_price"` or `parts="TimesheetEntry.hours * TimesheetEntry.rate"`. The same check covers other roll-ups: `aggregate="count"` (`parts="OrderItem"`), `"min"`, `"max"` or `"avg"`; `where="ClaimLine.status != 'denied'"` to add up only some rows; a signed sum such as `parts="Txn.amount if Txn.kind == 'credit' else -Txn.amount"`; and `compare="<="` or `">="` when the total is a limit.
 - **Expressions are checked when you define the scenario.** A typo in `custom_rule` or `semantic_invariant` fails right away, not after a paid run.
 
 `ScenarioCheck.describe()` gives a check as one sentence, such as `Claim.claim_date comes before Payment.payment_date`.

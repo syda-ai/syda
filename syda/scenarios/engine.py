@@ -109,6 +109,14 @@ def _reads_any(check: ScenarioCheck, table: str, fields: Set[str]) -> bool:
         )
     if check.kind == "sum_matches":
         references = {check.total or "", *re.findall(r"[A-Za-z_]\w*\.[A-Za-z_]\w*", check.parts or "")}
+        if check.where:
+            rows = (check.parts or "").split(".", 1)[0].strip()
+            # Bare names in ``where`` are the counted rows' own fields; words inside quotes are values.
+            unquoted = re.sub(r"'[^']*'|\"[^\"]*\"", " ", check.where)
+            references |= {
+                name if "." in name else f"{rows}.{name}"
+                for name in re.findall(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?", unquoted)
+            }
         return any(f"{table}.{field}" in references for field in fields)
     text = " ".join(part for part in (check.expression, check.condition, check.assertion) if part)
     return any(re.search(rf"\b{re.escape(field)}\b", text) for field in fields)

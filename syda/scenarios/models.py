@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from typing import Any, Dict, List, Literal, Optional, Set
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -191,6 +193,10 @@ class ScenarioCheck(BaseModel):
         sum_matches: A total equals the sum of a field over the rows linked to it
                      (total="Claim.total_billed", parts="ClaimLine.billed_amount"), or of a
                      formula over each row's fields (parts="OrderItem.quantity * OrderItem.unit_price").
+                     Optional: aggregate "count", "min", "max" or "avg" in place of the sum
+                     (a count's parts is the table, e.g. parts="OrderItem"); where, a condition
+                     picking the rows (where="ClaimLine.status != 'denied'"); compare "<=" or ">="
+                     when the total is a limit rather than equal.
     """
 
     name: str = Field(min_length=1)
@@ -224,8 +230,28 @@ class ScenarioCheck(BaseModel):
     expression: Optional[str] = None
     total: Optional[str] = None
     parts: Optional[str] = None
+    aggregate: Optional[Literal["sum", "count", "min", "max", "avg"]] = None
+    where: Optional[str] = None
+    compare: Optional[Literal["==", "<=", ">="]] = None
 
     model_config = _SCENARIO_MODEL_CONFIG
+
+    @field_validator("aggregate", mode="before")
+    @classmethod
+    def normalize_aggregate(cls, val: Any) -> Any:
+        if isinstance(val, str):
+            word = val.strip().lower()
+            return {"average": "avg", "mean": "avg", "minimum": "min", "maximum": "max", "total": "sum", "": None}.get(word, word)
+        return val
+
+    @field_validator("compare", mode="before")
+    @classmethod
+    def normalize_compare(cls, val: Any) -> Any:
+        if isinstance(val, str):
+            word = val.strip().lower()
+            return {"=": "==", "eq": "==", "equal": "==", "at_most": "<=", "at most": "<=", "le": "<=",
+                    "at_least": ">=", "at least": ">=", "ge": ">=", "": None}.get(word, word)
+        return val
 
     @field_validator("transitions", mode="before")
     @classmethod
@@ -284,11 +310,15 @@ class ScenarioCheck(BaseModel):
             if not self.table or not self.expression:
                 raise ValueError("custom_rule checks require table and expression.")
         elif self.kind == "sum_matches":
-            if not self.total or "." not in self.total or not self.parts or "." not in self.parts:
+            counted_table = self.aggregate == "count" and bool(re.fullmatch(r"[A-Za-z_]\w*", (self.parts or "").strip()))
+            if not self.total or "." not in self.total or not self.parts or ("." not in self.parts and not counted_table):
                 raise ValueError(
                     "sum_matches checks require total as Table.field, and parts as Table.field "
-                    "or a formula over one table's fields such as Line.quantity * Line.unit_price."
+                    "or a formula over one table's fields such as Line.quantity * Line.unit_price "
+                    "(for a count, the table whose rows it counts)."
                 )
+        if (self.aggregate or self.where or self.compare) and self.kind != "sum_matches":
+            raise ValueError("aggregate, where and compare belong to sum_matches checks.")
         return self
 
     def describe(self) -> str:
@@ -310,13 +340,23 @@ class ScenarioCheck(BaseModel):
         if self.kind == "semantic_invariant" and self.condition and self.assertion:
             return f"In {self.table}, if {self.condition} then {self.assertion}"
         if self.kind == "sum_matches":
-            return f"{self.total} is the sum of {self.parts} over its {(self.parts or '').split('.', 1)[0]} rows"
+            table = (self.parts or "").split(".", 1)[0]
+            relation = {"<=": "is at most", ">=": "is at least"}.get(self.compare or "==", "is")
+            aggregate = self.aggregate or "sum"
+            rows = f"its {table} rows" + (f" where {self.where}" if self.where else "")
+            if aggregate == "count":
+                counted = f" with a {self.parts.split('.', 1)[1]}" if "." in (self.parts or "") else ""
+                return f"{self.total} {relation} the number of {rows}{counted}"
+            word = {"sum": "sum", "min": "lowest", "max": "highest", "avg": "average"}[aggregate]
+            return f"{self.total} {relation} the {word} of {self.parts} over {rows}"
         return f"In {self.table}, every row satisfies {self.expression}"
 
     def tables(self) -> Set[str]:
         """Tables this check reads."""
         references = [self.before, self.after, self.source, self.total, self.parts, *(self.chain or [])]
         named = {reference.split(".", 1)[0] for reference in references if reference and "." in reference}
+        if self.kind == "sum_matches" and self.parts and "." not in self.parts:
+            named.add(self.parts.strip())
         return named | {table for table in (self.table, self.absent_table) if table}
 
     def validate_references(self, schemas: Dict[str, Dict[str, Any]]) -> None:

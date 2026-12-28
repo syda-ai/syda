@@ -102,3 +102,16 @@ test("rows without an amount add up as count times price, in any domain", () => 
   assert.equal(idea.meaning, "Invoice total amount is the sum of its TimesheetEntry hours × rate");
   assert.equal(checkProblem(idea.check), undefined);
 });
+
+test("roll-ups other than a sum read and check in plain words", async () => {
+  const { sumWords } = await import("../app/lib/evaluations.ts");
+  const count = { name: "items", kind: "sum_matches", total: "Order.item_count", parts: "OrderItem", aggregate: "count" };
+  assert.equal(describeCheck(count), "Order.item_count is the number of its OrderItem rows");
+  assert.equal(checkProblem(count), undefined);
+  assert.equal(checkFormula(count), "Order.item_count == count(OrderItem)");
+  const paid = { name: "paid", kind: "sum_matches", total: "Claim.total_paid", parts: "ClaimLine.allowed", where: "ClaimLine.status != 'denied'", compare: "<=" };
+  assert.equal(describeCheck(paid), "Claim.total_paid is at most the sum of ClaimLine.allowed over its ClaimLine rows where ClaimLine.status != 'denied'");
+  assert.equal(sumWords(paid.total, paid.parts, paid), "Claim total paid is at most the sum of its ClaimLine allowed where status is not denied");
+  assert.equal(sumWords("Student.gpa", "Enrollment.grade_points", { aggregate: "avg" }), "Student gpa is the average of its Enrollment grade points");
+  assert.equal(checkProblem({ name: "x", kind: "sum_matches", total: "Order.item_count", parts: "OrderItem" }), "Pick the total and the column it adds up.");
+});
