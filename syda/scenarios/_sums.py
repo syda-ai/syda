@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import math
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
@@ -381,7 +382,12 @@ def _decimals(spec: Any) -> int:
 
 
 def _as_value(number: float, spec: Any) -> Any:
-    rounded = round(float(number), _decimals(spec))
+    # Halves round up, as databases and spreadsheets do (3.125 -> 3.13), not to even as round() does.
+    places = _decimals(spec)
+    try:
+        rounded = float(Decimal(repr(float(number))).quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP))
+    except (InvalidOperation, ValueError, OverflowError):
+        rounded = round(float(number), places)
     return int(rounded) if _field_type(spec) in _WHOLE_TYPES else rounded + 0.0
 
 
@@ -510,6 +516,8 @@ class _Equation(NamedTuple):
     difference: ast.expr
     condition: Optional[ast.expr]
     fields: List[str]  # in order of preference for which one to recalculate
+    limit: Optional[str] = None  # "<=" or ">=": the difference only has to stay on that side of 0
+    reads: Tuple[str, ...] = ()  # every field it reads, when more than ``fields``
 
 
 def _band(node: ast.AST) -> Optional[ast.Compare]:
@@ -590,9 +598,15 @@ def _equations(definition: "ScenarioDefinition", table: str) -> List[_Equation]:
         if not isinstance(body, ast.Compare) or len(body.ops) != 1:
             continue
         left, right = body.left, body.comparators[0]
+        limit: Optional[str] = None
         if isinstance(body.ops[0], ast.Eq):
             difference: ast.expr = ast.BinOp(left=left, op=ast.Sub(), right=right)
             alone = [own_field(left), own_field(right)]
+        elif isinstance(body.ops[0], (ast.LtE, ast.GtE)) and own_field(left) in numeric:
+            # total_paid <= total_allowed: when the right side moves, the field on the left follows it.
+            difference = ast.BinOp(left=left, op=ast.Sub(), right=right)
+            limit = "<=" if isinstance(body.ops[0], ast.LtE) else ">="
+            alone = [own_field(left)]
         elif (  # abs(total - (subtotal + tax)) < 0.01
             isinstance(body.ops[0], (ast.Lt, ast.LtE)) and isinstance(left, ast.Call) and isinstance(left.func, ast.Name)
             and left.func.id == "abs" and len(left.args) == 1 and isinstance(left.args[0], ast.BinOp)
@@ -604,6 +618,9 @@ def _equations(definition: "ScenarioDefinition", table: str) -> List[_Equation]:
             continue
         names = fields_in(difference)
         if not names or not set(names) <= numeric or (condition is not None and fields_in(condition) is None):
+            continue
+        if limit:
+            found.append(_Equation(check, difference, condition, [str(alone[0])], limit, tuple(dict.fromkeys(names))))
             continue
         order = [name for name in alone if name] + list(reversed(names))
         found.append(_Equation(check, difference, condition, list(dict.fromkeys(order))))
@@ -763,7 +780,7 @@ class SumKeeper:
         keys = set(_primary_key_fields(schema)) | set(_foreign_keys(schema))
         # Totals with rows of their own are never recalculated: their rows decide them.
         owned = keys | {rule.total for rule in self.rules if rule.total_table == table and rule.compare == "=="}
-        columns = {name: tables[table][name].tolist() for name in {f for eq in equations for f in eq.fields}}
+        columns = {name: tables[table][name].tolist() for name in {f for eq in equations for f in (*eq.fields, *eq.reads)}}
         conditions = {
             name for eq in equations if eq.condition is not None
             for node in ast.walk(eq.condition)
@@ -779,7 +796,7 @@ class SumKeeper:
             while progress:
                 progress = False
                 for equation in list(left):
-                    if not moved & set(equation.fields):
+                    if not moved & set(equation.reads or equation.fields):
                         continue
                     target = self._solve(equation, values, moved | owned, table, position, _RestrictedExpressionEvaluator)
                     left.remove(equation)
@@ -805,7 +822,7 @@ class SumKeeper:
             if equation.condition is not None and not evaluator({**values, table: values}, table_name=table).visit(equation.condition):
                 return None
             current = gap({})
-            if abs(current) < 1e-6:
+            if abs(current) < 1e-6 or (equation.limit == "<=" and current <= 0) or (equation.limit == ">=" and current >= 0):
                 return None
         except (TypeError, ValueError, ArithmeticError, NameError):
             return None

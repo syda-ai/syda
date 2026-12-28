@@ -324,3 +324,37 @@ def test_a_formula_total_sets_its_first_field_and_is_reported_in_its_own_words()
         sum_rule(ScenarioCheck(name="x", kind="sum_matches", total="Account.balance - Txn.amount", parts="Txn.amount"), definition.schemas)
     with pytest.raises(ValueError, match="weight only applies to an average"):
         sum_rule(ScenarioCheck(name="x", kind="sum_matches", total="Account.balance", parts="Txn.amount", weight="Txn.amount"), definition.schemas)
+
+
+def test_a_limit_follows_the_total_it_is_measured_against():
+    spec = DOMAINS["health insurance claims"]
+    cap = ScenarioCheck(name="paid_within_allowed", kind="semantic_invariant", table="Claim",
+                        condition="total_paid is not None", assertion="total_paid <= total_allowed")
+    fields = {**spec["parent_fields"], "total_allowed": MONEY}
+    checks = [{"total": "Claim.total_allowed", "parts": "ClaimLine.allowed", "where": "status != 'denied'"}]
+    definition = scenario("claims", spec["parent"], spec["child"], spec["link"], fields, spec["child_fields"], checks, [cap])
+    claim = ScenarioEngine(Unruly()).generate(definition, 40).tables["Claim"]
+    paid, allowed = claim["total_paid"].astype(float), claim["total_allowed"].astype(float)
+    assert (paid <= allowed + 0.005).all()
+    assert (paid < allowed - 0.005).any()  # paid amounts already within stay as generated
+
+
+def test_each_parent_row_gets_its_own_rows():
+    key = {"type": "integer", "constraints": {"primary_key": True}}
+    definition = ScenarioDefinition(
+        name="Members",
+        schemas={
+            "Member": {"member_id": key},
+            "Claim": {"claim_id": key, "member_id": "foreign_key", "__foreign_keys__": {"member_id": "Member.member_id"}},
+            "Line": {"line_id": key, "claim_id": "foreign_key", "amount": MONEY, "__foreign_keys__": {"claim_id": "Claim.claim_id"}},
+        },
+        steps=[
+            ScenarioStep(name="Member", table="Member"),
+            ScenarioStep(name="Claim", table="Claim", recordsPerInstance=1, maxRecordsPerInstance=4),
+            ScenarioStep(name="Line", table="Line", recordsPerInstance=1, maxRecordsPerInstance=6),
+        ],
+    )
+    tables = ScenarioEngine(Unruly()).generate(definition, 30).tables
+    per_claim = tables["Line"].groupby("claim_id").size().reindex(tables["Claim"]["claim_id"], fill_value=0)
+    assert per_claim.min() >= 1 and per_claim.max() <= 6 and per_claim.max() > 1
+    assert tables["Claim"].groupby("member_id").size().max() > 1  # members did have several claims

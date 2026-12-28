@@ -501,14 +501,42 @@ def _instance_record_counts(
         for path in assignments:
             custom = path.records_per_instance.get(step.name)
             ranges.append((custom.min, custom.max or custom.min) if custom else default)
-        if all(low == high for low, high in ranges):
+        if all(low == high for low, high in ranges) and _step_parent(definition, step) is None:
             counts[step.name] = [low for low, _ in ranges]
             continue
         rng = random.Random(f"{definition.name}|{step.name}|records")
+        parent = _step_parent(definition, step)
+        # Below a step with several rows in an instance, the count is per parent row: 1-6 lines per claim.
         counts[step.name] = [
-            rng.randint(low, high) if high != low else low for low, high in ranges
+            sum(rng.randint(low, high) for _ in range(parents)) if parents > 1
+            else rng.randint(low, high) if high != low else low
+            for (low, high), parents in zip(ranges, counts[parent] if parent else [1] * len(ranges))
         ]
     return counts
+
+
+def _step_parent(definition: ScenarioDefinition, step: ScenarioStep) -> Optional[str]:
+    """The one earlier step whose rows this step's rows link to, if there is exactly one."""
+    tables = {other.table: other.name for other in definition.steps}
+    catalogs = set(definition.catalog_tables())
+    parents = {
+        tables[parent_table] for parent_table, _ in _foreign_keys(definition.schemas[step.table]).values()
+        if parent_table in tables and parent_table not in catalogs and parent_table != step.table
+    }
+    return parents.pop() if len(parents) == 1 else None
+
+
+def _per_parent(count: int, parents: int, low: int, high: int, rng: random.Random) -> List[int]:
+    """Split ``count`` rows over ``parents`` so each gets between ``low`` and ``high`` where it can."""
+    if parents <= 0:
+        return []
+    if count < parents * low or count > parents * high:
+        return [count // parents + (1 if index < count % parents else 0) for index in range(parents)]
+    split = [low] * parents
+    for _ in range(count - parents * low):
+        room = [index for index in range(parents) if split[index] < high]
+        split[rng.choice(room)] += 1
+    return split
 
 
 # One model request asks for at most this many values (rows x fields), so the
@@ -2848,6 +2876,31 @@ class ScenarioEngine:
                     instance_id: group[parent_field].tolist()
                     for instance_id, group in parent.groupby(instance_field, sort=False)
                 }
+                if _step_parent(definition, step) is not None:
+                    # Each parent row gets its own block of rows, within the step's range where possible.
+                    plans = row_plans[step.table]
+                    rng = random.Random(f"{definition.name}|{step.table}|{child_field}|blocks")
+                    rows_of: Dict[str, List[int]] = {}
+                    for row_index, instance_id in enumerate(child[instance_field]):
+                        rows_of.setdefault(instance_id, []).append(row_index)
+                    for instance_id, rows in rows_of.items():
+                        candidates = parent_rows.get(instance_id, [])
+                        if not candidates:
+                            raise ValueError(
+                                f"Scenario instance '{instance_id}' has a '{step.table}' "
+                                f"record without a '{parent_table}' parent."
+                            )
+                        path = plans[rows[0]][1]
+                        custom = path.records_per_instance.get(step.name)
+                        low, high = (
+                            (custom.min, custom.max or custom.min) if custom
+                            else (step.records_per_instance, step.max_records_per_instance or step.records_per_instance)
+                        )
+                        split = _per_parent(len(rows), len(candidates), low, high, rng)
+                        targets = [key for key, size in zip(candidates, split) for _ in range(size)]
+                        for row_index, key in zip(rows, targets):
+                            child.at[row_index, child_field] = key
+                    continue
                 occurrence: Dict[str, int] = {}
                 for row_index, instance_id in enumerate(child[instance_field]):
                     candidates = parent_rows.get(instance_id, [])
