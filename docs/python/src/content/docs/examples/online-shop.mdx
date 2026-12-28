@@ -137,7 +137,7 @@ output/shop/
 ```
 
 <Aside type="note">
-`OrderItem.unit_price` is written by the model, so it won't always match `Product.price`, and `Order.total_amount` isn't the sum of its items. To make them agree, copy the price with a [custom generator that reads `parent_dfs`](../../guides/custom-generators/#read-earlier-tables), or model the shop as a [scenario](../../guides/scenarios/) with a `sum_matches` check.
+`OrderItem.unit_price` is written by the model, so it won't always match `Product.price`, and `Order.total_amount` isn't the sum of its items. To make them agree, copy the price with a [custom generator that reads `parent_dfs`](../../guides/custom-generators/#read-earlier-tables), or model the shop as a [scenario](../../guides/scenarios/) with a `sum_matches` check (`parts="OrderItem.quantity * OrderItem.unit_price"` when items have no line total).
 </Aside>
 
 ## Variations

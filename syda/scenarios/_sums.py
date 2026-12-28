@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import math
+import re
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 import pandas as pd
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
 _WHOLE_TYPES = {"integer", "int"}
 _NUMBER_TYPES = _WHOLE_TYPES | {"float", "number", "decimal", "numeric"}
 Cell = Tuple[str, str]
+_SIMPLE_REFERENCE = re.compile(r"^[A-Za-z_][\w]*\.[A-Za-z_][\w]*$")
 
 
 class SumRule(NamedTuple):
@@ -33,16 +35,65 @@ class SumRule(NamedTuple):
     total_table: str
     total: str
     part_table: str
-    part: str
+    part: str  # the field added up, or the formula's text, e.g. "quantity * unit_price"
     link: str  # the part table's foreign key
     key: str  # the parent field it points at
+    part_fields: Tuple[str, ...] = ()  # the part table's fields it reads
+    formula: Optional[ast.expr] = None  # set when each row's part is worked out from its fields
+
+
+_OPERATORS = (ast.Add, ast.Sub, ast.Mult, ast.Div)
+
+
+def _part_formula(text: str) -> Tuple[str, ast.expr, List[str]]:
+    """The table, parsed formula and fields of parts written as arithmetic over one table's fields.
+
+    ``OrderItem.quantity * OrderItem.unit_price`` or ``InvoiceLine.hours * InvoiceLine.rate + InvoiceLine.fee``:
+    numbers, + - * /, brackets and the fields of a single table, each written ``Table.field``.
+    """
+    try:
+        body = ast.parse(text.strip(), mode="eval").body
+    except SyntaxError as error:
+        raise ValueError(f"parts '{text}' isn't Table.field or a formula such as Line.quantity * Line.unit_price") from error
+    tables: List[str] = []
+    fields: List[str] = []
+
+    def visit(node: ast.AST) -> None:
+        if isinstance(node, ast.BinOp) and isinstance(node.op, _OPERATORS):
+            visit(node.left)
+            visit(node.right)
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            visit(node.operand)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            return
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            tables.append(node.value.id)
+            fields.append(node.attr)
+        else:
+            raise ValueError(
+                f"parts '{text}' can only use numbers, + - * /, brackets and fields written Table.field"
+            )
+
+    visit(body)
+    if not fields:
+        raise ValueError(f"parts '{text}' reads no field; write fields as Table.field")
+    if len(set(tables)) > 1:
+        raise ValueError(f"parts '{text}' reads more than one table ({', '.join(sorted(set(tables)))}); use the rows' own fields")
+    return tables[0], body, list(dict.fromkeys(fields))
 
 
 def sum_rule(check: "ScenarioCheck", schemas: Mapping[str, Mapping[str, Any]]) -> SumRule:
     """The tables, fields and link a ``sum_matches`` check uses; ``ValueError`` if they don't fit."""
     total_table, total = _split_reference(check.total or "")
-    part_table, part = _split_reference(check.parts or "")
-    for table, field in ((total_table, total), (part_table, part)):
+    text = (check.parts or "").strip()
+    formula: Optional[ast.expr] = None
+    if _SIMPLE_REFERENCE.match(text):
+        part_table, part = _split_reference(text)
+        part_fields = [part]
+    else:
+        part_table, formula, part_fields = _part_formula(text)
+        part = text
+    for table, field in ((total_table, total), *((part_table, field) for field in part_fields)):
         if table not in schemas or field.startswith("__") or field not in schemas[table]:
             raise ValueError(f"unknown field '{table}.{field}'")
         kind = _field_type(schemas[table][field])
@@ -52,8 +103,35 @@ def sum_rule(check: "ScenarioCheck", schemas: Mapping[str, Mapping[str, Any]]) -
         raise ValueError("the total and the rows it adds up must be in different tables")
     for link, (parent, key) in _foreign_keys(schemas[part_table]).items():
         if parent == total_table:
-            return SumRule(check.name, total_table, total, part_table, part, link, key)
+            return SumRule(check.name, total_table, total, part_table, part, link, key, tuple(part_fields), formula)
     raise ValueError(f"'{part_table}' has no link to '{total_table}', so its rows can't be added up per {total_table}")
+
+
+def part_values(rule: SumRule, rows: pd.DataFrame) -> pd.Series:
+    """Each row's part: its field, or the formula worked out from its fields (blank fields count as 0)."""
+    if rule.formula is None:
+        return _numbers(rows[rule.part]).fillna(0.0)
+
+    def value(node: ast.AST) -> Any:
+        if isinstance(node, ast.BinOp):
+            left, right = value(node.left), value(node.right)
+            if isinstance(node.op, ast.Add):
+                return left + right
+            if isinstance(node.op, ast.Sub):
+                return left - right
+            if isinstance(node.op, ast.Mult):
+                return left * right
+            return left / right
+        if isinstance(node, ast.UnaryOp):
+            return -value(node.operand) if isinstance(node.op, ast.USub) else value(node.operand)
+        if isinstance(node, ast.Constant):
+            return float(node.value)
+        return _numbers(rows[node.attr]).fillna(0.0)  # type: ignore[attr-defined]
+
+    result = value(rule.formula)
+    if not isinstance(result, pd.Series):
+        result = pd.Series(result, index=rows.index, dtype=float)
+    return result.replace([math.inf, -math.inf], math.nan).fillna(0.0)
 
 
 def _constraints(spec: Any) -> Mapping[str, Any]:
@@ -90,7 +168,7 @@ def _numbers(values: pd.Series) -> pd.Series:
 
 def _sums(rule: SumRule, parts: pd.DataFrame) -> Dict[Any, float]:
     linked = parts[parts[rule.link].notna()]
-    return _numbers(linked[rule.part]).fillna(0.0).groupby(linked[rule.link].tolist(), sort=False).sum().to_dict()
+    return part_values(rule, linked).groupby(linked[rule.link].tolist(), sort=False).sum().to_dict()
 
 
 def broken_sums(
@@ -237,7 +315,7 @@ class SumKeeper:
         instance = self.definition.instance_id_field
         before: Dict[Cell, pd.Series] = {}
         self._totals_from_rows(tables, table, done, before)
-        touched = {*before, *((rule.part_table, rule.part) for rule in self.rules if rule.part_table == table)}
+        touched = {*before, *((rule.part_table, field) for rule in self.rules if rule.part_table == table for field in rule.part_fields)}
         problems = self._problems(tables, done, touched)
         if not problems or instance not in tables[table].columns:
             return
@@ -386,7 +464,8 @@ class SumKeeper:
         """Scale the rows of ``table`` so they add up to the totals above them."""
         changed: Set[Cell] = set()
         for rule in self.rules:
-            if rule.part_table != table or rule.total_table not in done:
+            # A formula's rows aren't scaled: which of its fields would change is a business choice.
+            if rule.part_table != table or rule.total_table not in done or rule.formula is not None:
                 continue
             parents, rows = tables[rule.total_table], tables[table]
             totals = dict(zip(parents[rule.key].tolist(), _numbers(parents[rule.total]).tolist()))
