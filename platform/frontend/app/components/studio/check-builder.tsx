@@ -180,7 +180,7 @@ function KindForm({ scenario, kind, others, initial, onBuilt }: {
       <Select label="Total" onChange={(total) => set({ total, parts: partsFor(scenario, total).includes(state.parts) ? state.parts : "" })} options={totalRefs} value={state.total} />
       <Select label="Is the sum of" onChange={(parts) => set({ parts })} options={state.total ? partsFor(scenario, state.total) : []} placeholder={state.total ? "Choose…" : "Pick the total first"} value={state.parts} />
       {!totalRefs.length && <p className="text-xs text-muted-foreground">This needs two linked tables with number columns, such as orders and their items.</p>}
-      <p className="text-xs text-muted-foreground">New runs make the total match its rows. A total set by a path stays, and its rows are adjusted instead.</p>
+      <p className="text-xs text-muted-foreground">New runs make the total match its rows. A total set by a path stays, and its rows are adjusted instead (when they add up a single column).</p>
     </>}
     {(kind === "if" || kind === "formula") && <Select label="Table" onChange={(table) => set({ table })} options={tables} value={state.table} />}
     {kind === "if" && state.table && <>

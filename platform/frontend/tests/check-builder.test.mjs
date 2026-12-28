@@ -88,3 +88,17 @@ test("yes/no columns aren't suggested, and formulas show what the engine reads",
   assert.equal(checkFormula({ name: "s", kind: "allowed_values", table: "Claim", field: "status", values: ["a", "b"] }), 'Claim.status in ["a", "b"]');
   assert.equal(checkFormula({ name: "d", kind: "temporal_order", before: "A.x", after: "B.y" }), "A.x <= B.y");
 });
+
+test("rows without an amount add up as count times price, in any domain", () => {
+  const timesheets = scenario({ paths: [], schemas: {
+    Invoice: { invoice_id: "integer", total_amount: "float" },
+    TimesheetEntry: { entry_id: "integer", invoice_id: "foreign_key", hours: "integer", rate: "float", __foreign_keys__: { invoice_id: "Invoice.invoice_id" } },
+  } });
+  assert.deepEqual(partsFor(timesheets, "Invoice.total_amount"), [
+    "TimesheetEntry.hours", "TimesheetEntry.rate", "TimesheetEntry.hours * TimesheetEntry.rate",
+  ]);
+  const [idea] = suggestChecks(timesheets);
+  assert.deepEqual([idea.check.kind, idea.check.total, idea.check.parts], ["sum_matches", "Invoice.total_amount", "TimesheetEntry.hours * TimesheetEntry.rate"]);
+  assert.equal(idea.meaning, "Invoice total amount is the sum of its TimesheetEntry hours × rate");
+  assert.equal(checkProblem(idea.check), undefined);
+});

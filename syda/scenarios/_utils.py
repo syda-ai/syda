@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date, datetime
 from typing import (
     TYPE_CHECKING,
@@ -251,6 +252,8 @@ def _scenario_prompt(
         f"{(check.total or '').split('.', 1)[0]} add up to it."
         for check in definition.checks
         if check.kind == "sum_matches" and (check.parts or "").split(".", 1)[0] == table
+        # A formula's total is worked out from the rows, so they don't need to aim at it.
+        and re.fullmatch(r"[A-Za-z_]\w*\.[A-Za-z_]\w*", (check.parts or "").strip())
     ]
     rule_context = f" Business rules: {rules}." if rules else ""
     check_context = f" Every row must pass these checks: {checks}." if checks else ""

@@ -459,6 +459,7 @@ export function knownValues(scenario: ScenarioConfiguration, table: string, colu
 }
 
 const NUMBERS = ["integer", "int", "float", "number", "decimal", "numeric"];
+const WHOLE = ["integer", "int"];
 const WORDS_OF_A_TOTAL = /^(total|amount|amt|sum|grand|overall|line|item|unit|number|of)$/;
 
 /** The tables a table links to: its declared foreign keys. */
@@ -472,12 +473,26 @@ function parentsOf(scenario: ScenarioConfiguration, table: string): string[] {
   return [...new Set(names)].filter((name) => name && name !== table && (scenario.schemas ?? {})[name]);
 }
 
-/** Number columns that a total of a linked table could add up: "ClaimLine.billed_amount" for "Claim.total_billed". */
+/**
+ * What a total of a linked table could add up: a number column ("ClaimLine.billed_amount" for "Claim.total_billed"),
+ * or a whole-number column times a decimal one ("OrderItem.quantity * OrderItem.unit_price") for rows without an amount.
+ */
 export function partsFor(scenario: ScenarioConfiguration, total: string): string[] {
   const [parent] = total.split(".");
   return Object.keys(scenario.schemas ?? {})
     .filter((table) => !((scenario.schemas ?? {})[table] as Record<string, unknown>)?.__template__ && parentsOf(scenario, table).includes(parent))
-    .flatMap((table) => numberColumns(scenario, table).map((column) => `${table}.${column}`));
+    .flatMap((table) => [
+      ...numberColumns(scenario, table).map((column) => `${table}.${column}`),
+      ...productsOf(scenario, table),
+    ]);
+}
+
+/** "Table.count * Table.price" for each whole-number column and decimal column of a table. */
+function productsOf(scenario: ScenarioConfiguration, table: string): string[] {
+  const numbers = numberColumns(scenario, table);
+  const whole = columnsOf(scenario, table, WHOLE).filter((column) => numbers.includes(column));
+  const decimal = numbers.filter((column) => !whole.includes(column));
+  return whole.flatMap((count) => decimal.map((price) => `${table}.${count} * ${table}.${price}`));
 }
 
 /** Number columns that aren't keys. */
@@ -498,7 +513,12 @@ function suggestedSums(scenario: ScenarioConfiguration, parent: string): [string
       const has = words(name);
       return /(amount|total|amt|billed|allowed|paid|charge)/i.test(name) && has.length === wanted.length && wanted.every((word) => has.includes(word));
     });
-    return match.length === 1 ? [[`${parent}.${column}`, match[0]] as [string, string]] : [];
+    if (match.length === 1) return [[`${parent}.${column}`, match[0]] as [string, string]];
+    // Rows without an amount of their own: the one linked table with exactly one count times one price.
+    if (match.length) return [];
+    const linked = [...new Set(partsFor(scenario, `${parent}.${column}`).map((ref) => ref.split(".")[0]))]
+      .map((table) => productsOf(scenario, table)).filter((products) => products.length === 1);
+    return linked.length === 1 ? [[`${parent}.${column}`, linked[0][0]] as [string, string]] : [];
   });
 }
 
@@ -550,7 +570,12 @@ export function suggestChecks(scenario: ScenarioConfiguration, limit = 3): Sugge
 
 /** "Claim total billed is the sum of its ClaimLine billed amount". */
 export function sumWords(total: string, parts: string): string {
-  return `${total.replace(".", " ").replaceAll("_", " ")} is the sum of its ${parts.replace(".", " ").replaceAll("_", " ")}`;
+  const [table] = parts.split(".");
+  const formula = /[\s*/+\-()]/.test(parts.trim());
+  const shown = formula
+    ? `${table} ${parts.replaceAll(`${table}.`, "").replaceAll("*", "×").replaceAll("_", " ")}`
+    : parts.replace(".", " ").replaceAll("_", " ");
+  return `${total.replace(".", " ").replaceAll("_", " ")} is the sum of its ${shown}`;
 }
 
 /** Add a check with its meaning in words and its must-pass choice. */

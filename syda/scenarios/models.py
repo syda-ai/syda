@@ -189,7 +189,8 @@ class ScenarioCheck(BaseModel):
         semantic_invariant: Conditional business constraint (e.g. status == 'paid' => amount > 0).
         custom_rule: Custom expression evaluated against records.
         sum_matches: A total equals the sum of a field over the rows linked to it
-                     (total="Claim.total_billed", parts="ClaimLine.billed_amount").
+                     (total="Claim.total_billed", parts="ClaimLine.billed_amount"), or of a
+                     formula over each row's fields (parts="OrderItem.quantity * OrderItem.unit_price").
     """
 
     name: str = Field(min_length=1)
@@ -284,7 +285,10 @@ class ScenarioCheck(BaseModel):
                 raise ValueError("custom_rule checks require table and expression.")
         elif self.kind == "sum_matches":
             if not self.total or "." not in self.total or not self.parts or "." not in self.parts:
-                raise ValueError("sum_matches checks require total and parts as Table.field.")
+                raise ValueError(
+                    "sum_matches checks require total as Table.field, and parts as Table.field "
+                    "or a formula over one table's fields such as Line.quantity * Line.unit_price."
+                )
         return self
 
     def describe(self) -> str:
