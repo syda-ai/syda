@@ -152,6 +152,7 @@ export interface ScenarioCheck {
   where?: string | null;
   compare?: "==" | "<=" | ">=" | null;
   weight?: string | null;
+  empty?: number | null;
   [other: string]: unknown;
 }
 
@@ -199,7 +200,8 @@ export function describeCheck(check: ScenarioCheck): string {
       }
       const word = ({ min: "lowest", max: "highest", avg: "average" } as Record<string, string>)[check.aggregate ?? ""] ?? "sum";
       const weighted = check.weight && check.aggregate === "avg" ? ` weighted by ${check.weight}` : "";
-      return `${check.total} ${relation} the ${word} of ${check.parts}${weighted} over ${rows}`;
+      const none = check.empty != null ? ` (${check.empty} when there are none)` : "";
+      return `${check.total} ${relation} the ${word} of ${check.parts}${weighted} over ${rows}${none}`;
     }
     default:
       return check.name;

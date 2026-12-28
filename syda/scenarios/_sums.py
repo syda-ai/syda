@@ -55,6 +55,7 @@ class SumRule(NamedTuple):
     total_formula: Optional[ast.expr] = None  # set when the total side is a formula over the parent's fields
     total_text: str = ""  # the total as written, e.g. "Account.current_balance - Account.opening_balance"
     total_fields: Tuple[str, ...] = ()  # the parent's fields the total reads; the first is the one set
+    empty: Optional[float] = None  # the total when no rows are picked
 
     @property
     def scalable(self) -> bool:
@@ -244,6 +245,7 @@ def sum_rule(check: "ScenarioCheck", schemas: Mapping[str, Mapping[str, Any]]) -
             return SumRule(
                 check.name, total_table, total, part_table, part, link, key, tuple(part_fields), formula,
                 aggregate, where, where_text, compare, weight, total_formula, total_text, tuple(total_fields),
+                None if check.empty is None else float(check.empty),
             )
     raise ValueError(f"'{part_table}' has no link to '{total_table}', so its rows can't be added up per {total_table}")
 
@@ -432,7 +434,11 @@ def expected(rule: SumRule, sums: Mapping[Any, float], key: Any) -> Optional[flo
     """
     if key in sums:
         return sums[key]
-    return 0.0 if rule.aggregate in ("sum", "count") and not _is_missing(key) else None
+    if _is_missing(key):
+        return None
+    if rule.empty is not None:
+        return rule.empty
+    return 0.0 if rule.aggregate in ("sum", "count") else None
 
 
 def total_values(rule: SumRule, parents: pd.DataFrame) -> pd.Series:

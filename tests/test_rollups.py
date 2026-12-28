@@ -358,3 +358,15 @@ def test_each_parent_row_gets_its_own_rows():
     per_claim = tables["Line"].groupby("claim_id").size().reindex(tables["Claim"]["claim_id"], fill_value=0)
     assert per_claim.min() >= 1 and per_claim.max() <= 6 and per_claim.max() > 1
     assert tables["Claim"].groupby("member_id").size().max() > 1  # members did have several claims
+
+
+def test_empty_gives_the_total_when_there_are_no_rows():
+    spec = DOMAINS["logistics shipments"]
+    checks = [{"total": "Shipment.heaviest_kg", "parts": "Package.weight_kg", "aggregate": "max", "where": "weight_kg > 300", "empty": 0}]
+    definition = scenario("ship", spec["parent"], spec["child"], spec["link"], spec["parent_fields"], spec["child_fields"], checks)
+    assert definition.checks[0].describe().endswith("where weight_kg > 300 (0 when there are none)")
+    tables = ScenarioEngine(Unruly()).generate(definition, 40).tables
+    heavy = tables["Package"][tables["Package"]["weight_kg"].astype(float) > 300].groupby("shipment_id")["weight_kg"].max()
+    shipment = tables["Shipment"].set_index("shipment_id")["heaviest_kg"].astype(float)
+    assert (shipment.loc[heavy.index] == heavy.astype(float)).all()
+    assert (shipment.drop(heavy.index) == 0).all() and len(shipment.drop(heavy.index)) > 0

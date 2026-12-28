@@ -199,7 +199,8 @@ class ScenarioCheck(BaseModel):
                      when the total is a limit rather than equal; weight for a weighted average
                      (weight="Enrollment.credits"). total may be a formula over the parent's own
                      fields (total="Account.current_balance - Account.opening_balance"): its first
-                     field is the one generation sets.
+                     field is the one generation sets. empty is the total when no rows are picked
+                     (sums and counts are 0; a lowest, highest or average has none unless set).
     """
 
     name: str = Field(min_length=1)
@@ -237,6 +238,7 @@ class ScenarioCheck(BaseModel):
     where: Optional[str] = None
     compare: Optional[Literal["==", "<=", ">="]] = None
     weight: Optional[str] = None
+    empty: Optional[float] = None
 
     model_config = _SCENARIO_MODEL_CONFIG
 
@@ -321,8 +323,8 @@ class ScenarioCheck(BaseModel):
                     "or a formula over one table's fields such as Line.quantity * Line.unit_price "
                     "(for a count, the table whose rows it counts)."
                 )
-        if (self.aggregate or self.where or self.compare or self.weight) and self.kind != "sum_matches":
-            raise ValueError("aggregate, where, compare and weight belong to sum_matches checks.")
+        if (self.aggregate or self.where or self.compare or self.weight or self.empty is not None) and self.kind != "sum_matches":
+            raise ValueError("aggregate, where, compare, weight and empty belong to sum_matches checks.")
         return self
 
     def describe(self) -> str:
@@ -353,7 +355,8 @@ class ScenarioCheck(BaseModel):
                 return f"{self.total} {relation} the number of {rows}{counted}"
             word = {"sum": "sum", "min": "lowest", "max": "highest", "avg": "average"}[aggregate]
             weighted = f" weighted by {self.weight}" if self.weight and aggregate == "avg" else ""
-            return f"{self.total} {relation} the {word} of {self.parts}{weighted} over {rows}"
+            none = f" ({self.empty:g} when there are none)" if self.empty is not None else ""
+            return f"{self.total} {relation} the {word} of {self.parts}{weighted} over {rows}{none}"
         return f"In {self.table}, every row satisfies {self.expression}"
 
     def tables(self) -> Set[str]:
