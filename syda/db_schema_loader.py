@@ -1,7 +1,7 @@
 import json
 import os
 import re
-from typing import Dict, List, Optional, Union, TYPE_CHECKING
+from typing import Any, Dict, List, Optional, Set, Tuple, Union, TYPE_CHECKING
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -126,6 +126,54 @@ class ValueTooLongError(ValueError):
             f"Column {table}.{column} allows {limit} characters, but {count} generated {values} "
             f"longer, such as {shown!r} ({len(example)} characters)"
         )
+
+
+def _name_key(name: str) -> str:
+    """"AdverseEvent", "adverse_events" and "ADVERSE_EVENT" all give "adverseevent"."""
+    key = re.sub(r"[^a-z0-9]", "", str(name).lower())
+    if key.endswith("ies") and len(key) > 4:
+        return key[:-3] + "y"
+    if key.endswith(("sses", "ches", "shes", "xes")):
+        return key[:-2]
+    if key.endswith("s") and not key.endswith("ss") and len(key) > 3:
+        return key[:-1]
+    return key
+
+
+def _onto_existing(data: Dict[str, "pd.DataFrame"], existing: Set[str], inspector: Any) -> Tuple[Dict[str, "pd.DataFrame"], Dict[str, str]]:
+    """The run's tables and columns renamed to the database's own, where only case, underscores or a plural differ.
+
+    A name matching no existing one, or more than one, is kept as it is.
+    """
+    by_key: Dict[str, List[str]] = {}
+    for table in existing:
+        by_key.setdefault(_name_key(table), []).append(table)
+    renamed: Dict[str, str] = {}
+    result: Dict[str, "pd.DataFrame"] = {}
+    for name, frame in data.items():
+        target = name
+        if name not in existing:
+            matches = by_key.get(_name_key(name), [])
+            if len(matches) == 1 and matches[0] not in data:
+                target = matches[0]
+                renamed[name] = target
+        if target in existing:
+            columns = [column["name"] for column in inspector.get_columns(target)]
+            keys: Dict[str, List[str]] = {}
+            for column in columns:
+                keys.setdefault(re.sub(r"[^a-z0-9]", "", column.lower()), []).append(column)
+            mapping = {}
+            for column in frame.columns:
+                if column in columns:
+                    continue
+                found = keys.get(re.sub(r"[^a-z0-9]", "", str(column).lower()), [])
+                if len(found) == 1 and found[0] not in frame.columns:
+                    mapping[column] = found[0]
+            if mapping:
+                frame = frame.rename(columns=mapping)
+                renamed.update({f"{name}.{old}": f"{target}.{new}" for old, new in mapping.items()})
+        result[target] = frame
+    return result, renamed
 
 
 def _check_lengths(table: str, frame: "pd.DataFrame", described: List[Dict]) -> None:
@@ -315,7 +363,11 @@ class DatabaseSchemaLoader:
                 CREATE TABLE can be rolled back, tables that don't exist yet are not
                 created: they are listed in ``not_tested`` instead.
 
-        Returns ``{"tables": [...], "rows": n, "created": [...], "not_tested": [...], "dry_run": bool}``.
+        A table or column whose name differs from an existing one only in case, underscores or a
+        plural ``s`` (``AdverseEvent`` and ``adverse_events``) is written into the existing one.
+
+        Returns ``{"tables": [...], "rows": n, "created": [...], "not_tested": [...], "dry_run": bool,
+        "renamed": {run name: database name}}``.
 
         Row changes share one transaction. Creating new tables has dialect-specific
         DDL semantics, including implicit commits on MySQL and Oracle.
@@ -335,6 +387,9 @@ class DatabaseSchemaLoader:
             try:
                 inspector = inspect(connection)
                 existing = set(inspector.get_table_names())
+                # A table the run calls "AdverseEvent" goes into the database's "adverse_events",
+                # rather than becoming a second table next to it; its columns match the same way.
+                data, renamed = _onto_existing(data, existing, inspector)
                 # Validate every destination before the first write, including replace.
                 for name, frame in data.items():
                     if name in existing:
@@ -377,7 +432,8 @@ class DatabaseSchemaLoader:
         rows = sum(len(data[name]) for name in ordered)
         for name in ordered:
             print(f"  [{'TEST' if dry_run else 'OK'}] {'Would write' if dry_run else 'Wrote'} {len(data[name])} rows to {name}")
-        return {"tables": ordered, "rows": rows, "created": created, "not_tested": not_tested, "dry_run": dry_run}
+        return {"tables": ordered, "rows": rows, "created": created, "not_tested": not_tested, "dry_run": dry_run,
+                "renamed": renamed}
 
     def _fk_insertion_order(self, table_names: List[str], inspector=None) -> List[str]:
         """Topologically sort tables so parent tables are inserted before children."""
