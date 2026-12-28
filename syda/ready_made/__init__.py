@@ -686,32 +686,39 @@ def fill(
     constraints = constraints or {}
     if seed is None:  # a new draw each run; pass a seed to repeat one
         seed = secrets.randbits(63)
-    groups: Dict[str, Dict[str, str]] = {}
+    # Columns of one group are one entity per row; a second column for a field already taken (origin and
+    # destination ZIP, billing and shipping address) starts a second entity of that group.
+    groups: Dict[Tuple[str, int], Dict[str, str]] = {}
     for column, spec in columns.items():
         item, f = lookup(spec)
-        groups.setdefault(item.group, {})[f.name] = column
+        copy = 0
+        while f.name in groups.get((item.group, copy), {}):
+            copy += 1
+        groups.setdefault((item.group, copy), {})[f.name] = column
     out: Dict[str, List[Any]] = {}
-    address_states: List[Optional[str]] = [None] * rows
-    address_countries: Optional[List[Optional[str]]] = None
-    for group in sorted(groups, key=lambda g: g not in ("us_address", "address")):  # addresses first: people live there
-        fields = groups[group]
-        rng = np.random.default_rng(_seed_for(seed, salt, group))
+    states_of: Dict[int, List[Optional[str]]] = {}
+    countries_of: Dict[int, List[Optional[str]]] = {}
+    places = {"us_address", "address"}
+    for group, copy in sorted(groups, key=lambda key: (key[0] not in places, key[1], key[0])):  # addresses first: people live there
+        fields = groups[(group, copy)]
+        rng = np.random.default_rng(_seed_for(seed, salt, group) if copy == 0 else _seed_for(seed, salt, group, copy))
         if group == "us_address":
             state_column = fields.get("state")
             allowed = (constraints.get(state_column) or {}).get("enum") if state_column else None
             made = _addresses(rng, rows, _known(known, state_column, rows), allowed)
-            address_states = [m["state"] for m in made]
+            states_of[copy] = [m["state"] for m in made]
         elif group == "address":
             country_column = fields.get("country") or fields.get("country_name")
             allowed = (constraints.get(country_column) or {}).get("enum") if country_column else None
             made = _world_addresses(rng, rows, [country_code(v) for v in _known(known, country_column, rows)], allowed,
                                     _known(known, fields.get("region"), rows))
-            address_states = [m["region"] for m in made]
-            address_countries = [m["country"] for m in made]
+            states_of[copy] = [m["region"] for m in made]
+            countries_of[copy] = [m["country"] for m in made]
         elif group == "person":
-            has_place = "us_address" in groups or "address" in groups
-            made = _people(rng, rows, address_states if has_place else [None] * rows,
-                           _known(known, fields.get("sex"), rows), address_countries)
+            # The person lives at the address of the same copy, or the first one.
+            home = copy if copy in states_of else 0
+            made = _people(rng, rows, states_of.get(home, [None] * rows),
+                           _known(known, fields.get("sex"), rows), countries_of.get(home))
         else:
             made = _MAKERS[group](rng, rows)
         for name, column in fields.items():
