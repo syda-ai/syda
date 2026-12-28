@@ -370,3 +370,24 @@ def test_empty_gives_the_total_when_there_are_no_rows():
     shipment = tables["Shipment"].set_index("shipment_id")["heaviest_kg"].astype(float)
     assert (shipment.loc[heavy.index] == heavy.astype(float)).all()
     assert (shipment.drop(heavy.index) == 0).all() and len(shipment.drop(heavy.index)) > 0
+
+
+def test_a_shared_table_counts_the_rows_that_pick_it():
+    definition = ScenarioDefinition.model_validate({
+        "name": "Trials",
+        "schemas": {
+            "Site": {"site_id": KEY, "enrolled_count": "integer"},
+            "Subject": {"subject_id": KEY, "site_id": "foreign_key",
+                        "status": {"type": "text", "constraints": {"enum": ["screened", "enrolled", "withdrawn"]}},
+                        "__foreign_keys__": {"site_id": "Site.site_id"}},
+        },
+        "catalogs": [{"table": "Site", "rows": 6}],
+        "steps": [{"name": "Subject", "table": "Subject"}],
+        "checks": [{"name": "enrolled", "kind": "sum_matches", "total": "Site.enrolled_count", "parts": "Subject",
+                    "aggregate": "count", "where": "status == 'enrolled'"}],
+    })
+    tables = ScenarioEngine(Unruly()).generate(definition, 60).tables
+    subjects = tables["Subject"]
+    expected = subjects[subjects["status"] == "enrolled"].groupby("site_id").size()
+    sites = tables["Site"].set_index("site_id")["enrolled_count"].astype(int)
+    assert (sites == expected.reindex(sites.index, fill_value=0)).all() and sites.sum() > 0
