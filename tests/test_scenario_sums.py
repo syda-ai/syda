@@ -151,7 +151,7 @@ def test_totals_of_totals_follow_up_the_chain():
     assert round(float(tables["Orders"]["amount"].sum()), 2) == round(float(tables["Item"]["amount"].sum()), 2)
 
 
-def test_a_claim_without_lines_is_left_alone():
+def test_a_claim_without_lines_totals_zero():
     definition = claims(paths=[
         ScenarioPath(name="full", steps=["Claim", "ClaimLine"], weight=0.5),
         ScenarioPath(name="bare", steps=["Claim"], weight=0.5),
@@ -159,7 +159,8 @@ def test_a_claim_without_lines_is_left_alone():
     result = ScenarioEngine(Amounts(**{"Claim.total_billed": 7.5})).generate(definition, 10)
     claim = result.tables["Claim"]
     bare = claim[claim[definition.path_field] == "bare"]
-    assert len(bare) == 5 and set(bare["total_billed"]) == {7.5}
+    # In the database its lines table is there and empty, so its total is 0, like SQL's coalesce(sum(...), 0).
+    assert len(bare) == 5 and set(bare["total_billed"]) == {0.0}
 
 
 def test_a_wrong_total_is_reported():

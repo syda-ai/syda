@@ -50,11 +50,18 @@ class SumRule(NamedTuple):
     where: Optional[ast.expr] = None  # only rows meeting this count
     where_text: str = ""
     compare: str = "=="  # total == the roll-up, or at most (<=) / at least (>=) it
+    weight: Optional[ast.expr] = None  # an average weighted by this, e.g. a GPA by course credits
+    total_formula: Optional[ast.expr] = None  # set when the total side is a formula over the parent's fields
+    total_text: str = ""  # the total as written, e.g. "Account.current_balance - Account.opening_balance"
+    total_fields: Tuple[str, ...] = ()  # the parent's fields the total reads; the first is the one set
 
     @property
     def scalable(self) -> bool:
         """Whether rows can be scaled to add up to a fixed total."""
-        return self.aggregate == "sum" and self.formula is None and self.where is None and self.compare == "=="
+        return (
+            self.aggregate == "sum" and self.formula is None and self.where is None and self.compare == "=="
+            and self.total_formula is None
+        )
 
 
 _OPERATORS = (ast.Add, ast.Sub, ast.Mult, ast.Div)
@@ -175,7 +182,22 @@ def sum_rule(check: "ScenarioCheck", schemas: Mapping[str, Mapping[str, Any]]) -
     """The tables, fields and link a ``sum_matches`` check uses; ``ValueError`` if they don't fit."""
     aggregate = (check.aggregate or "sum").lower()
     compare = check.compare or "=="
-    total_table, total = _split_reference(check.total or "")
+    total_text = (check.total or "").strip()
+    total_formula: Optional[ast.expr] = None
+    if _SIMPLE_REFERENCE.match(total_text):
+        total_table, total = _split_reference(total_text)
+        total_fields = [total]
+    else:
+        # "Account.current_balance - Account.opening_balance": the first field is the one generation sets.
+        reader = _Reader(total_text, "parts")
+        try:
+            total_formula = reader.parse("number")
+        except ValueError:
+            raise ValueError(f"total '{total_text}' isn't Table.field or a formula over one table's fields") from None
+        if not reader.fields or len(set(reader.tables)) > 1 or any(isinstance(node, ast.IfExp) for node in ast.walk(total_formula)):
+            raise ValueError(f"total '{total_text}' must read the fields of one table, with numbers, + - * / and brackets")
+        total_table, total_fields = reader.tables[0], list(dict.fromkeys(reader.fields))
+        total = total_fields[0]
     text = (check.parts or "").strip()
     formula: Optional[ast.expr] = None
     if aggregate == "count" and re.fullmatch(r"[A-Za-z_]\w*", text):
@@ -197,10 +219,20 @@ def sum_rule(check: "ScenarioCheck", schemas: Mapping[str, Mapping[str, Any]]) -
         where, read, more = _where(where_text, part_table)
         part_fields = [*part_fields, *(name for name in read if name not in part_fields)]
         numeric = [*numeric, *more]
-    for table, field in ((total_table, total), *((part_table, field) for field in part_fields)):
+    weight: Optional[ast.expr] = None
+    if check.weight:
+        if aggregate != "avg":
+            raise ValueError("weight only applies to an average (aggregate avg)")
+        weight_table, weight, weight_fields, weight_numbers = _part_formula(check.weight)
+        if weight_table != part_table:
+            raise ValueError(f"weight '{check.weight}' must read the {part_table} rows' own fields")
+        part_fields = [*part_fields, *(name for name in weight_fields if name not in part_fields)]
+        numeric = [*numeric, *weight_numbers]
+    totals = [(total_table, field) for field in total_fields]
+    for table, field in (*totals, *((part_table, field) for field in part_fields)):
         if table not in schemas or field.startswith("__") or field not in schemas[table]:
             raise ValueError(f"unknown field '{table}.{field}'")
-    for table, field in ((total_table, total), *((part_table, field) for field in dict.fromkeys(numeric))):
+    for table, field in (*totals, *((part_table, field) for field in dict.fromkeys(numeric))):
         kind = _field_type(schemas[table][field])
         if kind not in _NUMBER_TYPES:
             raise ValueError(f"'{table}.{field}' is {kind}; expected a number")
@@ -210,7 +242,7 @@ def sum_rule(check: "ScenarioCheck", schemas: Mapping[str, Mapping[str, Any]]) -
         if parent == total_table:
             return SumRule(
                 check.name, total_table, total, part_table, part, link, key, tuple(part_fields), formula,
-                aggregate, where, where_text, compare,
+                aggregate, where, where_text, compare, weight, total_formula, total_text, tuple(total_fields),
             )
     raise ValueError(f"'{part_table}' has no link to '{total_table}', so its rows can't be added up per {total_table}")
 
@@ -373,6 +405,15 @@ def _sums(rule: SumRule, parts: pd.DataFrame) -> Dict[Any, float]:
     values = part_values(rule, linked).where(selected(rule, linked))
     if rule.aggregate in ("sum", "count"):
         values = values.fillna(0.0)
+    if rule.weight is not None:
+        weights = pd.Series(_evaluate(rule.weight, linked, True), index=linked.index, dtype=float).where(values.notna())
+        keys = linked[rule.link].tolist()
+        totals = (values * weights).groupby(keys, sort=False).sum(min_count=1)
+        sizes = weights.groupby(keys, sort=False).sum(min_count=1)
+        return {
+            key: total / sizes[key] for key, total in totals.to_dict().items()
+            if not math.isnan(total) and not math.isnan(sizes[key]) and sizes[key] != 0
+        }
     grouped = values.groupby(linked[rule.link].tolist(), sort=False)
     result = {"sum": grouped.sum, "count": grouped.sum, "min": grouped.min, "max": grouped.max, "avg": grouped.mean}[rule.aggregate]()
     return {key: value for key, value in result.to_dict().items() if not math.isnan(value)}
@@ -381,11 +422,19 @@ def _sums(rule: SumRule, parts: pd.DataFrame) -> Dict[Any, float]:
 def expected(rule: SumRule, sums: Mapping[Any, float], key: Any) -> Optional[float]:
     """What a parent's total is checked against; None when there is nothing to check.
 
-    A parent without rows below it has nothing to add up and passes, except a count, which is 0.
+    A parent without rows below it sums and counts to 0, and has no lowest, highest or average.
     """
     if key in sums:
         return sums[key]
-    return 0.0 if rule.aggregate == "count" and not _is_missing(key) else None
+    return 0.0 if rule.aggregate in ("sum", "count") and not _is_missing(key) else None
+
+
+def total_values(rule: SumRule, parents: pd.DataFrame) -> pd.Series:
+    """Each parent's total: its field, or the total's formula over its fields (NaN when the set field is blank)."""
+    numbers = _numbers(parents[rule.total])
+    if rule.total_formula is None:
+        return numbers
+    return pd.Series(_evaluate(rule.total_formula, parents, True), index=parents.index, dtype=float).where(numbers.notna())
 
 
 def _meets(rule: SumRule, number: float, target: float, tolerance: float) -> bool:
@@ -420,21 +469,21 @@ def broken_sums(
     ids = parents[row_id].tolist() if row_id in parents.columns else list(parents.index)
     broken = []
     for key, value, number, identifier in zip(
-        parents[rule.key].tolist(), parents[rule.total].tolist(), _numbers(parents[rule.total]).tolist(), ids
+        parents[rule.key].tolist(), parents[rule.total].tolist(), total_values(rule, parents).tolist(), ids
     ):
         target = expected(rule, sums, key)
         if target is None:
             continue
         # A little slack for float error, which grows with the size of the sum.
         if not _meets(rule, number, target, tolerance + 1e-9 * max(1.0, abs(target))):
-            shown = "missing" if _is_missing(value) else value
+            shown = "missing" if _is_missing(value) else value if rule.total_formula is None else _as_value(number, spec)
             words = _rollup_words(rule, target)
             detail = {"==": f"but {words}", "<=": f"more than allowed: {words}", ">=": f"less than required: {words}"}[rule.compare]
             broken.append({
                 "table": rule.total_table,
                 "row": identifier,
                 "rule": rule.name,
-                "error": f"{rule.total_table}.{rule.total} is {shown}, {detail}.",
+                "error": f"{rule.total_text or f'{rule.total_table}.{rule.total}'} is {shown}, {detail}.",
             })
     return broken
 
@@ -461,6 +510,42 @@ class _Equation(NamedTuple):
     difference: ast.expr
     condition: Optional[ast.expr]
     fields: List[str]  # in order of preference for which one to recalculate
+
+
+def _band(node: ast.AST) -> Optional[ast.Compare]:
+    """``x >= y - 0.01 and x <= y + 0.01`` (or ``y - 0.01 <= x <= y + 0.01``) read as ``x == y``."""
+    if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And) and len(node.values) == 2 and all(
+        isinstance(item, ast.Compare) and len(item.ops) == 1 for item in node.values
+    ):
+        pairs = [(item.left, item.ops[0], item.comparators[0]) for item in node.values]  # type: ignore[attr-defined]
+    elif isinstance(node, ast.Compare) and len(node.ops) == 2:
+        pairs = [(node.left, node.ops[0], node.comparators[0]), (node.comparators[0], node.ops[1], node.comparators[1])]
+    else:
+        return None
+    flipped = {ast.Lt: ast.Gt, ast.LtE: ast.GtE, ast.Gt: ast.Lt, ast.GtE: ast.LtE}
+    bounds: Dict[str, Tuple[ast.expr, ast.expr]] = {}
+    for left, op, right in pairs:
+        if type(op) not in flipped:
+            return None
+        # Keep the bound on the right: x >= low, x <= high.
+        if not (isinstance(right, ast.BinOp) and isinstance(right.op, (ast.Add, ast.Sub)) and isinstance(right.right, ast.Constant)):
+            left, op, right = right, flipped[type(op)](), left
+        side = "low" if isinstance(op, (ast.Gt, ast.GtE)) else "high"
+        bounds[side] = (left, right)
+    if set(bounds) != {"low", "high"}:
+        return None
+    (subject, low), (other, high) = bounds["low"], bounds["high"]
+    if ast.dump(subject) != ast.dump(other):
+        return None
+    centres = []
+    for bound, sign in ((low, ast.Sub), (high, ast.Add)):
+        if not (isinstance(bound, ast.BinOp) and isinstance(bound.op, sign) and isinstance(bound.right, ast.Constant)
+                and isinstance(bound.right.value, (int, float)) and 0 <= bound.right.value <= 1):
+            return None
+        centres.append(bound.left)
+    if ast.dump(centres[0]) != ast.dump(centres[1]):
+        return None
+    return ast.Compare(left=subject, ops=[ast.Eq()], comparators=[centres[0]])
 
 
 def _equations(definition: "ScenarioDefinition", table: str) -> List[_Equation]:
@@ -501,6 +586,7 @@ def _equations(definition: "ScenarioDefinition", table: str) -> List[_Equation]:
             condition = _parse_rule_expression(check.condition).body if check.condition and not check.expression else None
         except ValueError:
             continue
+        body = _band(body) or body
         if not isinstance(body, ast.Compare) or len(body.ops) != 1:
             continue
         left, right = body.left, body.comparators[0]
@@ -593,11 +679,12 @@ class SumKeeper:
                 parents = tables[rule.total_table]
                 spec = self.definition.schemas[rule.total_table][rule.total]
                 sums = _sums(rule, tables[current])
+                targets = [expected(rule, sums, key) for key in parents[rule.key].tolist()]
+                if rule.total_formula is not None:
+                    targets = self._solved(rule, parents, targets, spec)
                 new = [
-                    value if fixed else self._settled(rule, value, expected(rule, sums, key), spec)
-                    for key, value, fixed in zip(
-                        parents[rule.key].tolist(), parents[rule.total].tolist(), self.fixed(rule.total_table, rule.total)
-                    )
+                    value if fixed else self._settled(rule, value, target, spec)
+                    for target, value, fixed in zip(targets, parents[rule.total].tolist(), self.fixed(rule.total_table, rule.total))
                 ]
                 rows = self._store(tables, rule.total_table, rule.total, new, before)
                 if rows:
@@ -608,12 +695,38 @@ class SumKeeper:
                     waiting.append(parent)
 
     @staticmethod
+    def _solved(rule: SumRule, parents: pd.DataFrame, targets: List[Optional[float]], spec: Any) -> List[Optional[float]]:
+        """For a total written as a formula, the value of its first field that makes the formula meet its target.
+
+        ``Account.current_balance - Account.opening_balance`` == the signed sum of its transactions sets
+        current_balance to opening_balance plus that sum. A limit that already holds keeps the value.
+        """
+        def at(value: float) -> pd.Series:
+            trial = parents.copy()
+            trial[rule.total] = value
+            return pd.Series(_evaluate(rule.total_formula, trial, True), index=parents.index, dtype=float)  # type: ignore[arg-type]
+
+        offset, slope = at(0.0), at(1.0) - at(0.0)
+        current = total_values(rule, parents).tolist()
+        tolerance = 0.5 * 10 ** -_decimals(spec)
+        solved: List[Optional[float]] = []
+        for target, base, step, now in zip(targets, offset.tolist(), slope.tolist(), current):
+            if target is None or math.isnan(base) or math.isnan(step) or abs(step) < 1e-12:
+                solved.append(None)
+            elif rule.compare != "==" and _meets(rule, now, target, tolerance):
+                solved.append(None)
+            else:
+                solved.append((target - base) / step)
+        # The solved value is the field itself, so compare it as equal.
+        return solved
+
+    @staticmethod
     def _settled(rule: SumRule, value: Any, target: Optional[float], spec: Any) -> Any:
         """A total that meets its rule: the roll-up itself, or for a limit, the value when within it."""
         if target is None:
             return value
         new = _as_value(target, spec)
-        if rule.compare == "==" or _is_missing(value):
+        if rule.compare == "==" or rule.total_formula is not None or _is_missing(value):
             return new
         try:
             number = float(value)

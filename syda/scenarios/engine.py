@@ -108,7 +108,11 @@ def _reads_any(check: ScenarioCheck, table: str, fields: Set[str]) -> bool:
             for reference in references
         )
     if check.kind == "sum_matches":
-        references = {check.total or "", *re.findall(r"[A-Za-z_]\w*\.[A-Za-z_]\w*", check.parts or "")}
+        references = {
+            *re.findall(r"[A-Za-z_]\w*\.[A-Za-z_]\w*", check.total or ""),
+            *re.findall(r"[A-Za-z_]\w*\.[A-Za-z_]\w*", check.parts or ""),
+            *re.findall(r"[A-Za-z_]\w*\.[A-Za-z_]\w*", check.weight or ""),
+        }
         if check.where:
             rows = (check.parts or "").split(".", 1)[0].strip()
             # Bare names in ``where`` are the counted rows' own fields; words inside quotes are values.
@@ -2156,7 +2160,7 @@ class ScenarioEngine:
                 missing_fields = [
                     f"{table}.{column}"
                     for table, columns in (
-                        (rule.total_table, (rule.total, rule.key)), (rule.part_table, (*rule.part_fields, rule.link)),
+                        (rule.total_table, (*(rule.total_fields or (rule.total,)), rule.key)), (rule.part_table, (*rule.part_fields, rule.link)),
                     )
                     for column in columns
                     if tables.get(table) is None or column not in tables[table].columns

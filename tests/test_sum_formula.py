@@ -35,7 +35,7 @@ def test_formula_rule_resolves_and_adds_up_per_parent():
 
     parents = pd.DataFrame({"invoice_id": [1, 2, 3], "total_amount": [225.0, 10.0, 7.0]})
     broken = broken_sums(rule, SCHEMAS, {"Invoice": parents, "TimesheetEntry": rows}, "invoice_id")
-    assert [item["row"] for item in broken] == [2]  # 3 has no rows, so nothing to add up
+    assert [item["row"] for item in broken] == [2, 3]  # 3 has no rows, so its total must be 0
 
 
 def test_single_field_parts_still_work():

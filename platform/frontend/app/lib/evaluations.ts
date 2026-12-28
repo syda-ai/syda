@@ -151,6 +151,7 @@ export interface ScenarioCheck {
   aggregate?: "sum" | "count" | "min" | "max" | "avg" | null;
   where?: string | null;
   compare?: "==" | "<=" | ">=" | null;
+  weight?: string | null;
   [other: string]: unknown;
 }
 
@@ -197,7 +198,8 @@ export function describeCheck(check: ScenarioCheck): string {
         return `${check.total} ${relation} the number of ${rows}${counted}`;
       }
       const word = ({ min: "lowest", max: "highest", avg: "average" } as Record<string, string>)[check.aggregate ?? ""] ?? "sum";
-      return `${check.total} ${relation} the ${word} of ${check.parts} over ${rows}`;
+      const weighted = check.weight && check.aggregate === "avg" ? ` weighted by ${check.weight}` : "";
+      return `${check.total} ${relation} the ${word} of ${check.parts}${weighted} over ${rows}`;
     }
     default:
       return check.name;
@@ -630,7 +632,7 @@ export function checkFormula(check: ScenarioCheck): string {
     case "semantic_invariant": return check.condition && check.assertion ? `${check.table}: if ${check.condition}: ${check.assertion}` : `${check.table}: ${check.expression}`;
     case "custom_rule": return `${check.table}: ${check.expression}`;
     case "sum_matches":
-      return `${check.total} ${check.compare ?? "=="} ${check.aggregate ?? "sum"}(${check.parts})${check.where ? ` where ${check.where}` : ""}`;
+      return `${check.total} ${check.compare ?? "=="} ${check.aggregate ?? "sum"}(${check.parts}${check.weight ? `, weight=${check.weight}` : ""})${check.where ? ` where ${check.where}` : ""}`;
     default: return JSON.stringify(check);
   }
 }
