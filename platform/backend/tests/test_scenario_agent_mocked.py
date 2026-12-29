@@ -461,6 +461,37 @@ def test_a_draft_made_before_the_request_limit_is_kept(monkeypatch):
     assert "request_limit" not in response.message
 
 
+def test_a_test_write_is_reported_when_the_agent_then_runs_out_of_steps(monkeypatch, tmp_path):
+    """Asked to test the write, a model that keeps calling tools must not lose the test's result."""
+    from pydantic_ai.messages import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    (tmp_path / "orders.csv").write_text("order_id\n1\n")
+    tested = []
+
+    def run_test(mode):
+        tested.append(mode)
+        return {"ok": True, "tables": ["customers", "orders"], "rows": 609, "notTested": [], "leftOut": []}
+
+    def respond(messages, info):
+        return ModelResponse(parts=[ToolCallPart("test_export_to_database", {"mode": "append"})])
+
+    _fake_llm(monkeypatch, FunctionModel(respond))
+    response = asyncio.run(compile_scenario_agent(
+        prompt="Test it against my Shop orders database before I write it.",
+        current_scenario=ScenarioConfiguration.model_validate(DOMAIN_TEMPLATES[0]),
+        provider_selection={"agent_model": True, "id": "gemini", "model": "mock", "key": "test"},
+        dataset_dir=str(tmp_path),
+        export_tester=("Shop orders", run_test),
+    ))
+
+    assert tested and set(tested) == {"append"}
+    assert "ran out of steps" not in response.message
+    assert "Adding the rows passed: 609 rows into customers, orders." in response.message
+    assert "nothing in the database changed" in response.message
+    assert "Export to database" in response.message
+
+
 def test_a_draft_is_kept_when_the_model_then_answers_in_plain_text(monkeypatch):
     """Small local models often reply in prose instead of the reply format after the tool call."""
     from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
