@@ -129,7 +129,7 @@ DatabaseSchemaLoader(connection_string_or_engine)
 |--------|---------|---------|
 | `load_schemas(table_names=None, *, row_counts=False, example_values=False)` | `dict[str, dict]` | Schemas for all or the named tables, ready for `generate_for_schemas`. |
 | `save_schemas(output_dir, table_names=None, format="yaml")` | `dict[str, str]` | Writes one file per table (`yaml` or `json`); returns table → absolute path. |
-| `write_to_database(data, if_exists="append")` | `None` | Inserts DataFrames in foreign key order in one transaction. `if_exists`: `append`, `replace` or `fail`. |
+| `write_to_database(data, if_exists="append", dry_run=False)` | `dict` | Inserts DataFrames in foreign key order in one transaction. `if_exists`: `append`, `replace` or `fail`. `dry_run=True` does every step, then rolls it back. Returns `tables`, `rows`, `created`, `not_tested`, `dry_run` and `renamed`. |
 
 ## ScenarioEngine
 

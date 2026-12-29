@@ -135,7 +135,7 @@ results = generator.generate_for_schemas(schemas=schema_files)
 
 ## Writing back
 
-`write_to_database(data, if_exists="append")` inserts the DataFrames in foreign key order, using the foreign keys it reads from the database. All rows go in one transaction, so a failure leaves no rows behind (a table it had to create may stay, empty).
+`write_to_database(data, if_exists="append", dry_run=False)` inserts the DataFrames in foreign key order, using the foreign keys it reads from the database. All rows go in one transaction, so a failure leaves no rows behind (a table it had to create may stay, empty).
 
 | `if_exists` | What happens to an existing table |
 |-------------|-------------------------------|
@@ -143,7 +143,9 @@ results = generator.generate_for_schemas(schemas=schema_files)
 | `replace` | Deletes the existing rows (children first), then inserts. Tables and constraints stay. |
 | `fail` | Raises an error if the table exists. |
 
-Every column in a DataFrame must exist in its table. A table that doesn't exist yet is created from the DataFrame.
+Every column in a DataFrame must exist in its table. A table or column whose name differs from an existing one only in case, underscores or a plural `s` (`AdverseEvent` and `adverse_events`) is written into the existing one. A table that doesn't exist yet is created from the DataFrame.
+
+With `dry_run=True` it does every step inside the transaction, then rolls it back: the database's own rules (keys, CHECK rules, lengths, rights) are tested and nothing changes. Except on PostgreSQL and SQL Server, tables that don't exist yet are not created; they are listed in `not_tested`. It returns a dict with `tables`, `rows`, `created`, `not_tested`, `dry_run` and `renamed` (run name → database name).
 
 <Aside type="caution">
 With `append`, generated integer primary keys start at 1 and can clash with rows already in the table. Use an empty database, or `replace`, unless your keys can't collide.
