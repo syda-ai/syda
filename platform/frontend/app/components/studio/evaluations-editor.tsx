@@ -9,6 +9,7 @@ import { Input } from "~/components/ui/input";
 import { Textarea } from "~/components/ui/textarea";
 import { InWords, StepByStep, type BuiltCheck, type TryRun } from "~/components/studio/check-builder";
 import { addCheck, suggestChecks } from "~/lib/evaluations";
+import { ExtensionSlot } from "~/lib/extensions";
 import {
   builtInsFor,
   hasDocuments,
@@ -149,6 +150,7 @@ export function EvaluationsEditor({ scenario, onChange, scenarioId }: { scenario
           <Button onClick={() => setAdding("words")} size="sm" type="button"><HugeiconsIcon data-icon="inline-start" icon={Add01Icon} strokeWidth={2} />Add a check</Button>
           <Button onClick={() => setAdding("steps")} size="sm" type="button" variant="outline">Build it step by step</Button>
         </div>}
+        {!adding && <ExtensionSlot addChecks={(added) => onChange(added.reduce((next, item) => addCheck(next, item.check, item.meaning), scenario))} name="checks.add" scenario={scenario} />}
 
         {!adding && suggestions.length > 0 && <div className="flex flex-col gap-1.5">
           <span className="text-xs text-muted-foreground">Ideas from your tables:</span>
