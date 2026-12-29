@@ -131,6 +131,7 @@ Slots are the places where extensions can add components:
 | :--- | :--- | :--- |
 | `connections.end` | End of the Connections page | none |
 | `run.actions` | Next to a run's **Download dataset** button | `jobId`, `status`, `filesAvailable` |
+| `checks.add` | Under a scenario's **Add a check** buttons | `scenario`, `addChecks(checks)`: adds each `{ check, meaning }` to the scenario |
 
 Frontend extensions can import Studio's components (`~/components/...`) and any package Studio already depends on. They can't add npm packages.
 

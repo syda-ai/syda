@@ -22,6 +22,7 @@ The highlights below are the library changes in 1.0.0, the first stable release.
 - **Richer database reading.** `DatabaseSchemaLoader` reads comments, text lengths, decimal places, simple `CHECK` ranges and defaults, and optionally row counts (`row_counts=True`) and short value lists (`example_values=True`).
 - **`ScenarioCheck.describe()` and `tables()`** give a check as a sentence and the tables it reads.
 - **`generate_for_schemas(generation_mode=...)`** overrides the mode for one call.
+- **Test writes.** `DatabaseSchemaLoader.write_to_database(..., dry_run=True)` does every step, then rolls it back, so the database's own rules are tested and nothing changes. It returns what it wrote or would write, and writes into an existing table or column whose name differs only in case, underscores or a plural `s`. See [Databases](../guides/databases/#writing-back).
 
 ### Changed
 
@@ -37,6 +38,7 @@ The highlights below are the library changes in 1.0.0, the first stable release.
 - Saving one table's code-gen cache no longer deletes another table's cache file.
 - `generate_for_sqlalchemy_models` works again, and takes `cache_dir`, `max_workers` and `generation_mode`.
 - Custom generators see every row and column of earlier tables in `parent_dfs`, also with `output_dir`.
+- On PostgreSQL, a `CHECK` list such as `category IN ('Electronics', 'Home')` on a `VARCHAR` column is read as the column's allowed values.
 - Values a scenario sets itself (step `values` and path `overrides`) must fit their columns, like generated values; a list gives each row one of its values. Before, a list was written as text.
 - `write_to_database` names the column, its length and an example value when a value is too long (`ValueTooLongError`), before writing anything.
 - Unique columns stay unique across the whole table, also when it is made in several batches and with a `max_length`; only repeats are renamed, and emails keep their domain.
