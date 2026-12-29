@@ -485,11 +485,43 @@ def test_a_test_write_is_reported_when_the_agent_then_runs_out_of_steps(monkeypa
         export_tester=("Shop orders", run_test),
     ))
 
-    assert tested and set(tested) == {"append"}
+    assert tested == ["append"]  # repeats reuse the first result; the database is tested once
     assert "ran out of steps" not in response.message
     assert "Adding the rows passed: 609 rows into customers, orders." in response.message
     assert "nothing in the database changed" in response.message
     assert "Export to database" in response.message
+
+
+def test_repeated_test_writes_reuse_the_result_and_the_tool_is_then_withdrawn(monkeypatch, tmp_path):
+    from pydantic_ai.messages import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    (tmp_path / "orders.csv").write_text("order_id\n1\n")
+    tested, offered = [], []
+
+    def run_test(mode):
+        tested.append(mode)
+        return {"ok": True, "tables": ["orders"], "rows": 3, "notTested": [], "leftOut": []}
+
+    def respond(messages, info):
+        names = [tool.name for tool in info.function_tools]
+        offered.append("test_export_to_database" in names)
+        if "test_export_to_database" in names:
+            return ModelResponse(parts=[ToolCallPart("test_export_to_database", {"mode": "append"})])
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"message": "The test write passed: 3 rows, nothing changed."})])
+
+    _fake_llm(monkeypatch, FunctionModel(respond))
+    response = asyncio.run(compile_scenario_agent(
+        prompt="Does it fit my database?",
+        current_scenario=ScenarioConfiguration.model_validate(DOMAIN_TEMPLATES[0]),
+        provider_selection={"agent_model": True, "id": "gemini", "model": "mock", "key": "test"},
+        dataset_dir=str(tmp_path),
+        export_tester=("Shop orders", run_test),
+    ))
+
+    assert tested == ["append"]
+    assert offered == [True, True, True, False]  # one real test, two repeats, then withdrawn
+    assert response.message == "The test write passed: 3 rows, nothing changed."
 
 
 def test_a_draft_is_kept_when_the_model_then_answers_in_plain_text(monkeypatch):

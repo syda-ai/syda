@@ -1357,6 +1357,7 @@ async def compile_scenario_agent(
             idle_calls = {"count": 0}
             # Test writes made this turn, by mode, so their result is never lost.
             export_tests: dict[str, dict[str, Any]] = {}
+            export_repeats = {"count": 0}
 
             def counted(tool: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
                 @functools.wraps(tool)
@@ -1417,12 +1418,20 @@ async def compile_scenario_agent(
                     "the run card. Never say data was written.\n"
                 )
 
-                @agent.tool_plain(prepare=while_useful, sequential=True)
+                async def while_export_useful(ctx: Any, tool_def: Any) -> Any:
+                    # A repeat of a test already made this turn gives the same answer: after
+                    # two repeats the tool is withdrawn, so the model replies.
+                    return None if export_repeats["count"] >= 2 else await while_useful(ctx, tool_def)
+
+                @agent.tool_plain(prepare=while_export_useful, sequential=True)
                 @counted
                 def test_export_to_database(mode: Literal["append", "replace"] = "append") -> dict[str, Any]:
-                    """Test-write this chat's latest run into the chat's database and roll it back (nothing changes). mode: append adds rows; replace first deletes the rows in those tables. Returns ok, or the database's reason and the failing table's rules."""
+                    """Test-write this chat's latest run into the chat's database and roll it back (nothing changes). mode: append adds rows; replace first deletes the rows in those tables. Returns ok, or the database's reason and the failing table's rules. Test each mode at most once per message."""
                     if evaluation_changes:
                         return {"valid": False, "errors": [TESTS_CHANGED]}
+                    if mode in export_tests:
+                        export_repeats["count"] += 1
+                        return {**export_tests[mode], "alreadyTested": "This mode was already tested in this message and the result is above. Don't test it again: reply to the user now."}
                     status(f"Testing a write to {export_db} (rolled back)…")
                     tested = run_export_test(mode)
                     export_tests[mode] = tested
