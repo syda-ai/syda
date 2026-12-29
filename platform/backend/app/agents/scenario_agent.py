@@ -1217,6 +1217,25 @@ def _heuristic_compile_scenario(
     )
 
 
+def _export_tests_message(tests: dict[str, dict[str, Any]], database: str) -> str:
+    """Plain-words result of this turn's test writes (append and/or replace), for when the agent stops early."""
+    lines = [f"I test-wrote the latest run into {database} and rolled it back, so nothing in the database changed."]
+    for mode, result in tests.items():
+        how = "Adding the rows" if mode == "append" else "Replacing the rows"
+        if result.get("ok"):
+            tables = ", ".join(str(t) for t in result.get("tables") or [])
+            lines.append(f"{how} passed: {result.get('rows')} rows into {tables}.")
+            if result.get("notTested"):
+                lines.append(f"Not tested (they don't exist yet): {', '.join(map(str, result['notTested']))}.")
+            if result.get("leftOut"):
+                lines.append(f"Left out (not in this database): {', '.join(map(str, result['leftOut']))}.")
+        else:
+            lines.append(f"{how} failed: {result.get('reason') or 'the database refused it'}.")
+    if any(result.get("ok") for result in tests.values()):
+        lines.append("To write it for real, use Export to database on the run card.")
+    return "\n\n".join(lines)
+
+
 async def compile_scenario_agent(
     prompt: str,
     current_scenario: Optional[ScenarioConfiguration] = None,
@@ -1336,6 +1355,8 @@ async def compile_scenario_agent(
             # no-ops) mean the model is done but circling; after two in a row its tools are
             # withdrawn so the only way left is to reply.
             idle_calls = {"count": 0}
+            # Test writes made this turn, by mode, so their result is never lost.
+            export_tests: dict[str, dict[str, Any]] = {}
 
             def counted(tool: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
                 @functools.wraps(tool)
@@ -1403,7 +1424,9 @@ async def compile_scenario_agent(
                     if evaluation_changes:
                         return {"valid": False, "errors": [TESTS_CHANGED]}
                     status(f"Testing a write to {export_db} (rolled back)…")
-                    return run_export_test(mode)
+                    tested = run_export_test(mode)
+                    export_tests[mode] = tested
+                    return tested
 
             @agent.tool_plain(prepare=while_useful, sequential=True)
             @counted
@@ -1736,6 +1759,10 @@ async def compile_scenario_agent(
                     # The tests were changed; report that rather than lose it.
                     logger.warning("Scenario agent %s after changing tests; replying with the changes", why)
                     return respond(_evaluation_changes_message(evaluation_changes, staged_drafts))
+                if export_tests and not staged_drafts:
+                    # The test write is what the user asked for; report it rather than lose it.
+                    logger.warning("Scenario agent %s after a test write; replying with its result", why)
+                    return respond(_export_tests_message(export_tests, export_tester[0] if export_tester else "the database"))
                 if not staged_drafts:
                     raise
                 # A valid draft was already made; show it rather than lose it.

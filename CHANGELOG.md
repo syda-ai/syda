@@ -99,6 +99,7 @@ The first stable release. Highlights: the scenario engine (`ScenarioEngine`) for
 
 ### Fixed
 - **CHECK value lists on PostgreSQL VARCHAR columns** — a rule like `category IN ('Electronics', 'Home')` on a VARCHAR column (stored with type casts) is now read as the column's allowed values, so generated data passes it when written back. Before, only TEXT columns were read and exports could fail on the CHECK rule.
+- **A test write from the chat is always reported** — when the chat's AI ran out of steps after test-writing a run into the chat's database, it answered "I ran out of steps" and the test's result was lost. It now reports what the test found (passed with how many rows into which tables, or the database's reason) and that nothing changed.
 - **Export to database says why it failed** — instead of one general message, Studio shows the database's own short reason (for PostgreSQL: the table, column or constraint, such as "permission denied for table orders") and what to change. Row values, SQL and connection details are never shown.
 - Code-gen functions belong to their table: two tables with a column of the same name (`Order.status`, `Ticket.status`) each get their own, instead of the second table reusing the first one's values.
 - Constraints written next to `type` (`min`, `max`, `decimals`, `pattern`, `format`) are kept, in plain generation and in scenarios; before, only a `constraints` block counted for them. Scenario tables also read `unique` and `max_length` written next to `type`.
