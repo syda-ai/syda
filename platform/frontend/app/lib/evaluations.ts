@@ -148,6 +148,11 @@ export interface ScenarioCheck {
   expression?: string | null;
   total?: string | null;
   parts?: string | null;
+  aggregate?: "sum" | "count" | "min" | "max" | "avg" | null;
+  where?: string | null;
+  compare?: "==" | "<=" | ">=" | null;
+  weight?: string | null;
+  empty?: number | null;
   [other: string]: unknown;
 }
 
@@ -158,7 +163,7 @@ export const CHECK_KINDS: { kind: CheckKind; label: string; hint: string }[] = [
   { kind: "absence_by_value", label: "No row when…", hint: "A table has no row when a column has a given value." },
   { kind: "state_machine", label: "Status changes", hint: "A status only moves to the next statuses you allow." },
   { kind: "semantic_invariant", label: "If … then …", hint: "When a condition holds, something else must hold too." },
-  { kind: "sum_matches", label: "Total adds up", hint: "A total equals the sum of the rows linked to it." },
+  { kind: "sum_matches", label: "Total adds up", hint: "A total, count, lowest, highest or average of the rows linked to it." },
   { kind: "custom_rule", label: "Custom expression", hint: "An expression every row must satisfy." },
 ];
 
@@ -186,8 +191,18 @@ export function describeCheck(check: ScenarioCheck): string {
         : `In ${check.table}, ${humanizeExpression(check.expression ?? "")}`;
     case "custom_rule":
       return `In ${check.table}, ${humanizeExpression(check.expression ?? "")}`;
-    case "sum_matches":
-      return `${check.total} is the sum of ${check.parts} over its ${check.parts?.split(".")[0]} rows`;
+    case "sum_matches": {
+      const relation = check.compare === "<=" ? "is at most" : check.compare === ">=" ? "is at least" : "is";
+      const rows = `its ${check.parts?.split(".")[0]} rows${check.where ? ` where ${check.where}` : ""}`;
+      if (check.aggregate === "count") {
+        const counted = check.parts?.includes(".") ? ` with a ${check.parts.split(".")[1]}` : "";
+        return `${check.total} ${relation} the number of ${rows}${counted}`;
+      }
+      const word = ({ min: "lowest", max: "highest", avg: "average" } as Record<string, string>)[check.aggregate ?? ""] ?? "sum";
+      const weighted = check.weight && check.aggregate === "avg" ? ` weighted by ${check.weight}` : "";
+      const none = check.empty != null ? ` (${check.empty} when there are none)` : "";
+      return `${check.total} ${relation} the ${word} of ${check.parts}${weighted} over ${rows}${none}`;
+    }
     default:
       return check.name;
   }
@@ -216,7 +231,8 @@ export function checkProblem(check: ScenarioCheck, others: ScenarioCheck[] = [])
     case "custom_rule":
       return check.table && check.expression ? undefined : "Pick a table and write the expression.";
     case "sum_matches":
-      return isRef(check.total) && isRef(check.parts) ? undefined : "Pick the total and the column it adds up.";
+      return (isRef(check.total) || Boolean(splitTotal(check.total ?? ""))) && (isRef(check.parts) || (check.aggregate === "count" && check.parts))
+        ? undefined : "Pick the total and the column it adds up.";
     default:
       return "Pick a kind of check.";
   }
@@ -569,13 +585,35 @@ export function suggestChecks(scenario: ScenarioConfiguration, limit = 3): Sugge
 }
 
 /** "Claim total billed is the sum of its ClaimLine billed amount". */
-export function sumWords(total: string, parts: string): string {
+/** "Account.balance - Account.opening" → ["Account.balance", "-", "Account.opening"]: a total that also counts another of the parent's columns. */
+export function splitTotal(total: string): [string, "+" | "-", string] | undefined {
+  const match = /^\s*([A-Za-z_]\w*)\.(\w+)\s*([+-])\s*([A-Za-z_]\w*)\.(\w+)\s*$/.exec(total);
+  if (!match || match[1] !== match[4] || match[2] === match[5]) return undefined;
+  return [`${match[1]}.${match[2]}`, match[3] as "+" | "-", `${match[1]}.${match[5]}`];
+}
+
+/** The total a check stores: a column, or that column plus or minus another column of the same row. */
+export function rollupTotal(column: string, sign: "" | "+" | "-", other: string): string {
+  return sign && other && other !== column && other.split(".")[0] === column.split(".")[0] ? `${column} ${sign} ${other}` : column;
+}
+
+export function sumWords(total: string, parts: string, check?: Pick<ScenarioCheck, "aggregate" | "where" | "compare" | "weight" | "empty">): string {
   const [table] = parts.split(".");
   const formula = /[\s*/+\-()]/.test(parts.trim());
   const shown = formula
     ? `${table} ${parts.replaceAll(`${table}.`, "").replaceAll("*", "×").replaceAll("_", " ")}`
     : parts.replace(".", " ").replaceAll("_", " ");
-  return `${total.replace(".", " ").replaceAll("_", " ")} is the sum of its ${shown}`;
+  const relation = check?.compare === "<=" ? "is at most" : check?.compare === ">=" ? "is at least" : "is";
+  const where = check?.where ? ` where ${humanizeExpression(check.where.replaceAll(`${table}.`, ""))}` : "";
+  const word = ({ count: "number", min: "lowest", max: "highest", avg: "average" } as Record<string, string>)[check?.aggregate ?? ""] ?? "sum";
+  const weighted = check?.weight && check.aggregate === "avg" ? ` weighted by ${check.weight.replace(`${table}.`, "").replaceAll("_", " ")}` : "";
+  const of = check?.aggregate === "count" ? `of its ${table} rows${where}` : `of its ${shown}${weighted}${where}`;
+  const none = check?.empty != null ? ` (${check.empty} when there are none)` : "";
+  const split = splitTotal(total);
+  const named = split
+    ? `${split[0].replace(".", " ").replaceAll("_", " ")} ${split[1] === "-" ? "minus" : "plus"} ${split[2].split(".")[1].replaceAll("_", " ")}`
+    : total.replace(".", " ").replaceAll("_", " ");
+  return `${named} ${relation} the ${word} ${of}${none}`;
 }
 
 /** Add a check with its meaning in words and its must-pass choice. */
@@ -613,7 +651,8 @@ export function checkFormula(check: ScenarioCheck): string {
       return `${check.table}.${check.field}: ${Object.entries(check.transitions ?? {}).map(([from, to]) => `${from} -> ${to.join(" | ") || "(final)"}`).join("; ")}`;
     case "semantic_invariant": return check.condition && check.assertion ? `${check.table}: if ${check.condition}: ${check.assertion}` : `${check.table}: ${check.expression}`;
     case "custom_rule": return `${check.table}: ${check.expression}`;
-    case "sum_matches": return `${check.total} == sum(${check.parts})`;
+    case "sum_matches":
+      return `${check.total} ${check.compare ?? "=="} ${check.aggregate ?? "sum"}(${check.parts}${check.weight ? `, weight=${check.weight}` : ""})${check.where ? ` where ${check.where}` : ""}`;
     default: return JSON.stringify(check);
   }
 }

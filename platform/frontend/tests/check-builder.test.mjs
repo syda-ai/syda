@@ -102,3 +102,31 @@ test("rows without an amount add up as count times price, in any domain", () => 
   assert.equal(idea.meaning, "Invoice total amount is the sum of its TimesheetEntry hours × rate");
   assert.equal(checkProblem(idea.check), undefined);
 });
+
+test("roll-ups other than a sum read and check in plain words", async () => {
+  const { sumWords } = await import("../app/lib/evaluations.ts");
+  const count = { name: "items", kind: "sum_matches", total: "Order.item_count", parts: "OrderItem", aggregate: "count" };
+  assert.equal(describeCheck(count), "Order.item_count is the number of its OrderItem rows");
+  assert.equal(checkProblem(count), undefined);
+  assert.equal(checkFormula(count), "Order.item_count == count(OrderItem)");
+  const paid = { name: "paid", kind: "sum_matches", total: "Claim.total_paid", parts: "ClaimLine.allowed", where: "ClaimLine.status != 'denied'", compare: "<=" };
+  assert.equal(describeCheck(paid), "Claim.total_paid is at most the sum of ClaimLine.allowed over its ClaimLine rows where ClaimLine.status != 'denied'");
+  assert.equal(sumWords(paid.total, paid.parts, paid), "Claim total paid is at most the sum of its ClaimLine allowed where status is not denied");
+  assert.equal(sumWords("Student.gpa", "Enrollment.grade_points", { aggregate: "avg" }), "Student gpa is the average of its Enrollment grade points");
+  assert.equal(checkProblem({ name: "x", kind: "sum_matches", total: "Order.item_count", parts: "OrderItem" }), "Pick the total and the column it adds up.");
+});
+
+test("weighted averages, a value for no rows, and a total over two of the parent's columns", async () => {
+  const { sumWords, splitTotal, rollupTotal } = await import("../app/lib/evaluations.ts");
+  assert.deepEqual(splitTotal("Account.current_balance - Account.opening_balance"), ["Account.current_balance", "-", "Account.opening_balance"]);
+  assert.equal(splitTotal("Account.balance - Other.opening"), undefined);
+  assert.equal(rollupTotal("Account.current_balance", "-", "Account.opening_balance"), "Account.current_balance - Account.opening_balance");
+  assert.equal(rollupTotal("Account.current_balance", "", "Account.opening_balance"), "Account.current_balance");
+  const balance = { name: "b", kind: "sum_matches", total: "Account.current_balance - Account.opening_balance", parts: "Txn.amount" };
+  assert.equal(checkProblem(balance), undefined);
+  assert.equal(sumWords(balance.total, balance.parts, balance), "Account current balance minus opening balance is the sum of its Txn amount");
+  const gpa = { name: "g", kind: "sum_matches", total: "Student.gpa", parts: "Enrollment.grade_points", aggregate: "avg", weight: "Enrollment.credits" };
+  assert.equal(sumWords(gpa.total, gpa.parts, gpa), "Student gpa is the average of its Enrollment grade points weighted by credits");
+  const worst = { name: "w", kind: "sum_matches", total: "Subject.worst", parts: "Event.grade", aggregate: "max", empty: 0 };
+  assert.equal(sumWords(worst.total, worst.parts, worst), "Subject worst is the highest of its Event grade (0 when there are none)");
+});

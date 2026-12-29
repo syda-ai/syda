@@ -105,7 +105,12 @@ def describe_check(check: dict[str, Any]) -> str:
     if kind == "custom_rule":
         return f"{check.get('table')}: {check.get('expression')}"
     if kind == "sum_matches":
-        return f"{check.get('total')} is the sum of {check.get('parts')} over its {str(check.get('parts')).split('.', 1)[0]} rows"
+        try:
+            from syda.scenarios.models import ScenarioCheck
+
+            return ScenarioCheck.model_validate(check).describe()
+        except Exception:  # an old or hand-edited check still gets words
+            return f"{check.get('total')} is the sum of {check.get('parts')} over its {str(check.get('parts')).split('.', 1)[0]} rows"
     return str(check.get("name", "check"))
 
 

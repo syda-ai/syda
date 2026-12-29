@@ -312,3 +312,18 @@ def test_email_names_lose_accents_the_way_people_type_them():
     assert ready_made._ascii_parts("Müller", "DE") == ["mueller"]
     assert ready_made._ascii_parts("Müller", "FR") == ["muller"]
     assert ready_made._ascii_parts("Øster Straße", "NL") == ["oster", "strasse"]
+
+
+def test_two_columns_of_one_generator_are_two_entities():
+    columns = {
+        "origin_postcode": "us_address.zip", "destination_postcode": "us_address.zip",
+        "origin_city": "us_address.city", "destination_city": "us_address.city",
+        "sender": "person.full_name", "recipient": "person.full_name",
+    }
+    values = ready_made.fill(columns, 200, seed=7, salt="shipments")
+    assert set(values) == set(columns)
+    assert sum(a != b for a, b in zip(values["origin_postcode"], values["destination_postcode"])) > 190
+    assert sum(a != b for a, b in zip(values["sender"], values["recipient"])) > 190
+    # Each copy is still one place: the first ZIP goes with the first city, as a lone column would.
+    alone = ready_made.fill({"origin_postcode": "us_address.zip", "origin_city": "us_address.city"}, 200, seed=7, salt="shipments")
+    assert alone["origin_postcode"] == values["origin_postcode"] and alone["origin_city"] == values["origin_city"]

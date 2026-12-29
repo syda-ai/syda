@@ -7,7 +7,7 @@ import {
   OPERATORS, columnsOf, conditionWords, conditionsExpression, knownValues, numberColumns, partsFor, rangeCheck, rangeWords,
   rowsFromTransitions, sumWords, transitionsFromRows, type Condition, type Operator,
 } from "~/lib/evaluations";
-import { checkProblem, describeCheck, suggestCheckName, type ScenarioCheck } from "~/lib/evaluations";
+import { checkProblem, describeCheck, rollupTotal, splitTotal, suggestCheckName, type ScenarioCheck } from "~/lib/evaluations";
 import type { DocumentReview, ScenarioConfiguration } from "~/lib/studio-types";
 import { statusHint } from "~/lib/http-errors";
 
@@ -29,13 +29,14 @@ const KINDS = [
 ] as const;
 type KindId = (typeof KINDS)[number]["id"] | "formula";
 
-function Select({ label, value, options, onChange, placeholder = "Choose…" }: {
-  label: string; value: string; options: string[]; onChange: (next: string) => void; placeholder?: string;
+function Select({ label, value, options, onChange, placeholder = "Choose…", labels }: {
+  label: string; value: string; options: string[]; onChange: (next: string) => void; placeholder?: string | null;
+  labels?: Record<string, string>;
 }) {
   return <label className="flex min-w-0 flex-col gap-1 text-xs font-medium">{label}
     <select className={selectClass} onChange={(event) => onChange(event.target.value)} value={value}>
-      <option value="">{placeholder}</option>
-      {options.map((option) => <option key={option} value={option}>{option.replaceAll("_", " ")}</option>)}
+      {placeholder !== null && <option value="">{placeholder}</option>}
+      {options.map((option) => <option key={option} value={option}>{labels?.[option] ?? option.replaceAll("_", " ")}</option>)}
     </select>
   </label>;
 }
@@ -62,6 +63,10 @@ function ConditionRow({ scenario, table, condition, onChange, onRemove }: {
 }
 
 /** Step 2: fill in the blanks for one kind of check. Every choice is a dropdown of the scenario's own tables and columns. */
+const AGGREGATE_LABELS: Record<string, string> = { sum: "Sum", count: "Number of rows", min: "Lowest", max: "Highest", avg: "Average" };
+const COMPARE_LABELS: Record<string, string> = { "==": "Equal to", "<=": "At most", ">=": "At least" };
+const ADJUST_LABELS: Record<string, string> = { "": "Just this column", "-": "Minus another of its columns", "+": "Plus another of its columns" };
+
 function KindForm({ scenario, kind, others, initial, onBuilt }: {
   scenario: ScenarioConfiguration; kind: KindId; others: ScenarioCheck[]; initial?: ScenarioCheck;
   onBuilt: (built: BuiltCheck | undefined) => void;
@@ -73,6 +78,11 @@ function KindForm({ scenario, kind, others, initial, onBuilt }: {
     .filter((column) => !/(^|_)id$/i.test(column)).map((column) => `${table}.${column}`));
   const totalRefs = tables.flatMap((table) => numberColumns(scenario, table).map((column) => `${table}.${column}`))
     .filter((ref) => partsFor(scenario, ref).length > 0);
+  // A count picks the linked table; the others pick a number or formula of it.
+  const rollupParts = (total: string, aggregate: string) => {
+    const parts = total ? partsFor(scenario, total) : [];
+    return aggregate === "count" ? [...new Set(parts.map((part) => part.split(".")[0]))] : parts;
+  };
   const allRefs = tables.flatMap((table) => columnsOf(scenario, table).map((column) => `${table}.${column}`));
   const [state, setState] = useState(() => ({
     field: initial?.table && initial.field ? `${initial.table}.${initial.field}` : "",
@@ -86,9 +96,18 @@ function KindForm({ scenario, kind, others, initial, onBuilt }: {
     rows: rowsFromTransitions(initial?.transitions),
     source: initial?.source ?? "", sourceValue: initial?.value == null ? "" : String(initial.value), absent: initial?.absent_table ?? "",
     expression: initial?.expression ?? "",
-    total: initial?.total ?? "", parts: initial?.parts ?? "",
+    total: splitTotal(initial?.total ?? "")?.[0] ?? initial?.total ?? "", parts: initial?.parts ?? "",
+    adjustSign: (splitTotal(initial?.total ?? "")?.[1] ?? "") as "" | "+" | "-", adjustBy: splitTotal(initial?.total ?? "")?.[2] ?? "",
+    weight: initial?.weight ?? "", empty: initial?.empty == null ? "" : String(initial.empty),
+    aggregate: (initial?.aggregate as string | undefined) ?? "sum", where: (initial?.where as string | undefined) ?? "",
+    compare: (initial?.compare as string | undefined) ?? "==",
   }));
   const set = (change: Partial<typeof state>) => setState((current) => ({ ...current, ...change }));
+  // Columns that can join the total (balance minus opening balance), and a weighted average's weights.
+  const totalTable = state.total.split(".")[0];
+  const siblingNumbers = state.total ? numberColumns(scenario, totalTable).map((column) => `${totalTable}.${column}`).filter((ref) => ref !== state.total) : [];
+  const partsTable = state.parts.split(".")[0];
+  const weightRefs = state.parts ? numberColumns(scenario, partsTable).map((column) => `${partsTable}.${column}`).filter((ref) => ref !== state.parts) : [];
 
   const build = (): BuiltCheck | undefined => {
     const named = (check: ScenarioCheck): ScenarioCheck => ({ ...check, name: initial?.name || suggestCheckName(check, others) });
@@ -129,8 +148,16 @@ function KindForm({ scenario, kind, others, initial, onBuilt }: {
       }
       case "sum": {
         if (!state.total || !state.parts) return undefined;
-        const check = named({ name: "", kind: "sum_matches", total: state.total, parts: state.parts });
-        return { check, meaning: sumWords(state.total, state.parts) };
+        const empty = Number(state.empty);
+        const check = named({
+          name: "", kind: "sum_matches", total: rollupTotal(state.total, state.adjustSign, state.adjustBy), parts: state.parts,
+          ...(state.aggregate === "avg" && state.weight ? { weight: state.weight } : {}),
+          ...(["min", "max", "avg"].includes(state.aggregate) && state.empty.trim() && Number.isFinite(empty) ? { empty } : {}),
+          ...(state.aggregate !== "sum" ? { aggregate: state.aggregate as ScenarioCheck["aggregate"] } : {}),
+          ...(state.where.trim() ? { where: state.where.trim() } : {}),
+          ...(state.compare !== "==" ? { compare: state.compare as ScenarioCheck["compare"] } : {}),
+        });
+        return { check, meaning: sumWords(check.total ?? state.total, state.parts, check) };
       }
       case "formula": {
         if (!state.table || !state.expression.trim()) return undefined;
@@ -177,8 +204,23 @@ function KindForm({ scenario, kind, others, initial, onBuilt }: {
       <p className="text-xs text-muted-foreground">Leave one side empty for "at least" or "at most".</p>
     </>}
     {kind === "sum" && <>
-      <Select label="Total" onChange={(total) => set({ total, parts: partsFor(scenario, total).includes(state.parts) ? state.parts : "" })} options={totalRefs} value={state.total} />
-      <Select label="Is the sum of" onChange={(parts) => set({ parts })} options={state.total ? partsFor(scenario, state.total) : []} placeholder={state.total ? "Choose…" : "Pick the total first"} value={state.parts} />
+      <Select label="Total" onChange={(total) => set({ total, adjustBy: "", parts: rollupParts(total, state.aggregate).includes(state.parts) ? state.parts : "" })} options={totalRefs.includes(state.total) || !state.total ? totalRefs : [state.total, ...totalRefs]} value={state.total} />
+      {state.total && siblingNumbers.length > 0 && <div className="grid gap-2 sm:grid-cols-2">
+        <Select label="Taking into account (optional)" labels={ADJUST_LABELS} onChange={(adjustSign) => set({ adjustSign: adjustSign as "" | "+" | "-" })} options={Object.keys(ADJUST_LABELS)} placeholder={null} value={state.adjustSign} />
+        {state.adjustSign && <Select label="Its column" onChange={(adjustBy) => set({ adjustBy })} options={siblingNumbers} value={state.adjustBy} />}
+      </div>}
+      <div className="grid gap-2 sm:grid-cols-2">
+        <Select label="Is" labels={COMPARE_LABELS} onChange={(compare) => set({ compare })} options={Object.keys(COMPARE_LABELS)} placeholder={null} value={state.compare} />
+        <Select label="Of the linked rows" labels={AGGREGATE_LABELS} onChange={(aggregate) => set({ aggregate, parts: rollupParts(state.total, aggregate).includes(state.parts) ? state.parts : "" })} options={Object.keys(AGGREGATE_LABELS)} placeholder={null} value={state.aggregate} />
+      </div>
+      <Select label={state.aggregate === "count" ? "Rows counted" : "Of"} onChange={(parts) => set({ parts, weight: "" })} options={state.total ? rollupParts(state.total, state.aggregate) : []} placeholder={state.total ? "Choose…" : "Pick the total first"} value={state.parts} />
+      {state.aggregate === "avg" && state.parts && <Select label="Weighted by (optional)" onChange={(weight) => set({ weight })} options={weightRefs} placeholder="Each row counts the same" value={state.weight} />}
+      {["min", "max", "avg"].includes(state.aggregate) && <label className="flex flex-col gap-1 text-xs font-medium">When there are no linked rows (optional)
+        <Input className="w-40" inputMode="decimal" onChange={(event) => set({ empty: event.target.value })} placeholder="leave empty" value={state.empty} />
+      </label>}
+      <label className="flex flex-col gap-1 text-xs font-medium">Only rows where (optional)
+        <Input onChange={(event) => set({ where: event.target.value })} placeholder="status != 'denied'" value={state.where} />
+      </label>
       {!totalRefs.length && <p className="text-xs text-muted-foreground">This needs two linked tables with number columns, such as orders and their items.</p>}
       <p className="text-xs text-muted-foreground">New runs make the total match its rows. A total set by a path stays, and its rows are adjusted instead (when they add up a single column).</p>
     </>}

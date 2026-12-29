@@ -120,6 +120,7 @@ Slots, the places where extensions can add components:
 | :--- | :--- | :--- |
 | `connections.end` | End of the Connections page | none |
 | `run.actions` | Next to a run's Download button | `jobId`, `status`, `filesAvailable` |
+| `checks.add` | Under a scenario's "Add a check" buttons | `scenario`, `addChecks(checks)`: adds each `{ check, meaning }` to the scenario |
 
 Sidebar links from `nav` appear under Connections.
 

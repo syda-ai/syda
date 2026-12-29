@@ -1,5 +1,8 @@
 import type { ComponentType } from "react";
 
+import type { ScenarioCheck } from "~/lib/evaluations";
+import type { ScenarioConfiguration } from "~/lib/studio-types";
+
 /**
  * Studio extensions (UI). Every app/extensions/<name>/extension.tsx is built in;
  * see platform/EXTENSIONS.md. Without any extension these are all empty.
@@ -11,6 +14,8 @@ export type SlotProps = {
   "connections.end": object;
   /** Next to a run's Download button. */
   "run.actions": { jobId: string; status: string; filesAvailable: boolean };
+  /** Under a scenario's "Add a check" buttons. addChecks adds each check with its meaning in words. */
+  "checks.add": { scenario: ScenarioConfiguration; addChecks: (checks: { check: ScenarioCheck; meaning: string }[]) => void };
 };
 export type SlotName = keyof SlotProps;
 

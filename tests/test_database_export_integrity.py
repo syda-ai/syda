@@ -87,7 +87,7 @@ def test_dry_run_replace_tests_everything_and_changes_nothing(destination):
         'child': pd.DataFrame({'id': [2, 3], 'parent_id': [2, 2]}),
         'parent': pd.DataFrame({'id': [2]}),
     }, if_exists='replace', dry_run=True)
-    assert result == {'tables': ['parent', 'child'], 'rows': 3, 'created': [], 'not_tested': [], 'dry_run': True}
+    assert result == {'tables': ['parent', 'child'], 'rows': 3, 'created': [], 'not_tested': [], 'dry_run': True, 'renamed': {}}
     with destination.connect() as conn:
         assert conn.execute(text('SELECT id, parent_id FROM child')).all() == [(1, 1)]
         assert conn.execute(text('SELECT id FROM parent')).all() == [(1,)]
@@ -116,3 +116,19 @@ def test_real_write_reports_what_it_wrote(destination):
     result = DatabaseSchemaLoader(destination).write_to_database({'parent': pd.DataFrame({'id': [1, 2]})})
     assert result['rows'] == 2 and result['dry_run'] is False
     assert count(destination, 'parent') == 2
+
+
+def test_tables_named_differently_go_into_the_existing_ones():
+    engine = create_engine('sqlite://')
+    with engine.begin() as connection:
+        connection.execute(text("CREATE TABLE subjects (subject_id INTEGER PRIMARY KEY, site_name TEXT)"))
+        connection.execute(text("CREATE TABLE adverse_events (ae_id INTEGER PRIMARY KEY, subject_id INTEGER REFERENCES subjects(subject_id), grade INTEGER)"))
+    data = {
+        "Subject": pd.DataFrame({"subject_id": [1, 2], "siteName": ["Berlin", "Lyon"]}),
+        "AdverseEvent": pd.DataFrame({"ae_id": [1], "SUBJECT_ID": [2], "grade": [3]}),
+    }
+    written = DatabaseSchemaLoader(engine).write_to_database(data, if_exists="replace")
+    assert written["created"] == [] and sorted(written["tables"]) == ["adverse_events", "subjects"]
+    assert written["renamed"]["Subject"] == "subjects" and written["renamed"]["Subject.siteName"] == "subjects.site_name"
+    assert set(inspect(engine).get_table_names()) == {"subjects", "adverse_events"}
+    assert count(engine, "subjects") == 2 and count(engine, "adverse_events") == 1

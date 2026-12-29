@@ -151,7 +151,7 @@ Every check has a unique `name` and a `kind`. The other fields depend on the kin
 | `state_transition` (or `state_machine`) | `table`, `field`, `transitions` | `initial_states`, `terminal_states`, `previous_field`, `order_by` | Each change of state is allowed by `transitions` (state → list of next states). Use `previous_field` for a row's own previous state, or `order_by` for a status history per instance. |
 | `semantic_invariant` | `table`, and `expression` or both `condition` and `assertion` | | The expression is true, or wherever `condition` is true, so is `assertion`. |
 | `custom_rule` | `table`, `expression` | | The expression is true for every row. |
-| `sum_matches` | `total` as `table.column`; `parts` as `table.column` or a formula | | Each total equals the sum of `parts` over the rows that link to it. When the rows have no amount column, `parts` is a formula over that one table's columns: numbers, `+ - * /` and brackets, such as `OrderItem.quantity * OrderItem.unit_price` or `TimesheetEntry.hours * TimesheetEntry.rate`. The parts table needs a foreign key to the total's table. Generation makes this true by setting each total from its rows. |
+| `sum_matches` | `total` as `table.column` or a formula; `parts` as `table.column` or a formula | `aggregate`, `where`, `compare`, `weight`, `empty` | Each total equals the sum of `parts` over the rows that link to it. When the rows have no amount column, `parts` is a formula over that one table's columns: numbers, `+ - * /`, brackets and `x if condition else y`, such as `OrderItem.quantity * OrderItem.unit_price` or `Txn.amount if Txn.kind == 'credit' else -Txn.amount`. `aggregate` is `sum` (the default), `count`, `min`, `max` or `avg`; a count's `parts` is the table whose rows it counts, such as `OrderItem`. `where` keeps only the rows meeting a condition on their own columns (`ClaimLine.status != 'denied'`; `== != < <= > >=`, `in`, `not in`, `is None`, `and`, `or`, `not`). `compare` is `==` (the default), `<=` or `>=` when the total is a limit rather than equal to the roll-up. `weight` makes an average weighted, such as `Enrollment.credits` for a GPA. `total` can be a formula over the parent's own columns when the roll-up is only part of it, such as `Account.current_balance - Account.opening_balance`; generation sets its first column. The parts table needs a foreign key to the total's table. Generation makes this true by setting each total from its rows; a limit keeps a total that's already within it. A parent with no rows sums and counts to 0; its lowest, highest and average aren't checked unless `empty` gives the value it takes then, such as `0`. |
 
 ```yaml
 checks:
@@ -171,6 +171,14 @@ checks:
   - {name: balance, kind: custom_rule, table: Claim, expression: "balance == total_billed - paid"}
   - {name: billed_adds_up, kind: sum_matches, total: Claim.total_billed, parts: ClaimLine.billed_amount}
   - {name: charges_add_up, kind: sum_matches, total: Claim.total_charge, parts: "ClaimLine.units * ClaimLine.unit_charge"}
+  - {name: line_count, kind: sum_matches, total: Claim.line_count, parts: ClaimLine, aggregate: count}
+  - {name: paid_within_allowed, kind: sum_matches, total: Claim.total_paid, parts: ClaimLine.allowed_amount,
+     where: "ClaimLine.status != 'denied'", compare: "<="}
+  - {name: balance, kind: sum_matches, total: Account.balance, parts: "Txn.amount if Txn.kind == 'credit' else -Txn.amount"}
+  - {name: worst_grade, kind: sum_matches, total: Subject.worst_severity, parts: AdverseEvent.grade, aggregate: max, empty: 0}
+  - {name: gpa, kind: sum_matches, total: Student.gpa, parts: Enrollment.grade_points, aggregate: avg, weight: Enrollment.credits}
+  - {name: balance_reconciles, kind: sum_matches, total: "Account.current_balance - Account.opening_balance",
+     parts: "Txn.amount if Txn.direction == 'credit' else -Txn.amount"}
 ```
 
 Missing tables or columns count as violations, and so do timestamps that can't be read. Empty timestamps are skipped; add `custom_rule` with `not is_none(submitted_at)` when one must be present.
@@ -207,7 +215,7 @@ A scenario fails to load, with a message naming the problem, when:
 - A step, path or binding tries to set a value the plan owns: primary keys, keys other tables point at, foreign keys or timestamps.
 - A schema uses `scenario_instance_id`, `scenario_path` (or the names you chose) or `syda_scenario_row_key` as a column, or `instanceIdField` and `pathField` are the same.
 - A check names unknown tables or columns, or has an expression that can't be read.
-- A `temporal_order` check names a column that isn't `date` or `datetime`, or a `sum_matches` check has columns that aren't numbers, has both columns in one table, has a parts formula that reads more than one table or uses anything but numbers, `+ - * /` and brackets, or has a parts table with no foreign key to the total's table.
+- A `temporal_order` check names a column that isn't `date` or `datetime`, or a `sum_matches` check has columns that aren't numbers, has both columns in one table, has a parts formula that reads more than one table or uses anything but numbers, `+ - * /`, brackets and `x if condition else y`, has a `where` that reads another table's columns or uses anything but comparisons, `and`, `or` and `not`, counts a formula, or has a parts table with no foreign key to the total's table.
 - A binding's source has several rows per instance or comes after a target, a target isn't in a step table, or two bindings set the same column.
 - A catalog is also a step, is listed twice, or links to a later catalog.
 

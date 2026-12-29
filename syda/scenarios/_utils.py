@@ -20,7 +20,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 import pandas as pd
 
-from ..schemas import parse_foreign_key
+from ..schemas import field_constraints, parse_foreign_key
 
 if TYPE_CHECKING:
     from .models import ScenarioDefinition, ScenarioPath
@@ -143,7 +143,17 @@ def _planned_identity(
     seed = f"{scenario_slug}:{table}:{field}:{sequence}"
     if field_type == "uuid":
         return str(uuid5(NAMESPACE_URL, seed))
-    return f"{scenario_slug}-{_slugify(table)}-{_slugify(field)}-{sequence:06d}"
+    key = f"{scenario_slug}-{_slugify(table)}-{_slugify(field)}-{sequence:06d}"
+    try:
+        limit = int(field_constraints(definition).get("max_length") or 0)
+    except (TypeError, ValueError):
+        limit = 0
+    if 0 < limit < len(key):
+        # A short key column, such as char(11): the table's initials and the number, or the number alone.
+        digits = max(len(str(sequence)), min(6, limit))
+        prefix = re.sub(r"[^a-z0-9]", "", _slugify(table))[: max(0, limit - digits - 1)]
+        key = f"{prefix}-{sequence:0{digits}d}" if prefix else f"{sequence:0{limit}d}"
+    return key
 
 
 def _split_reference(reference: str) -> Tuple[str, str]:
@@ -252,8 +262,10 @@ def _scenario_prompt(
         f"{(check.total or '').split('.', 1)[0]} add up to it."
         for check in definition.checks
         if check.kind == "sum_matches" and (check.parts or "").split(".", 1)[0] == table
-        # A formula's total is worked out from the rows, so they don't need to aim at it.
+        # A formula's total, a count or a limit is worked out from the rows, so they don't aim at it.
         and re.fullmatch(r"[A-Za-z_]\w*\.[A-Za-z_]\w*", (check.parts or "").strip())
+        and (check.aggregate or "sum") == "sum" and not check.where and (check.compare or "==") == "=="
+        and re.fullmatch(r"[A-Za-z_]\w*\.[A-Za-z_]\w*", (check.total or "").strip())
     ]
     rule_context = f" Business rules: {rules}." if rules else ""
     check_context = f" Every row must pass these checks: {checks}." if checks else ""
