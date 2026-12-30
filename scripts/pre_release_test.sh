@@ -399,6 +399,11 @@ run_example() {
   fi
 }
 
+# The examples run in parallel lanes. Each example writes to its own output
+# folder and database, so lanes don't touch each other; examples that do share
+# something (the SQLite file, the local Ollama model) stay in one lane, in order.
+# Each lane's output is printed whole, in lane order, once it has finished.
+lane_quick() {
 # quickstart
 run_example "quickstart" "$EXAMPLES_DIR/quickstart.py"
 
@@ -415,15 +420,21 @@ if [[ "$HAS_GROK_KEY" == 1 || "$HAS_ANTHROPIC_KEY" == 1 ]]; then
 else
   warn "Skipping force_llm example — no API key found"
 fi
+}
 
+lane_retail() {
 # structured_and_unstructured
 run_example "structured_and_unstructured/retail_yml" \
   "$EXAMPLES_DIR/structured_and_unstructured/retail_yml/example_retail_schemas.py"
+}
 
+lane_healthcare() {
 # unstructured_only — PDF/HTML document generation from templates
 run_example "unstructured_only/healthcare_yml" \
   "$EXAMPLES_DIR/unstructured_only/healthcare_yml/generate_healthcare_data.py"
+}
 
+lane_databases() {
 # database_integration — delete stale SQLite DB so each run starts clean
 DB_FILE="$EXAMPLES_DIR/database_integration/healthcare_demo.db"
 if [[ -f "$DB_FILE" ]]; then
@@ -441,7 +452,9 @@ run_example "database_integration/save_schemas" \
   "$EXAMPLES_DIR/database_integration/example_save_schemas.py"
 run_example "database_integration/postgres" \
   "$EXAMPLES_DIR/database_integration/example_postgres.py"
+}
 
+lane_large_postgres() {
 # large_dataset/postgres — only run when DB_HOST and ANTHROPIC_API_KEY are set
 if [[ -n "${DB_HOST:-}" && "$HAS_ANTHROPIC_KEY" == 1 ]]; then
   run_example "large_dataset/postgres" \
@@ -451,7 +464,9 @@ elif [[ -z "${DB_HOST:-}" ]]; then
 else
   warn "ANTHROPIC_API_KEY not set — skipping large_dataset/postgres example"
 fi
+}
 
+lane_cli_demo() {
 # CLI large dataset demo (shell script — put test env on PATH so syda is found).
 # Runs against Anthropic Claude, not a local model — code-gen mode has the
 # LLM write actual Python generator functions, and Claude is materially more
@@ -475,7 +490,9 @@ if [[ "$HAS_ANTHROPIC_KEY" == 1 ]]; then
 else
   warn "ANTHROPIC_API_KEY not set — skipping CLI large dataset demo"
 fi
+}
 
+lane_ollama() {
 # openai_compatible — Ollama was already detected/started up front (shared
 # with the CLI large-dataset demo above and the MCP smoke test below).
 if [[ -n "$OLLAMA_BIN" ]]; then
@@ -517,6 +534,46 @@ if [[ -f "$SYDA_MCP_BIN" ]]; then
 else
   warn "syda-mcp binary not found — skipping MCP smoke test"
 fi
+}
+
+LANE_DIR=$(mktemp -d)
+LANE_NAMES=()
+LANE_PIDS=()
+start_lane() {
+  local name="$1"
+  (
+    ERRORS=0
+    SECONDS=0
+    "$name"
+    echo "$ERRORS" > "$LANE_DIR/$name.errors"
+    echo "$SECONDS" > "$LANE_DIR/$name.seconds"
+  ) > "$LANE_DIR/$name.log" 2>&1 &
+  LANE_NAMES+=("$name")
+  LANE_PIDS+=("$!")
+}
+
+info "Starting the examples in 7 parallel lanes..."
+EXAMPLES_STARTED=$SECONDS
+for lane_name in lane_large_postgres lane_cli_demo lane_ollama lane_databases lane_healthcare lane_retail lane_quick; do
+  start_lane "$lane_name"
+done
+
+for i in "${!LANE_NAMES[@]}"; do
+  name="${LANE_NAMES[$i]}"
+  set +e
+  wait "${LANE_PIDS[$i]}"
+  lane_exit=$?
+  set -e
+  header "Examples: ${name#lane_} ($(cat "$LANE_DIR/$name.seconds" 2>/dev/null || echo '?') s)"
+  cat "$LANE_DIR/$name.log"
+  if [[ -f "$LANE_DIR/$name.errors" ]]; then
+    ERRORS=$((ERRORS + $(cat "$LANE_DIR/$name.errors")))
+  else
+    fail "Examples lane ${name#lane_} stopped early (exit code $lane_exit)"
+  fi
+done
+rm -rf "$LANE_DIR"
+info "All example lanes finished in $((SECONDS - EXAMPLES_STARTED)) s"
 
 # Stop Ollama if we started it (all Ollama-dependent steps are done now)
 if [[ "${OLLAMA_STARTED:-false}" == "true" && -n "${OLLAMA_PID:-}" ]]; then
