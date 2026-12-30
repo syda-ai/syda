@@ -10,6 +10,12 @@
 
 > **Generate realistic synthetic data with AI, with foreign keys that always point at real rows**
 
+<p align="center">
+  <a href="https://github.com/syda-ai/syda/blob/main/.github/media/syda-studio-demo.mp4"><img src="https://raw.githubusercontent.com/syda-ai/syda/main/.github/media/syda-studio-demo.gif" width="816" alt="Syda Studio: connect a database, start from its tables, describe the data, generate linked rows, test the write in the chat and export into the database"></a>
+  <br>
+  <a href="https://github.com/syda-ai/syda/blob/main/.github/media/syda-studio-demo.mp4">Watch the 65-second Syda Studio demo</a>
+</p>
+
 Syda generates realistic synthetic data with large language models: related
 tables (CSV or JSON) and documents (PDF or HTML) filled from those tables. You
 describe the tables as Python dicts, YAML or JSON files, SQLAlchemy models or an
