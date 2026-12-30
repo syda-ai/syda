@@ -6,8 +6,9 @@ process.
 
 
 import networkx as nx
-from typing import Dict, List, Tuple, Any, Set
+from typing import Dict, List, Tuple, Any, Set, Optional
 from .custom_generators import GeneratorManager
+from .output import load_dataframe
 import pandas as pd
 
 
@@ -53,9 +54,11 @@ class ForeignKeyHandler:
         if schema_name not in extracted_foreign_keys:
             return
             
-        # Group foreign keys by parent table
+        # Group foreign keys by parent table (excluding self-referential keys, which resolve post-generation)
         fk_by_parent = {}
         for fk_column, (parent_schema, parent_column) in extracted_foreign_keys[schema_name].items():
+            if parent_schema == schema_name:
+                continue
             if parent_schema not in fk_by_parent:
                 fk_by_parent[parent_schema] = []
             fk_by_parent[parent_schema].append((fk_column, parent_column))
@@ -112,8 +115,8 @@ class ForeignKeyHandler:
         self,
         results: Dict[str, pd.DataFrame],
         extracted_foreign_keys: Dict[str, Dict[str, Tuple[str, str]]],
-        output_dir: str = None,
-        streamed_schemas: Set = None,
+        output_dir: Optional[str] = None,
+        streamed_schemas: Optional[Set] = None,
         output_format: str = "csv",
     ) -> bool:
         """
@@ -139,59 +142,64 @@ class ForeignKeyHandler:
         streamed = streamed_schemas or set()
         all_valid = True
 
-        # Cache of parent columns already loaded from disk this call
+        # Columns already loaded from disk this call
         _disk_cache: Dict[str, pd.DataFrame] = {}
 
-        def _get_parent_df(parent_schema: str, parent_column: str):
-            """Return a single-column DataFrame for the parent, loading from disk if needed."""
-            if parent_schema in results and parent_column in results[parent_schema].columns:
-                return results[parent_schema]
-            if output_dir and parent_schema in streamed:
-                cache_key = f"{parent_schema}.{parent_column}"
+        def _column(schema: str, column: str) -> Optional[pd.DataFrame]:
+            """A frame holding ``column`` of ``schema``, or None if it isn't available.
+
+            Tables written to disk are read back from their file: the copy in
+            memory may have been slimmed to a few columns, emptied, or freed.
+            Reading both sides of a key from disk also keeps their types alike.
+            """
+            if output_dir and schema in streamed:
+                cache_key = f"{schema}.{column}"
                 if cache_key not in _disk_cache:
                     ext = "json" if output_format == "json" else "csv"
-                    path = os.path.join(output_dir, f"{parent_schema.lower()}.{ext}")
-                    if os.path.exists(path):
-                        try:
-                            if ext == "csv":
-                                _disk_cache[cache_key] = pd.read_csv(path, usecols=[parent_column])
-                            else:
-                                _disk_cache[cache_key] = pd.read_json(path)[parent_column].to_frame()
-                        except Exception as e:
-                            print(f"  [WARNING] Could not reload {parent_schema} from disk: {e}")
-                            return None
-                    else:
+                    path = os.path.join(output_dir, f"{schema.lower()}.{ext}")
+                    if not os.path.exists(path):
+                        return None
+                    try:
+                        _disk_cache[cache_key] = load_dataframe(path, columns=[column])
+                    except Exception as e:
+                        print(f"  [WARNING] Could not reload {schema}.{column} from disk: {e}")
                         return None
                 return _disk_cache[cache_key]
+            if schema in results and column in results[schema].columns:
+                return results[schema]
             return None
 
+        def _key(value: Any) -> str:
+            # 7, 7.0 (a column with blanks reads back as float) and "7" are the same key.
+            if isinstance(value, float) and value.is_integer():
+                value = int(value)
+            elif hasattr(value, "item"):
+                value = value.item()
+                if isinstance(value, float) and value.is_integer():
+                    value = int(value)
+            return str(value)
+
         for schema_name, fk_dict in extracted_foreign_keys.items():
-            if schema_name not in results:
+            if schema_name not in results and not (output_dir and schema_name in streamed):
                 continue
 
-            df = results[schema_name]
-
             for fk_column, (parent_schema, parent_column) in fk_dict.items():
-                parent_df = _get_parent_df(parent_schema, parent_column)
+                parent_df = _column(parent_schema, parent_column)
 
                 if parent_df is None:
                     print(f"  [WARNING] Parent schema {parent_schema} not found for {schema_name}.{fk_column}")
                     all_valid = False
                     continue
 
-                if fk_column not in df.columns:
+                df = _column(schema_name, fk_column)
+                if df is None:
                     print(f"  [WARNING] Foreign key column {fk_column} not found in {schema_name}")
                     all_valid = False
                     continue
 
-                if parent_column not in parent_df.columns:
-                    print(f"  [WARNING] Referenced column {parent_column} not found in {parent_schema}")
-                    all_valid = False
-                    continue
-
                 fk_values = df[fk_column].dropna().unique()
-                parent_values = set(parent_df[parent_column].unique())
-                invalid_values = [v for v in fk_values if v not in parent_values]
+                parent_values = {_key(v) for v in parent_df[parent_column].dropna().unique()}
+                invalid_values = [v for v in fk_values if _key(v) not in parent_values]
 
                 if invalid_values:
                     print(f"  [ERROR] Found {len(invalid_values)} invalid references in {schema_name}.{fk_column} to {parent_schema}.{parent_column}")
@@ -274,10 +282,10 @@ class DependencyHandler:
                     if explicit_deps not in all_dependencies[schema_name]:
                         all_dependencies[schema_name].append(explicit_deps)
         
-        # Add foreign key dependencies
+        # Add foreign key dependencies (excluding self-referential keys to allow tree/hierarchical schemas)
         for schema_name, fk_columns in foreign_keys.items():
             for fk_column, (parent_schema, parent_column) in fk_columns.items():
-                if parent_schema not in all_dependencies[schema_name]:
+                if parent_schema != schema_name and parent_schema not in all_dependencies[schema_name]:
                     all_dependencies[schema_name].append(parent_schema)
         
         return all_dependencies
@@ -321,8 +329,11 @@ class DependencyHandler:
         while len(graph) > 0:
             ready = sorted(n for n in graph.nodes() if graph.in_degree(n) == 0)
             if not ready:
-                # Cycle guard: take all remaining nodes to avoid infinite loop
-                ready = sorted(graph.nodes())
+                cycle = nx.find_cycle(graph)
+                cycle_nodes = " -> ".join(str(edge[0]) for edge in cycle)
+                raise ValueError(
+                    f"Circular dependencies detected in schemas: {cycle_nodes}"
+                )
             levels.append(ready)
             graph.remove_nodes_from(ready)
         return levels
@@ -342,11 +353,12 @@ class DependencyHandler:
         """
         try:
             return list(nx.topological_sort(dependency_graph))
-        except nx.NetworkXUnfeasible:
-            # If there's a cycle in the graph, we can't sort topologically
-            # Fall back to using nodes in arbitrary order
-            print(f"Warning: Cycle detected in dependency graph. Using arbitrary order.")
-            return list(dependency_graph.nodes())
+        except nx.NetworkXUnfeasible as exc:
+            raise ValueError(
+                "Circular dependencies detected in schemas; generation order "
+                "cannot be determined."
+            ) from exc
         except Exception as e:
-            print(f"Warning: Could not determine optimal generation order: {str(e)}")
-            return list(dependency_graph.nodes())
+            raise ValueError(
+                f"Could not determine schema generation order: {e}"
+            ) from e

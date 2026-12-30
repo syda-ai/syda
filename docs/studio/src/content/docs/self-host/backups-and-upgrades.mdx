@@ -1,0 +1,126 @@
+---
+title: Backups and upgrades
+description: What to back up on a Syda Studio server, how to restore it, and how to upgrade to a new version safely.
+---
+
+import { Steps, Aside } from "@astrojs/starlight/components";
+
+All of Studio's data lives in three Docker volumes. Back them up together, and take a backup before every upgrade.
+
+## What to back up
+
+| Volume | What it holds |
+| :--- | :--- |
+| `postgres_data` | The database: accounts, scenarios, chats, runs, invite codes, saved connections and encrypted keys. |
+| `job_data` | Generated datasets, documents and reports, uploaded fillable forms and chat attachments. |
+| `settings_data` | The session secret and the encryption key, when Studio generated them. |
+
+Also keep a copy of `platform/.env` (and `platform/backend/.env` if you use it) somewhere safe. They hold your database password and any secrets you set.
+
+<Aside type="caution">
+Without `settings_data` (or the `AUTH_SECRET_KEY` and `PROVIDER_ENCRYPTION_KEY` you set yourself), everyone is signed out and saved AI keys, gateway headers and database passwords can't be decrypted. People then have to enter them again.
+</Aside>
+
+## Back up
+
+Compose names the volumes after the project, which is the folder name: usually `platform_postgres_data`, `platform_job_data` and `platform_settings_data`. Check with `docker volume ls`.
+
+Run these from the `platform/` folder.
+
+<Steps>
+
+1. Dump the database while Studio runs:
+
+   ```bash
+   docker compose exec -T postgres pg_dump -U syda syda > syda-db.sql
+   ```
+
+   Use your `POSTGRES_USER` and `POSTGRES_DB` if you changed them.
+
+2. Archive the two file volumes:
+
+   ```bash
+   for v in job_data settings_data; do
+     docker run --rm -v platform_$v:/data -v "$PWD":/backup alpine \
+       tar czf /backup/$v.tar.gz -C /data .
+   done
+   ```
+
+3. Copy `syda-db.sql`, `job_data.tar.gz`, `settings_data.tar.gz` and your `.env` files off the server. `settings_data.tar.gz` holds your encryption key, so store it like a password.
+
+</Steps>
+
+## Restore
+
+<Steps>
+
+1. On a fresh install with the same `.env`, start only the database:
+
+   ```bash
+   docker compose up -d postgres
+   ```
+
+2. Load the dump:
+
+   ```bash
+   docker compose exec -T postgres psql -U syda syda < syda-db.sql
+   ```
+
+3. Restore the file volumes:
+
+   ```bash
+   for v in job_data settings_data; do
+     docker run --rm -v platform_$v:/data -v "$PWD":/backup alpine \
+       tar xzf /backup/$v.tar.gz -C /data
+   done
+   ```
+
+4. Start the rest:
+
+   ```bash
+   docker compose up -d
+   ```
+
+</Steps>
+
+## Upgrade
+
+<Steps>
+
+1. Take a backup (above).
+2. Get the new version and rebuild:
+
+   ```bash
+   git pull
+   docker compose up -d --build
+   ```
+
+3. Check the backend started:
+
+   ```bash
+   docker compose ps
+   docker compose logs backend | tail
+   ```
+
+</Steps>
+
+The backend updates the database schema itself when it starts. A database from an older Studio is brought up to date on the first start. A stopping worker gives running work 60 seconds to finish (`GENERATION_SHUTDOWN_GRACE`). A run still going after that is tried again from the start once its worker has gone quiet for `GENERATION_LEASE_SECONDS` (120 by default), and that counts as one of its attempts.
+
+### Saved scenarios across versions
+
+Every saved scenario records the format it was saved in. A newer Studio upgrades older scenarios when it loads them. An older Studio refuses a scenario saved by a newer one with a message, instead of misreading it.
+
+### Going back to an older version
+
+Schema changes only go forward. To go back, check out the older version and restore the backup you took before upgrading.
+
+## Stop or remove Studio
+
+```bash
+docker compose down      # stop; volumes and data are kept
+docker compose down -v   # stop and DELETE all data volumes
+```
+
+## Disk space
+
+Studio doesn't delete old runs' files by itself. Large runs and documents fill `job_data` over time. Chat attachments older than 7 days are removed the next time that account attaches a file.

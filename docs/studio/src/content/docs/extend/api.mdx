@@ -1,0 +1,267 @@
+---
+title: REST API
+description: Use Syda Studio from scripts, CI jobs and AI tools with a personal access token and the Studio API (/api/v1), or script the app's own API with a session cookie.
+---
+
+import { Steps } from "@astrojs/starlight/components";
+
+Studio has two APIs:
+
+- **The Studio API** (`/api/v1`): a small, stable API for scripts, CI jobs and AI tools such as the [Syda MCP server](/python/reference/mcp-server/#syda-studio-tools). It uses personal access tokens. Within v1, fields are only ever added, never renamed or removed.
+- **The app's own API** (the rest of `/api`): everything the Studio app does, with the app's session cookie. It can change between versions.
+
+Use the Studio API unless you need something only the app's API has.
+
+## Studio API
+
+### Create a token
+
+In Studio, open **Connections**, then **API tokens → Create token**. Give it a name, choose its access, and choose when it expires (30 days, 90 days, a year or never). Copy the token when it is shown: Studio keeps only a fingerprint of it and can't show it again.
+
+| Access | What the token may do |
+| :--- | :--- |
+| **Read** (always on) | List and read scenarios, runs, rows, evaluation reports and saved connections; read a connection's tables; check and estimate a scenario; download data. |
+| **Edit** | Create, change and delete saved scenarios. |
+| **Run** | Start, cancel and re-test runs; draft a scenario with Studio's AI; test-write a run into a database (rolled back). |
+| **Export** | Write a run into a database for real. |
+
+A token acts as your account and sees only your data. Revoke it under **API tokens** when you no longer need it, or at once if it leaks. The app's own endpoints don't accept tokens, and a token can't create other tokens.
+
+Send the token in the `Authorization` header:
+
+```bash
+export STUDIO=https://studio.example.com
+export SYDA_STUDIO_TOKEN=syda_pat_…   # your token
+curl -H "Authorization: Bearer $SYDA_STUDIO_TOKEN" $STUDIO/api/v1/me
+```
+
+### Run a scenario and get the data
+
+<Steps>
+
+1. **Find the scenario.** Design and save it in Studio first, then list your scenarios:
+
+   ```bash
+   curl -H "Authorization: Bearer $SYDA_STUDIO_TOKEN" $STUDIO/api/v1/scenarios
+   ```
+
+2. **Start a run.** `recordCount` is optional and overrides the scenario's own count for this run:
+
+   ```bash
+   curl -X POST -H "Authorization: Bearer $SYDA_STUDIO_TOKEN" -H "Content-Type: application/json" \
+     -d '{"recordCount": 50}' $STUDIO/api/v1/scenarios/SCENARIO_ID/runs
+   ```
+
+   The answer (`202`) has the run's `id` and `status: "queued"`. The run uses your AI provider and model, your [limits](../../self-host/limits/) and the scenario's tests, exactly like a run started in the app.
+
+3. **Wait for it.** Poll every few seconds until `status` is `complete`, `failed` or `cancelled`:
+
+   ```bash
+   curl -H "Authorization: Bearer $SYDA_STUDIO_TOKEN" $STUDIO/api/v1/runs/RUN_ID
+   ```
+
+   A finished run has `result` (`pass`, `fail` or `partial`), `tableRowCounts` and its evaluation `metrics`.
+
+4. **Download the data:**
+
+   ```bash
+   curl -H "Authorization: Bearer $SYDA_STUDIO_TOKEN" -o run.zip $STUDIO/api/v1/runs/RUN_ID/download
+   ```
+
+   Add `?table=Customer` for one table, and `format=json` for JSON instead of CSV.
+
+5. **Test it against your database** (optional). A test write runs the whole write in a transaction and rolls it back, so the database checks every key, CHECK rule, length and permission, and nothing changes:
+
+   ```bash
+   curl -X POST -H "Authorization: Bearer $SYDA_STUDIO_TOKEN" -H "Content-Type: application/json" \
+     -d '{"connectionId": "CONNECTION_ID", "mode": "replace"}' $STUDIO/api/v1/runs/RUN_ID/export
+   ```
+
+   `dryRun` is `true` unless you send `"dryRun": false`, which writes for real and needs a token with **Export** access. `mode` is `append` (add rows) or `replace` (delete the rows already in those tables first; tables and constraints stay). When the database refuses, `detail` gives its reason, such as a CHECK rule or a column that's too short. Connection ids come from `GET /api/v1/connections`.
+
+</Steps>
+
+In Python, `syda.studio_client.StudioClient` makes the same calls:
+
+```python
+from syda.studio_client import StudioClient
+
+with StudioClient("https://studio.example.com", token="syda_pat_…") as studio:
+    run = studio.run_scenario("SCENARIO_ID", record_count=50, wait=True)
+    print(run["status"], run["result"])
+    studio.download_run(run["id"], "out/")
+    print(studio.export_run(run["id"], "CONNECTION_ID", mode="replace"))  # a test write
+```
+
+### Design a scenario without the app
+
+With **Run** and **Edit** access, a script or AI tool can also make the scenario:
+
+<Steps>
+
+1. **Draft it with Studio's AI.** Describe the data; add `connectionId` to build it from a saved database's tables, column lengths and rules. Nothing is saved yet:
+
+   ```bash
+   curl -X POST -H "Authorization: Bearer $SYDA_STUDIO_TOKEN" -H "Content-Type: application/json" \
+     -d '{"prompt": "Orders that are paid, shipped or delivered; 15% cancelled, with no payment", "connectionId": "CONNECTION_ID"}' \
+     $STUDIO/api/v1/scenarios/draft
+   ```
+
+   The answer has the AI's `message` and the drafted `definitions`. Send one back with `definition` and a new `prompt` to change it.
+
+2. **Check it** (optional): `POST /api/v1/scenarios/validate` and `POST /api/v1/scenarios/estimate` take `{"definition": …}` and say whether it can run, and how many rows and roughly what it costs.
+
+3. **Save it:** `POST /api/v1/scenarios` with `{"definition": …}`. Studio refuses a definition that can't run and says why, for example a status the column doesn't allow. Then start runs as above.
+
+</Steps>
+
+### Endpoints
+
+| Method and path | Access | What it does |
+| :--- | :--- | :--- |
+| `GET /api/v1/me` | read | The token's account and its access. |
+| `GET /api/v1/scenarios` | read | Your saved scenarios, newest first: `id`, `title`, `description`, `recordCount`, `tables`. |
+| `GET /api/v1/scenarios/{id}` | read | One scenario, with its full `definition`. |
+| `POST /api/v1/scenarios` | edit | Save a new scenario. Body: `definition`. A definition that can't run is refused (`422`) with the reason. |
+| `PUT /api/v1/scenarios/{id}` | edit | Replace a scenario's definition. Body: `definition`. |
+| `DELETE /api/v1/scenarios/{id}` | edit | Delete a scenario. Its runs stay. |
+| `POST /api/v1/scenarios/validate` | read | Check a definition without saving it: `valid`, `errors`, `warnings`, `conflicts`. |
+| `POST /api/v1/scenarios/estimate` | read | Rows per table and the estimated model cost of a run of a definition. |
+| `POST /api/v1/scenarios/draft` | run | Draft a scenario with Studio's AI. Body: `prompt`, optional `connectionId` (build from that database) and `definition` (change it). Not saved. |
+| `POST /api/v1/scenarios/{id}/runs` | run | Start a run. Body (optional): `recordCount`. |
+| `GET /api/v1/runs` | read | Your runs, newest first. `scenarioId` filters, `limit` caps the list (50, at most 200). |
+| `GET /api/v1/runs/{id}` | read | One run: `status`, `progress`, `stage`, `result`, `tableRowCounts`, `metrics`, `filesAvailable`. |
+| `POST /api/v1/runs/{id}/cancel` | run | Cancel a queued or running run. |
+| `GET /api/v1/runs/{id}/evaluation` | read | The evaluation report of a finished run, with flagged rows. `format=html` gives the report page. |
+| `POST /api/v1/runs/{id}/retest` | run | Run the checks again on a finished run's data, nothing generated: the saved scenario's current checks, or `checks` from the body. |
+| `GET /api/v1/runs/{id}/rows` | read | A page of rows by table: `table`, `limit` (25, at most 100), `offset`. Also lists the run's documents. |
+| `GET /api/v1/runs/{id}/documents/{table}/{name}` | read | Download one generated document (PDF or HTML). |
+| `GET /api/v1/runs/{id}/download` | read | The data: a zip, or one table with `table`. `format` is `csv` or `json`. |
+| `GET /api/v1/connections` | read | Your saved database connections, never their passwords. |
+| `GET /api/v1/connections/{id}/tables` | read | A saved connection's tables, columns, lengths and rules, as scenario schemas. |
+| `GET /api/v1/ready-made` | read | Ready-made value generators a field can name, such as `person.email`. |
+| `POST /api/v1/runs/{id}/export` | run (test), export (write) | Body: `connectionId`, `mode`, `dryRun` (default `true`), optional `tables`. |
+
+Errors have an HTTP status and a plain-sentence `detail`: `401` for a missing, revoked or expired token, `403` when the token lacks the access, `404` for something that doesn't exist or isn't yours, `409` when a run hasn't finished, `422` for values that don't fit, `429` over a limit.
+
+The Studio API describes itself in an OpenAPI document at `/api/v1/openapi.json` (no token needed), for client generators and AI tools.
+
+## The app's own API
+
+The app's API uses the session cookie of a signed-in browser. It covers everything the app does, including the chat, and can change between versions.
+
+### Sign in
+
+It uses the same session cookie as the app. Sign in with an email and password to get it:
+
+```bash
+curl -c cookies.txt -X POST https://studio.example.com/api/auth/cookie/login \
+  --data-urlencode "username=you@example.com" \
+  --data-urlencode "password=$STUDIO_PASSWORD"
+```
+
+A successful sign-in answers `204` and stores the `syda_session` cookie in `cookies.txt`. Send it with every request (`-b cookies.txt`). It lasts 30 days. Each request acts as that account and sees only its scenarios and runs.
+
+If the server uses email-code sign-in only, password sign-in is off: request a code with `POST /api/auth/email-code/request`, then exchange it with `POST /api/auth/email-code/verify`, which sets the same cookie.
+
+### Generate a dataset
+
+<Steps>
+
+1. **Save a scenario** (optional). Post a scenario object, for example one you exported from a run:
+
+   ```bash
+   curl -b cookies.txt -X POST https://studio.example.com/api/scenarios \
+     -H "Content-Type: application/json" -d @scenario.json
+   ```
+
+   The answer includes the scenario's `id`. `GET /api/scenarios/{id}` returns a saved scenario, so you can also start from one designed in the app.
+
+2. **Start a run.** Send the scenario, and its `scenarioId` to list the run under it:
+
+   ```bash
+   curl -b cookies.txt -X POST https://studio.example.com/api/generate \
+     -H "Content-Type: application/json" \
+     -d '{"scenario": { ... }, "scenarioId": "SCENARIO_ID"}'
+   ```
+
+   The answer has the run's `jobId` and `status: "queued"`. The run uses the provider and model chosen in the account's model menu. Per-account [limits](../../self-host/limits/) apply.
+
+3. **Wait for it.** Poll the status every few seconds:
+
+   ```bash
+   curl -b cookies.txt https://studio.example.com/api/status/JOB_ID
+   ```
+
+   `status` moves from `queued` through `generating` and `evaluating` to `complete`, `failed` or `cancelled`. `progress` goes from 0 to 100, and `currentStage` says what is happening.
+
+4. **Download the data** when the status is `complete`:
+
+   ```bash
+   curl -b cookies.txt -OJ "https://studio.example.com/api/download/JOB_ID?format=csv"
+   ```
+
+   `format` is `csv` (default) or `json`. Add `table=Claim` for one table. With several tables or any documents, the answer is a zip.
+
+</Steps>
+
+### Main endpoints
+
+#### Scenarios
+
+| Method and path | What it does |
+| :--- | :--- |
+| `GET /api/scenarios` | Your saved scenarios, with each one's latest run. |
+| `POST /api/scenarios` | Save a new scenario. |
+| `GET /api/scenarios/{id}` | One saved scenario. |
+| `PUT /api/scenarios/{id}` | Replace a saved scenario. |
+| `DELETE /api/scenarios/{id}` | Delete a saved scenario. Its runs are kept. |
+| `POST /api/validate` | Check a scenario before a run. Returns problems, each tied to the editor tab where it is fixed. |
+| `POST /api/estimate` | Rows per table and an estimate of model tokens and cost. |
+
+#### Runs
+
+| Method and path | What it does |
+| :--- | :--- |
+| `POST /api/generate` | Start a run. Body: `scenario`, and optionally `scenarioId`, `referenceData` (sample rows by table) and `preview` (a 5-instance sample kept out of the run history). |
+| `GET /api/status/{jobId}` | Status, progress and stats of a run. |
+| `GET /api/jobs` | Your runs, newest first. `scenarioId` filters, `limit` caps the list (50 by default). |
+| `GET /api/jobs/{jobId}` | One run in full, including flagged rows. |
+| `POST /api/jobs/{jobId}/cancel` | Cancel a queued or running run. |
+| `POST /api/jobs/{jobId}/retest` | Run changed checks on a finished run's files. Nothing is generated. |
+| `GET /api/preview/{jobId}` | Rows of a finished run, page by page: `table`, `limit` (up to 100), `offset`. |
+| `GET /api/download/{jobId}` | The dataset: `format=csv` or `json`, optional `table`. |
+| `GET /api/evaluation/{jobId}/report` | The evaluation report: `format=json` (default) or `html`. |
+
+#### Chat
+
+| Method and path | What it does |
+| :--- | :--- |
+| `POST /api/agent/chat/complete` | Send `prompt` (and optionally `currentScenario` and `history`) and get one JSON answer: `message`, and a drafted `scenario` when there was enough to draft one. |
+| `POST /api/agent/chat` | The same, streamed as server-sent events. This is what the app uses. |
+| `GET /api/conversations`, `GET /api/conversations/{id}` | Saved chats. |
+
+#### Other
+
+| Method and path | What it does |
+| :--- | :--- |
+| `GET /api/ready-made` | The [ready-made values](../../use/ready-made-values/) a column can name, such as `us_address.city`. |
+| `GET /api/document-templates` | The built-in document types. |
+| `GET /api/connections/profiles` | Your saved database connections (without passwords). |
+| `POST /api/connections/export` | Write a finished run into a database. |
+| `GET /api/settings` | Your AI providers and the model in use. Keys are never returned. |
+| `GET /api/features` | Features added by installed [extensions](../extensions/). |
+| `GET /api/health` | Answers with `"status": "ok"` when the API is up. No sign-in needed. |
+
+Errors come back with an HTTP status and a `detail` field: `404` for something that doesn't exist or isn't yours, `409` when a run isn't ready (for example downloading before it is complete), `422` for a scenario with problems, `429` over a limit. Most `detail` values are a plain sentence. A request whose fields don't fit gets a list of problems instead, and sign-in errors are codes such as `LOGIN_BAD_CREDENTIALS`.
+
+### Endpoint reference
+
+The backend is a [FastAPI](https://fastapi.tiangolo.com/) app, so it describes every endpoint, with request and response fields, in an OpenAPI document at `/openapi.json` and an interactive page at `/docs`. These paths are on the backend itself, not under `/api`, so the Studio app doesn't serve them:
+
+- **Running from source** (`npm run dev`): open [http://localhost:8000/docs](http://localhost:8000/docs).
+- **Docker Compose**: the backend isn't published to the host. Save the OpenAPI document from inside the container and open it in any OpenAPI viewer:
+
+  ```bash
+  docker compose exec backend python -c "import urllib.request; print(urllib.request.urlopen('http://localhost:8000/openapi.json').read().decode())" > openapi.json
+  ```

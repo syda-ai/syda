@@ -4,7 +4,8 @@ Contains Pydantic models used for data validation and configuration.
 """
 
 from pydantic import BaseModel, Field, model_validator, field_validator
-from typing import Dict, Optional, Any, Literal, List, Union, Set, Annotated
+from collections.abc import Mapping
+from typing import ClassVar, Dict, Optional, Any, Literal, List, Union, Set, Annotated, Tuple
 import re
 
 
@@ -51,9 +52,27 @@ class ModelConfig(BaseModel):
     generation_mode: Literal["auto", "direct", "codegen"] = Field(
         "auto",
         description=(
-            "'auto': direct when sample_size<=500, codegen otherwise. "
+            "'auto': direct when sample_size<=codegen_threshold, codegen otherwise. "
             "'direct': always use chunked LLM calls. "
             "'codegen': LLM writes Python generators, local code fills rows."
+        ),
+    )
+    codegen_threshold: int = Field(
+        500,
+        ge=1,
+        description=(
+            "In 'auto' mode, tables with more rows than this use code-gen. "
+            "The scenario engine applies it to each scenario table too."
+        ),
+    )
+    codegen_sandbox: bool = Field(
+        False,
+        description=(
+            "Run model-written code-gen functions in an isolated child process "
+            "(empty environment, no network or file access, CPU and memory limits) "
+            "instead of in-process. Turn this on whenever the people supplying "
+            "prompts or model endpoints are not the people running syda, e.g. a "
+            "shared service. SYDA_CODEGEN_SANDBOX=1 also turns it on."
         ),
     )
     max_workers: int = Field(
@@ -164,6 +183,112 @@ class ModelConfig(BaseModel):
         return kwargs
 
 
+def parse_foreign_key(ref: Any) -> Optional[Tuple[str, str]]:
+    """(table, column) from any way a foreign key may be written, or None.
+
+    Accepts ``["Customer", "id"]``, ``"Customer.id"``, ``{"table": "Customer", "column": "id"}``,
+    ``{"schema": "Customer", "field": "id"}`` and ``{"references": <any of these>}``.
+    """
+    if isinstance(ref, (tuple, list)) and len(ref) == 2 and all(isinstance(x, str) and x for x in ref):
+        return ref[0], ref[1]
+    if isinstance(ref, str):
+        table, dot, column = ref.rpartition(".")
+        return (table, column) if dot and table and column else None
+    if isinstance(ref, Mapping):
+        if "references" in ref:
+            return parse_foreign_key(ref["references"])
+        for table_key, column_key in (("table", "column"), ("schema", "field")):
+            table, column = ref.get(table_key), ref.get(column_key)
+            if isinstance(table, str) and table and isinstance(column, str) and column:
+                return table, column
+    return None
+
+
+# Constraints a field may write either next to its type or inside "constraints".
+FIELD_CONSTRAINT_KEYS = (
+    "nullable", "not_null", "primary_key", "unique", "enum",
+    "length", "max_length", "min_length", "min", "max", "decimals", "pattern", "format",
+)
+
+
+def field_constraints(spec: Any) -> Dict[str, Any]:
+    """A field's constraints, from keys next to its type and its "constraints" block.
+
+    ``{"type": "float", "min": 1, "constraints": {"max": 9}}`` gives ``{"min": 1, "max": 9}``.
+    The "constraints" block wins when both name the same constraint.
+    """
+    if not isinstance(spec, dict):
+        try:
+            spec = dict(spec)
+        except (TypeError, ValueError):
+            return {}
+    found = {key: spec[key] for key in FIELD_CONSTRAINT_KEYS if key in spec}
+    nested = spec.get("constraints")
+    if isinstance(nested, dict) or hasattr(nested, "items"):
+        found.update(dict(nested))
+    return found
+
+
+def longest_allowed(constraints: Mapping) -> Optional[int]:
+    """The most characters a value may have: ``max_length``, else ``length``, else None."""
+    limit = constraints.get("max_length") or constraints.get("length")
+    try:
+        return int(limit) if limit else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _shown(value: Any) -> str:
+    text = repr(value) if isinstance(value, str) else str(value)
+    return text if len(text) <= 60 else text[:57] + "..."
+
+
+def value_problem(value: Any, spec: Any) -> Optional[str]:
+    """Why ``value`` doesn't fit the field ``spec``, or None when it fits.
+
+    Checks the same constraints the generator keeps every value within: the
+    allowed values (``enum``), length (``max_length``/``length``/``min_length``),
+    ``min``/``max`` for numbers, and ``pattern``. Missing values (None) fit.
+    """
+    if value is None:
+        return None
+    if isinstance(value, (list, tuple, set, dict)):
+        return f"{_shown(value)} is a {type(value).__name__}, not a single value"
+    constraints = field_constraints(spec)
+    allowed = constraints.get("enum")
+    if isinstance(allowed, (list, tuple, set)) and allowed:
+        if value not in allowed and str(value) not in {str(option) for option in allowed}:
+            return (f"{_shown(value)} is not one of the allowed values: "
+                    f"{', '.join(str(option) for option in allowed)}")
+    if isinstance(value, str):
+        limit = longest_allowed(constraints)
+        if limit is not None and len(value) > limit:
+            return f"{_shown(value)} is {len(value)} characters; the column allows {limit}"
+        shortest = constraints.get("min_length")
+        if isinstance(shortest, int) and len(value) < shortest:
+            return f"{_shown(value)} is {len(value)} characters; the column needs at least {shortest}"
+        pattern = constraints.get("pattern")
+        if isinstance(pattern, str) and pattern:
+            try:
+                if re.search(pattern, value) is None:
+                    return f"{_shown(value)} doesn't match the pattern {pattern}"
+            except re.error:
+                pass
+    if not isinstance(value, bool):
+        number: Optional[float]
+        try:
+            number = float(value) if isinstance(value, (int, float)) else None
+        except (TypeError, ValueError):
+            number = None
+        low, high = constraints.get("min"), constraints.get("max")
+        if number is not None:
+            if isinstance(low, (int, float)) and number < low:
+                return f"{_shown(value)} is below the minimum {low}"
+            if isinstance(high, (int, float)) and number > high:
+                return f"{_shown(value)} is above the maximum {high}"
+    return None
+
+
 # Schema Validation Models
 
 class FieldConstraint(BaseModel):
@@ -269,6 +394,8 @@ class SchemaField(BaseModel):
     """A field in a schema with its type and metadata"""
     type: str
     description: Optional[str] = None
+    # A ready-made generator ("us_address.city"; see syda.ready_made.catalog()).
+    generator: Optional[str] = None
     constraints: Optional[Union[
         NumericConstraint,
         StringConstraint,
@@ -315,7 +442,7 @@ class Schema(BaseModel):
     fields: Dict[str, Union[str, Dict, SchemaField]] = Field(default_factory=dict)
     
     # Valid field types
-    VALID_TYPES: Set[str] = {
+    VALID_TYPES: ClassVar[Set[str]] = {
         # Core types
         'text', 'string', 'integer', 'int', 'float', 'number', 
         'boolean', 'bool', 'date', 'datetime', 'array', 'object',
@@ -375,6 +502,17 @@ class Schema(BaseModel):
         return self
 
 
+def _check_ready_made(schema_dict: Dict) -> None:
+    from .ready_made import UnknownGenerator, lookup
+
+    for name, value in schema_dict.items():
+        if isinstance(value, dict) and value.get("generator"):
+            try:
+                lookup(value["generator"])
+            except UnknownGenerator as error:
+                raise ValueError(f"Field '{name}': {error}") from None
+
+
 def validate_schema(schema_dict: Dict) -> Dict:
     """
     Validate a schema dictionary using Pydantic models
@@ -399,6 +537,7 @@ def validate_schema(schema_dict: Dict) -> Dict:
             
         # Validate with pydantic
         schema = Schema.model_validate(validation_copy)
+        _check_ready_made(schema_dict)
         
         # Important: Return the original schema_dict, not the validated one
         # This preserves the original structure

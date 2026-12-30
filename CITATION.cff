@@ -13,7 +13,7 @@ identifiers:
   - type: doi
     value: 10.5281/zenodo.17345575
 repository-code: 'https://github.com/syda-ai/syda'
-url: 'https://python.syda.ai'
+url: 'https://docs.syda.ai/python/'
 repository-artifact: 'https://pypi.org/project/syda'
 abstract: >
   SYDA seamlessly generates realistic synthetic test
@@ -51,7 +51,6 @@ keywords:
   - YAML
   - Dict
   - JSON
-commit: '52cd5357f776989940afd5511212453d7e9765b1'
 license: MIT
-version: 0.0.4
-date-released: '2025-10-10'
+version: 1.0.0
+date-released: '2026-12-30'

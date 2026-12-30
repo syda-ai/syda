@@ -4,12 +4,19 @@ Syda MCP server.
 Exposes Syda's synthetic data generation capabilities to AI agents
 (Claude Desktop, Cursor, Windsurf, etc.) over the Model Context Protocol.
 
-Runs over stdio. Five tools:
+Runs over stdio. Six local tools:
   - generate_from_schema  (primary)
+  - query_dataset         (read-only SQL over generated CSVs)
   - validate_schema
   - infer_schema_from_db
   - get_providers
   - get_run_report
+
+And, with SYDA_STUDIO_URL and SYDA_STUDIO_TOKEN set, ten Syda Studio tools that
+use a Studio account's saved scenarios, runs and database connections:
+  - studio_list_scenarios, studio_draft_scenario, studio_save_scenario,
+    studio_run_scenario, studio_get_run, studio_get_rows, studio_download_run,
+    studio_list_connections, studio_connection_tables, studio_export_run
 
 Install:
     pip install "syda[mcp]"
@@ -23,6 +30,7 @@ Configure in Claude Desktop (~/Library/Application Support/Claude/claude_desktop
 
 Environment variables (or .env in cwd):
     ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY / GROK_API_KEY
+    SYDA_STUDIO_URL, SYDA_STUDIO_TOKEN (optional, for the Studio tools)
 """
 
 from __future__ import annotations
@@ -37,13 +45,18 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import quote_plus
 
 try:
-    from mcp.server.fastmcp import FastMCP
-except ImportError as exc:
-    raise ImportError(
-        'The MCP extra is not installed. Run: pip install "syda[mcp]"'
-    ) from exc
+    from mcp.server.mcpserver import MCPServer as FastMCP
+except ImportError:
+    try:
+        from mcp.server.fastmcp import FastMCP
+    except ImportError as exc:
+        raise ImportError(
+            'The MCP extra is not installed. Run: pip install "syda[mcp]"'
+        ) from exc
 
 from dotenv import find_dotenv, load_dotenv
+
+from .query import query_dataset
 
 # find_dotenv()'s default search walks up from the *caller's file location*
 # (via stack-frame introspection), not the working directory. That's a no-op
@@ -79,13 +92,18 @@ mcp = FastMCP(
         "Syda handles LLM generation, FK integrity, codegen optimisation for large tables, "
         "and cost tracking. The primary tool is generate_from_schema — pass a schema dict "
         "describing each table's columns and the tool returns generated data plus a full "
-        "cost/token report.\n\n"
+        "cost/token report. After generating with output_dir set, use query_dataset to "
+        "answer the user's questions about the data or verify its quality with SQL.\n\n"
         "Supported providers: anthropic (Claude), openai (GPT), gemini, grok, azureopenai, "
         "openai_compatible (Ollama, Groq, etc.). Provider is auto-detected from env vars if "
         "not specified.\n\n"
-        "For large tables (>500 rows), Syda automatically switches to code-gen mode: the LLM "
-        "writes Python generator functions for simple columns and only calls the LLM at "
-        "runtime for semantic/narrative columns — dramatically fewer API calls at scale."
+        "The MCP boundary defaults to direct generation so prompts cannot cause generated "
+        "Python to execute in the server process.\n\n"
+        "If the user has a Syda Studio account (SYDA_STUDIO_URL and SYDA_STUDIO_TOKEN set), the "
+        "studio_* tools draft scenarios with Studio's AI (from a saved database's tables too), save "
+        "and run them, and can test-write a run into their "
+        "saved databases (studio_export_run, rolled back by default). Write for real only when "
+        "the user asks."
     ),
 )
 
@@ -143,6 +161,17 @@ def _build_generator(provider: Optional[str], model: Optional[str],
     """Build a SyntheticDataGenerator from MCP tool parameters."""
     from syda import SyntheticDataGenerator, ModelConfig
 
+    if generation_mode == "auto":
+        generation_mode = "direct"
+    elif generation_mode == "codegen" and os.getenv(
+        "SYDA_ALLOW_UNSAFE_CODEGEN", ""
+    ).lower() not in {"1", "true", "yes"}:
+        raise ValueError(
+            "Codegen is disabled at the MCP boundary because it executes "
+            "LLM-generated Python. Use generation_mode='direct', or explicitly "
+            "set SYDA_ALLOW_UNSAFE_CODEGEN=true only inside an isolated sandbox."
+        )
+
     if not provider:
         # Auto-detect from env — same keys as syda/llm.py
         if os.getenv("ANTHROPIC_API_KEY"):
@@ -150,7 +179,7 @@ def _build_generator(provider: Optional[str], model: Optional[str],
             model = model or "claude-haiku-4-5-20251001"
         elif os.getenv("OPENAI_API_KEY"):
             provider = "openai"
-            model = model or "gpt-5-mini"
+            model = model or "gpt-5.4-mini"
         elif os.getenv("GEMINI_API_KEY"):
             provider = "gemini"
             model = model or "gemini-flash-latest"
@@ -249,7 +278,7 @@ def generate_from_schema(
     extra_kwargs: Optional[Dict[str, Any]] = None,
     temperature: float = 0.8,
     max_tokens: int = 8192,
-    generation_mode: str = "auto",
+    generation_mode: str = "direct",
     batch_size: Optional[int] = None,
     max_workers: int = 1,
     preview_rows: int = 3,
@@ -300,8 +329,10 @@ def generate_from_schema(
                                 any provider:      {"response_mode": "tools"}  (custom response parsing)
         temperature:          Sampling temperature 0.0–1.0 (default 0.8).
         max_tokens:           Max tokens per LLM call (default 8192).
-        generation_mode:      "auto" (default), "direct", or "codegen".
-                              auto = direct for ≤500 rows, codegen for >500.
+        generation_mode:      "direct" (default), "auto", or "codegen".
+                              The MCP boundary resolves auto to direct. Codegen is
+                              blocked unless the server explicitly opts in from an
+                              isolated sandbox.
         batch_size:           Max rows per LLM call in direct mode. Auto-selected if omitted.
         max_workers:          Tables to generate concurrently (default 1 = sequential).
         preview_rows:         Rows to include in the preview response (default 3).
@@ -359,7 +390,7 @@ def generate_from_schema(
                 import pandas as pd
                 csv = os.path.join(output_dir, f"{name.lower()}.csv")
                 if os.path.exists(csv):
-                    df = pd.read_csv(csv)
+                    df = pd.read_csv(csv, float_precision="round_trip")
             tables_preview[name] = _df_preview(df, preview_rows)
 
         report_summary = {}
@@ -439,11 +470,9 @@ def validate_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
         tables_summary = {}
         all_fks = {}
 
-        supported_types = {
-            "integer", "int", "float", "double", "decimal", "string", "text",
-            "varchar", "email", "date", "datetime", "boolean", "bool",
-            "foreign_key", "fk", "number",
-        }
+        from .schemas import Schema
+
+        supported_types = Schema.VALID_TYPES
 
         for table_name, columns in schema.items():
             if not isinstance(columns, dict):
@@ -463,8 +492,8 @@ def validate_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
 
                 col_type = col_def.get("type", "string").lower()
                 if col_type not in supported_types:
-                    warnings_list.append(
-                        f"{table_name}.{col_name}: unknown type '{col_type}' — will be treated as text"
+                    errors.append(
+                        f"{table_name}.{col_name}: unsupported type '{col_type}'"
                     )
 
                 if col_def.get("primary_key"):
@@ -518,6 +547,14 @@ def validate_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
                 if parent_table not in schema:
                     errors.append(
                         f"{child_table}.{col}: references unknown table '{parent_table}'"
+                    )
+                elif parent_col not in {
+                    name for name in schema[parent_table]
+                    if not name.startswith("_")
+                }:
+                    errors.append(
+                        f"{child_table}.{col}: references unknown column "
+                        f"'{parent_table}.{parent_col}'"
                     )
                 else:
                     relationships.append({
@@ -684,10 +721,10 @@ def get_providers() -> Dict[str, Any]:
             "provider":    "openai",
             "configured":  bool(os.getenv("OPENAI_API_KEY")),
             "env_var":     "OPENAI_API_KEY",
-            "recommended_model": "gpt-5-mini",
-            "fast_model":  "gpt-5-mini",
-            "quality_model": "gpt-5",
-            "notes": "Reliable. gpt-5-mini is cost-effective for most schemas.",
+            "recommended_model": "gpt-5.4-mini",
+            "fast_model":  "gpt-5.4-mini",
+            "quality_model": "gpt-5.5",
+            "notes": "Reliable. gpt-5.4-mini is cost-effective for most schemas.",
         },
         {
             "provider":    "gemini",
@@ -736,6 +773,9 @@ def get_providers() -> Dict[str, Any]:
     }
 
 
+query_dataset = mcp.tool()(query_dataset)
+
+
 @mcp.tool()
 def get_run_report(format: str = "summary") -> Dict[str, Any]:
     """Return the run report from the most recent generate_from_schema call.
@@ -768,6 +808,202 @@ def get_run_report(format: str = "summary") -> Dict[str, Any]:
             "estimated_cost_usd, total_time_s, and per_table breakdown."
         ),
     }
+
+
+# ── Syda Studio (optional) ────────────────────────────────────────────────────
+# With SYDA_STUDIO_URL and SYDA_STUDIO_TOKEN set, these tools use the scenarios,
+# runs, evaluation and database connections of a Syda Studio account through
+# the Studio API (/api/v1). The token's access (read, edit, run, export) decides what
+# they may do; create it in Studio under Connections -> API tokens.
+
+def _studio():
+    from .studio_client import StudioClient
+    return StudioClient.from_env()
+
+
+def _studio_call(work, suggestion: str = ""):
+    from .studio_client import StudioError
+    try:
+        with _studio() as studio:
+            return {"ok": True, **work(studio)}
+    except ValueError as exc:  # not configured
+        return {"ok": False, "error": str(exc),
+                "suggestion": "Set SYDA_STUDIO_URL and SYDA_STUDIO_TOKEN in the MCP server's environment."}
+    except StudioError as exc:
+        return {"ok": False, "error": str(exc), "status": exc.status, **({"suggestion": suggestion} if suggestion else {})}
+    except Exception as exc:  # network and the like
+        return _tool_error(exc, "Check that SYDA_STUDIO_URL is reachable from this machine.")
+
+
+@mcp.tool()
+def studio_list_scenarios() -> Dict[str, Any]:
+    """List the saved scenarios in the user's Syda Studio account (needs SYDA_STUDIO_URL and SYDA_STUDIO_TOKEN).
+
+    A scenario is a tested data design: tables, rules, workflow and checks. Running
+    one in Studio (studio_run_scenario) gives evaluated data, unlike
+    generate_from_schema which generates locally from a schema you write.
+
+    Returns:
+        ok, scenarios: [{id, title, description, recordCount, tables, updatedAt}]
+    """
+    return _studio_call(lambda studio: {"scenarios": studio.list_scenarios()})
+
+
+@mcp.tool()
+def studio_run_scenario(scenario_id: str, record_count: Optional[int] = None, wait_seconds: int = 600) -> Dict[str, Any]:
+    """Start a run of a saved Studio scenario and wait for it to finish.
+
+    Uses the account's own AI provider, limits and checks, exactly like a run
+    started in Studio. Needs a token with run access.
+
+    Args:
+        scenario_id: From studio_list_scenarios.
+        record_count: Instances to make this time (default: the scenario's own count). Keep it small unless the user asks for more.
+        wait_seconds: How long to wait (0 returns at once). If the run is still going, call studio_get_run later.
+
+    Returns:
+        ok, run: {id, status (queued/generating/evaluating/complete/failed/cancelled), progress, stage, result (pass/fail/partial), tableRowCounts, metrics}
+    """
+    def work(studio):
+        run = studio.run_scenario(scenario_id, record_count=record_count)
+        if wait_seconds > 0:
+            run = studio.wait_for_run(run["id"], timeout=wait_seconds)
+        return {"run": run}
+    return _studio_call(work, "Check the scenario id with studio_list_scenarios, and that the token has run access.")
+
+
+@mcp.tool()
+def studio_get_run(run_id: Optional[str] = None, include_evaluation: bool = False) -> Dict[str, Any]:
+    """Get a Studio run's status and results, or the latest runs when run_id is left out.
+
+    Args:
+        run_id: A run id; omit it to list the 20 most recent runs.
+        include_evaluation: Also return the full evaluation report (metrics and flagged rows) of a finished run.
+    """
+    def work(studio):
+        if not run_id:
+            return {"runs": studio.list_runs()}
+        result = {"run": studio.get_run(run_id)}
+        if include_evaluation and result["run"]["status"] in ("complete", "failed"):
+            result["evaluation"] = studio.get_evaluation(run_id)
+        return result
+    return _studio_call(work)
+
+
+@mcp.tool()
+def studio_download_run(run_id: str, output_dir: str, table: Optional[str] = None) -> Dict[str, Any]:
+    """Download a finished Studio run's data into a local folder (CSV files; documents too, if the run has them).
+
+    After downloading, query_dataset can answer questions about the files.
+
+    Args:
+        run_id: A finished run.
+        output_dir: Local folder to save into (created if missing).
+        table: Only this table.
+    """
+    return _studio_call(lambda studio: {"files": studio.download_run(run_id, output_dir, table=table)},
+                        "Only finished (complete) runs can be downloaded.")
+
+
+@mcp.tool()
+def studio_draft_scenario(prompt: str, connection_id: Optional[str] = None, scenario_id: Optional[str] = None,
+                          save: bool = False) -> Dict[str, Any]:
+    """Have Syda Studio's AI design a scenario from a description, optionally from a saved database's tables.
+
+    The draft has the tables, workflow, paths with their shares, rules and checks.
+    Nothing is saved unless save=True (needs a token with edit access); then run it
+    with studio_run_scenario. Drafting needs run access and uses the account's AI provider.
+
+    Args:
+        prompt: What the data should show, e.g. "orders that are paid, shipped or delivered, 15% cancelled".
+        connection_id: Build it from this saved database (studio_list_connections), keeping its names and rules.
+        scenario_id: Change this saved scenario instead of starting a new one (with save=True it is updated).
+        save: Save the first draft (a new scenario, or the given one updated).
+
+    Returns:
+        ok, message (the AI's summary), definitions, and with save=True: scenario {id, title, ...}
+    """
+    def work(studio):
+        current = studio.get_scenario(scenario_id)["definition"] if scenario_id else None
+        drafted = studio.draft_scenario(prompt, connection_id=connection_id, definition=current)
+        result: Dict[str, Any] = {"message": drafted["message"], "definitions": drafted["definitions"]}
+        if drafted.get("ideas"):
+            result["ideas"] = drafted["ideas"]
+        if save and drafted["definitions"]:
+            first = drafted["definitions"][0]
+            result["scenario"] = (studio.update_scenario(scenario_id, first) if scenario_id
+                                  else studio.create_scenario(first))
+        return result
+    return _studio_call(work, "Drafting needs run access, saving needs edit access; the account needs an AI provider in Studio.")
+
+
+@mcp.tool()
+def studio_save_scenario(definition: Dict[str, Any], scenario_id: Optional[str] = None) -> Dict[str, Any]:
+    """Save a scenario definition to Studio: a new one, or replace scenario_id's (needs edit access).
+
+    Studio checks the definition first and refuses one that can't run, saying why
+    (for example a value a column doesn't allow). Get a definition from
+    studio_draft_scenario, or from an existing scenario to change it.
+    """
+    return _studio_call(
+        lambda studio: {"scenario": studio.update_scenario(scenario_id, definition) if scenario_id
+                        else studio.create_scenario(definition)},
+        "Fix what the error names in the definition and save again.")
+
+
+@mcp.tool()
+def studio_get_rows(run_id: str, table: Optional[str] = None, limit: int = 25, offset: int = 0) -> Dict[str, Any]:
+    """Look at a page of rows from a finished Studio run, without downloading it.
+
+    Args:
+        run_id: A finished run.
+        table: One table only (default: a page of every table).
+        limit: Rows per table, at most 100.
+        offset: Rows to skip, for the next page.
+    """
+    return _studio_call(lambda studio: studio.get_rows(run_id, table=table, limit=min(max(limit, 1), 100), offset=max(offset, 0)))
+
+
+@mcp.tool()
+def studio_connection_tables(connection_id: str) -> Dict[str, Any]:
+    """Read a saved database connection's tables, columns, lengths and rules (as scenario schemas).
+
+    Use it to see what a database holds before drafting a scenario for it.
+    """
+    return _studio_call(lambda studio: studio.connection_tables(connection_id))
+
+
+@mcp.tool()
+def studio_list_connections() -> Dict[str, Any]:
+    """List the database connections saved in the user's Studio account (never their passwords)."""
+    return _studio_call(lambda studio: {"connections": studio.list_connections()})
+
+
+@mcp.tool()
+def studio_export_run(run_id: str, connection_id: str, mode: str = "append", dry_run: bool = True,
+                      tables: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Test-write (default) or write a finished Studio run into one of the user's saved databases.
+
+    With dry_run=True the whole write happens inside a transaction that is rolled
+    back: the database checks every key, CHECK rule, length and permission, and
+    nothing changes. Use it to see whether generated data fits the real database;
+    when it fails, the error says which rule refused it, so the scenario can be
+    fixed in Studio. Only set dry_run=False when the user explicitly asks to
+    write the data; that needs a token with export access.
+
+    Args:
+        run_id: A finished run.
+        connection_id: From studio_list_connections.
+        mode: "append" adds rows; "replace" deletes the rows already in those tables first.
+        dry_run: True (default) tests and rolls back; False writes for real.
+        tables: Only these tables of the run.
+    """
+    if mode not in ("append", "replace"):
+        return {"ok": False, "error": "mode must be 'append' or 'replace'."}
+    return _studio_call(
+        lambda studio: {"export": studio.export_run(run_id, connection_id, mode=mode, dry_run=dry_run, tables=tables)},
+        "Read the database's reason above; fix the scenario in Studio, run it again, then test again.",
+    )
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────

@@ -1,0 +1,142 @@
+---
+title: Link tables
+description: Connect tables with foreign keys so Syda makes parents first and every child row points at a parent row that exists.
+---
+
+import { Tabs, TabItem, Aside, CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+A foreign key says a column points at a column in another table: `orders.customer_id` holds an `id` from `customers`. Declare it, and Syda takes care of the order and the values.
+
+## Declare a foreign key
+
+Write the link on the column itself, or in a `__foreign_keys__` block for the table. Both do the same thing.
+
+<Tabs syncKey="schema-format">
+  <TabItem label="Dict">
+    ```python
+    schemas = {
+        "customers": {
+            "id": {"type": "integer", "primary_key": True},
+            "name": "text",
+        },
+        "orders": {
+            "id": {"type": "integer", "primary_key": True},
+            "customer_id": {
+                "type": "foreign_key",
+                "references": {"schema": "customers", "field": "id"},
+            },
+            "total": "float",
+        },
+    }
+    ```
+  </TabItem>
+  <TabItem label="YAML">
+    ```yaml title="schemas/orders.yml"
+    id:
+      type: integer
+      primary_key: true
+    customer_id:
+      type: foreign_key
+      references:
+        schema: customers
+        field: id
+    total: float
+    ```
+  </TabItem>
+  <TabItem label="JSON">
+    ```json title="schemas/orders.json"
+    {
+      "id": {"type": "integer", "primary_key": true},
+      "customer_id": {
+        "type": "foreign_key",
+        "references": {"schema": "customers", "field": "id"}
+      },
+      "total": "float"
+    }
+    ```
+  </TabItem>
+  <TabItem label="SQLAlchemy">
+    ```python
+    class Order(Base):
+        __tablename__ = "orders"
+        id = Column(Integer, primary_key=True)
+        customer_id = Column(Integer, ForeignKey("customers.id"), nullable=False)
+        total = Column(Float)
+    ```
+  </TabItem>
+</Tabs>
+
+The same link with a `__foreign_keys__` block:
+
+```yaml title="schemas/orders.yml"
+__foreign_keys__:
+  customer_id: [customers, id]
+id:
+  type: integer
+  primary_key: true
+customer_id: foreign_key
+total: float
+```
+
+The table names in a foreign key are the keys you use in `schemas`. A SQLAlchemy `ForeignKey("customers.id")` names the parent by its `__tablename__`, so use that as the parent's key in `schemas`. All the ways to write a link are in [Foreign key syntax](../../reference/foreign-keys/).
+
+## What Syda does with links
+
+1. **Order.** Syda builds a graph of the links and makes parent tables first. It prints the order before it starts:
+
+   ```text
+   [INFO] Generation order determined:
+     1. customers (no dependencies)
+     2. orders (depends on: customers)
+   ```
+
+2. **Values.** For each foreign key column, Syda picks a value from the parent column, at random, for every row. Whatever the model wrote in that column is replaced, so no key is invented.
+3. **Same parent row.** When a table has several foreign keys to one parent (for example `patient_id` and `patient_name`, both from `patient`), each row takes all of them from the same parent row. This is how documents show a matching name and date of birth.
+4. **Check.** After all tables are made, Syda checks every foreign key value against its parent and raises `ValueError: Referential integrity validation failed` if one points nowhere.
+
+<Aside type="note">
+Foreign key values are picked at random, so one customer may get many orders and another none. To control how many children each parent gets, or to keep dates in order across tables, use a [scenario](../scenarios/).
+</Aside>
+
+## A key can point at any column
+
+The parent column doesn't have to be the primary key. Pointing at a name or a date copies that value into the child row, which is handy for documents:
+
+```python
+"__foreign_keys__": {
+    "patient_name": ["patient", "patient_name"],
+    "date_of_birth": ["patient", "date_of_birth"],
+},
+```
+
+## Make a table later without a key
+
+`__depends_on__` makes Syda generate a table after others, even when there is no foreign key between them. Use it when a [custom generator](../custom-generators/) reads another table:
+
+```yaml
+__depends_on__: [Product, Transaction]
+```
+
+## A table that points at itself
+
+A column can point at its own table, such as `employees.manager_id` → `employees.id`. Syda fills it after the table is made. The first row, and some rows in the first tenth of the table, have no manager. When the column can't be empty (`not_null`, `nullable: false` or `primary_key`), those rows point at the first row instead. Every other row points at an earlier row. Self links don't affect the order.
+
+## Make independent tables at the same time
+
+Tables with no link between them can be made in parallel. Set `max_workers`:
+
+```python
+results = generator.generate_for_schemas(schemas=schemas, max_workers=4)
+```
+
+Or set it once with `ModelConfig(max_workers=4)`. A table still waits for its parents.
+
+A circular chain of foreign keys between different tables (`A` → `B` → `A`) can't be ordered. Syda stops before generating anything with `ValueError: Circular dependencies detected in schemas`. Drop one of the keys to break the loop.
+
+## Next
+
+<CardGrid>
+  <LinkCard title="Foreign key syntax" description="Every way to write a link." href="../../reference/foreign-keys/" />
+  <LinkCard title="Tables and documents together" description="Pull table values into documents." href="../tables-and-documents/" />
+  <LinkCard title="Scenarios" description="Exact child counts and ordered dates." href="../scenarios/" />
+</CardGrid>

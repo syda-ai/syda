@@ -15,6 +15,7 @@ provides a way to look up generators by column name.
 
 import random
 import threading
+from collections.abc import Mapping
 import pandas as pd
 from typing import Dict, List, Tuple, Any, Callable, Optional, Union
 
@@ -273,7 +274,7 @@ class GeneratorManager:
         df: pd.DataFrame, 
         model_name: str, 
         custom_generators: Dict, 
-        parent_dfs: Optional[Dict] = None
+        parent_dfs: Optional[Mapping] = None
     ) -> pd.DataFrame:
         """
         Apply custom generators to the generated data.
@@ -341,6 +342,10 @@ class GeneratorManager:
                   else (col_name if col_name in self.column_generators else None)
             if key:
                 gen = self.column_generators[key]
+                if getattr(gen, "_syda_codegen", False):
+                    # Code-gen columns were already filled by _run_local_generation;
+                    # running them again would undo uniqueness/constraint fixes.
+                    continue
                 df[col_name] = df.apply(lambda row, g=gen: g(row, col_name), axis=1)
 
         # Then apply type-based generators

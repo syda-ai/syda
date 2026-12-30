@@ -1,0 +1,12 @@
+{
+  "name": "syda-docs",
+  "private": true,
+  "type": "module",
+  "workspaces": ["python", "studio"],
+  "scripts": {
+    "dev:python": "npm run dev -w python",
+    "dev:studio": "npm run dev -w studio",
+    "build": "npm run build -w python && npm run build -w studio",
+    "build:combined": "DOCS_BASE=/python npm run build -w python && DOCS_BASE=/studio npm run build -w studio && node portal/build.mjs"
+  }
+}
