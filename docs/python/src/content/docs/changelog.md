@@ -5,7 +5,7 @@ description: What is new in syda 1.0.0, the first stable release of the Python l
 
 The highlights below are the library changes in 1.0.0, the first stable release. Every change, for every release, is in the [full changelog on GitHub](https://github.com/syda-ai/syda/blob/main/CHANGELOG.md).
 
-## 1.0.0 (2026-12-26)
+## 1.0.0 (2026-12-30)
 
 ### New
 
