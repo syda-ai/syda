@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.0.0] - 2026-12-26
+## [1.0.0] - 2026-12-30
 
 The first stable release. Highlights: the scenario engine (`ScenarioEngine`) for whole business processes across tables, ready-made values (real places, people and codes), code-gen for large scenario tables, the `query_dataset` MCP tool, and Syda Studio, a self-hosted web app in `platform/` for designing scenarios in a chat and running them, with a token-based API (`/api/v1`) that scripts and the MCP server use. New documentation at [docs.syda.ai](https://docs.syda.ai/).
 
