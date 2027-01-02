@@ -103,12 +103,17 @@ class _Handler(BaseHTTPRequestHandler):
         self._reply(200, reply)
 
 
-class _UnixHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
+if hasattr(socketserver, "UnixStreamServer"):  # not on Windows: use --port there
 
-    def get_request(self):
-        request, _ = super().get_request()
-        return request, ("unix", 0)
+    class _UnixHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+        daemon_threads = True
+
+        def get_request(self):
+            request, _ = super().get_request()
+            return request, ("unix", 0)
+
+else:
+    _UnixHTTPServer = None
 
 
 def main(argv=None) -> None:
@@ -125,6 +130,8 @@ def main(argv=None) -> None:
     _Handler.slots = threading.Semaphore(_int_env("SYDA_CODEGEN_RUNNER_CONCURRENCY", 2))
 
     if args.socket:
+        if _UnixHTTPServer is None:
+            parser.error("--socket needs Unix sockets; use --port on this system")
         if os.path.exists(args.socket):
             os.unlink(args.socket)
         server = _UnixHTTPServer(args.socket, _Handler)

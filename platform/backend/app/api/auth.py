@@ -33,7 +33,7 @@ def _auth_secret() -> str:
     configured = os.getenv("AUTH_SECRET_KEY")
     if configured:
         return configured
-    path = Path(__file__).resolve().parents[2] / "data" / "settings" / "auth_secret"
+    path = Path(os.getenv("SYDA_SETTINGS_DIR") or Path(__file__).resolve().parents[2] / "data" / "settings") / "auth_secret"
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         saved = path.read_text().strip()

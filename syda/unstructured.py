@@ -1,5 +1,5 @@
 import os
-import magic
+import mimetypes
 import io
 import re
 from PIL import Image
@@ -21,8 +21,13 @@ class UnstructuredDataProcessor:
 
     def _get_file_type(self, file_path: str) -> str:
         """Get the MIME type of a file"""
-        mime = magic.Magic(mime=True)
-        return mime.from_file(file_path)
+        # libmagic is a system library; where it is missing (Windows, or a
+        # bundled desktop app) fall back to the file's signature and extension.
+        try:
+            import magic
+            return magic.Magic(mime=True).from_file(file_path)
+        except (ImportError, OSError):
+            return _sniff_mime(file_path)
 
     def _process_html(self, file_path: str) -> Dict:
         """Process HTML files"""
@@ -152,3 +157,33 @@ class UnstructuredDataProcessor:
             'type': file_type,
             'original_data': result.get('original_data', None)
         }
+
+
+_SIGNATURES = (
+    (b"%PDF", "application/pdf"),
+    (b"\x89PNG", "image/png"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+    (b"GIF8", "image/gif"),
+)
+
+
+def _sniff_mime(file_path: str) -> str:
+    """MIME type from the first bytes, then the extension, without libmagic."""
+    try:
+        with open(file_path, "rb") as f:
+            head = f.read(8)
+    except OSError:
+        head = b""
+    for signature, mime in _SIGNATURES:
+        if head.startswith(signature):
+            return mime
+    office = {
+        ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    }.get(os.path.splitext(file_path)[1].lower())
+    if office:
+        return office
+    guessed, _ = mimetypes.guess_type(file_path)
+    if guessed:
+        return guessed
+    return "application/octet-stream"
