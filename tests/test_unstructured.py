@@ -23,7 +23,7 @@ class TestUnstructuredDataProcessor:
         assert 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' in processor.supported_types
         assert 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' in processor.supported_types
     
-    @patch('syda.unstructured.magic.Magic')
+    @patch('magic.Magic')
     def test_get_file_type(self, mock_magic):
         """Test getting file type."""
         # Configure the mock
@@ -38,7 +38,29 @@ class TestUnstructuredDataProcessor:
         # Check that the mock was called and the correct type was returned
         mock_magic_instance.from_file.assert_called_once_with('test.txt')
         assert file_type == 'text/plain'
-    
+
+    def test_get_file_type_without_libmagic(self, tmp_path):
+        """Without libmagic (Windows, the desktop app) the type comes from signature and extension."""
+        import builtins
+        real_import = builtins.__import__
+
+        def no_magic(name, *args, **kwargs):
+            if name == 'magic':
+                raise ImportError('no libmagic')
+            return real_import(name, *args, **kwargs)
+
+        pdf = tmp_path / 'scan.bin'
+        pdf.write_bytes(b'%PDF-1.7 rest')
+        docx = tmp_path / 'letter.docx'
+        docx.write_bytes(b'PK\x03\x04')
+        txt = tmp_path / 'notes.txt'
+        txt.write_text('hello')
+        processor = UnstructuredDataProcessor()
+        with patch('builtins.__import__', side_effect=no_magic):
+            assert processor._get_file_type(str(pdf)) == 'application/pdf'
+            assert processor._get_file_type(str(docx)) == 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+            assert processor._get_file_type(str(txt)) == 'text/plain'
+
     @patch('builtins.open', new_callable=mock_open, read_data='<!DOCTYPE html><html><body>Test</body></html>')
     def test_process_html(self, mock_file):
         """Test processing HTML files."""

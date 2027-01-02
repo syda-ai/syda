@@ -32,7 +32,9 @@ PROVIDERS: dict[str, dict[str, str]] = {
 URL_REQUIRED = ("azureopenai", "openai_compatible")
 DEFAULT_AZURE_API_VERSION = "2024-10-21"
 
-SETTINGS_DIR = Path(__file__).resolve().parents[1] / "data" / "settings"
+# SYDA_SETTINGS_DIR moves keys and secrets out of the code folder (the desktop
+# app keeps them in the user's app-data folder).
+SETTINGS_DIR = Path(os.getenv("SYDA_SETTINGS_DIR") or Path(__file__).resolve().parents[1] / "data" / "settings")
 LEGACY_KEYS_PATH = SETTINGS_DIR / "provider_keys.json"
 FERNET_KEY_PATH = SETTINGS_DIR / "provider_fernet.key"
 
